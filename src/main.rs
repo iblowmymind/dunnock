@@ -31,6 +31,7 @@ Configuration dialog edits; the options below override it for this run.
   --boot-floppy        same as --boot floppy
   --boot-key CODE      6085: also hold this keyboard scan code at power-on
   --fast               run as fast as possible (no throttling)
+  --fast-disks         disk and floppy operations complete at once (6085)
   --print-server       8010: emulate the LSEP print-server wakeups
   --eeprom PATH        6085: use this EEPROM image instead of the configuration
   --boot-rom PATH      6085: boot ROM image
@@ -175,6 +176,7 @@ fn main() {
             }
             "--boot-key" => cfg.boot_keys.push(need(&mut i).parse().unwrap_or_else(|_| die("--boot-key CODE"))),
             "--fast" => cfg.throttle = false,
+            "--fast-disks" => cfg.fast_disks = true,
             "--print-server" => cfg.print_server = true,
             "--disk-type" => {
                 let v = need(&mut i);

@@ -70,6 +70,9 @@ pub const MSR_CB: u8 = 0x10;
 enum Phase {
     Command,
     Execution,
+    /// The transfer is done but the drive is still turning: the result and
+    /// interrupt come when the real drive would have finished.
+    Waiting,
     Result,
 }
 
@@ -96,6 +99,15 @@ pub struct I8272 {
     /// Data rate selected by the IOP control register (b3 = 0): 500 kb/s for
     /// high-density (1.2 MB) media; otherwise 250 kb/s for 360 KB media.
     pub high_rate: bool,
+    /// Take as long as a real drive (seeks, rotation, transfer); false runs
+    /// every command instantly.
+    pub timed: bool,
+    /// Emulated time, as of the last `poll`.
+    now_ns: u64,
+    /// When a waiting command (or a seek) completes.
+    due_ns: Option<u64>,
+    /// The pending completion is a seek's (an interrupt only).
+    due_is_seek: bool,
     phase: Phase,
     cmd: [u8; 9],
     cmd_len: usize,
@@ -176,9 +188,18 @@ fn sector_range(first: u8, last: u8) -> std::ops::RangeInclusive<u32> {
 impl I8272 {
     /// Powers up idle (RQM, no INT); the boot driver pulses the reset line
     /// when it wants the post-reset drive senses.
+    /// A controller whose drive takes real time (`timed`) or none.
+    pub fn with_timing(timed: bool) -> I8272 {
+        I8272 { timed, ..I8272::new() }
+    }
+
     pub fn new() -> I8272 {
         I8272 {
             high_rate: false,
+            timed: false,
+            now_ns: 0,
+            due_ns: None,
+            due_is_seek: false,
             bytes_moved: 0,
             phase: Phase::Command,
             cmd: [0; 9],
@@ -229,6 +250,7 @@ impl I8272 {
         self.present_cyl = 0;
         self.reset_senses = 4;
         self.seek_pending = false;
+        self.due_ns = None;
         self.int = true;
     }
 
@@ -269,6 +291,8 @@ impl I8272 {
         }
         match self.phase {
             Phase::Result => MSR_RQM | MSR_DIO | MSR_CB,
+            Phase::Waiting => MSR_CB,
+            Phase::Command if self.due_is_seek && self.due_ns.is_some() => MSR_RQM | 0x01, // drive 0 seeking
             Phase::Execution if self.exec_kind == ExecKind::Read => MSR_RQM | MSR_DIO | MSR_CB,
             Phase::Execution => MSR_RQM | MSR_CB,
             Phase::Command if self.cmd_idx > 0 => MSR_RQM | MSR_CB,
@@ -292,7 +316,7 @@ impl I8272 {
                 b
             }
             Phase::Execution => self.read_dma_data(),
-            Phase::Command => 0xFF,
+            Phase::Command | Phase::Waiting => 0xFF,
         }
     }
 
@@ -346,7 +370,7 @@ impl I8272 {
         match self.phase {
             Phase::Command => {}
             Phase::Execution => return self.write_dma_data(v),
-            Phase::Result => return,
+            Phase::Result | Phase::Waiting => return,
         }
         if self.cmd_idx == 0 {
             self.cmd[0] = v;
@@ -385,17 +409,17 @@ impl I8272 {
                 self.go_idle();
             }
             0x07 => {
+                let steps = self.present_cyl as u64;
                 self.present_cyl = 0;
                 self.st0 = 0x20 | unit;
-                self.seek_pending = true;
-                self.int = true;
+                self.seek_done(steps);
                 self.go_idle();
             }
             0x0F => {
+                let steps = (self.present_cyl as i32 - self.cmd[2] as i32).unsigned_abs() as u64;
                 self.present_cyl = self.cmd[2];
                 self.st0 = 0x20 | (head << 2) | unit;
-                self.seek_pending = true;
-                self.int = true;
+                self.seek_done(steps);
                 self.go_idle();
             }
             0x08 => {
@@ -462,8 +486,7 @@ impl I8272 {
             1,
             n.unwrap_or(2),
         ];
-        self.int = true;
-        self.start_result(7);
+        self.complete(0);
     }
 
     /// Latch the Read/Write command parameters.
@@ -481,8 +504,7 @@ impl I8272 {
     fn abnormal(&mut self, st1: u8) {
         self.st0 = 0x40 | (self.pend_h << 2) | self.pend_unit;
         self.set_rw_result(st1, self.pend_c, self.pend_h, self.pend_r);
-        self.int = true;
-        self.start_result(7);
+        self.complete(usize::MAX);
     }
 
     fn read_sectors(&mut self, unit: u8, head: u8, dma: Option<&mut dyn FdcDma>) {
@@ -525,8 +547,7 @@ impl I8272 {
         self.set_rw_result(0, c, h, r);
         self.exec.clear();
         self.exec_idx = 0;
-        self.int = true;
-        self.start_result(7);
+        self.complete(bytes);
     }
 
     fn next_chr(&self, bytes: usize) -> (u8, u8, u8) {
@@ -600,8 +621,7 @@ impl I8272 {
         if self.write_protected() {
             self.st0 = 0x40 | (head << 2) | unit;
             self.result = [self.st0, 0x02, 0, self.present_cyl, head, 0, self.pend_n];
-            self.int = true;
-            return self.start_result(7);
+            return self.complete(0);
         }
         let ids = self.cmd[3] as usize * 4;
         self.exec.clear();
@@ -625,8 +645,7 @@ impl I8272 {
         }
         self.exec.clear();
         self.exec_idx = 0;
-        self.int = true;
-        self.start_result(7);
+        self.complete(bytes);
     }
 
     fn commit_write(&mut self, bytes: usize) {
@@ -686,6 +705,90 @@ impl I8272 {
         }
         self.st0 = (head << 2) | unit;
         self.result = [self.st0, 0, 0, last[0], last[1], last[2], last[3]];
+    }
+
+    /// Time for one revolution: 300 rpm for 250 kb/s media, 360 rpm for
+    /// high-density media at 500 kb/s.
+    fn revolution_ns(&self) -> u64 {
+        if self.high_rate { 166_666_667 } else { 200_000_000 }
+    }
+
+    /// Sectors on the track under the head (for its rotational layout).
+    fn sectors_per_track(&self) -> u64 {
+        let head = (self.cmd[1] >> 2) & 1;
+        self.disk
+            .as_ref()
+            .and_then(|d| d.track(self.present_cyl as usize, head as usize))
+            .map(|t| t.sectors.len() as u64)
+            .filter(|&n| n > 0)
+            .unwrap_or(if self.high_rate { 15 } else { 9 })
+    }
+
+    /// A read, write, format or Read ID has moved its data: give the result
+    /// (7 bytes) and interrupt now, or when a real drive would be done.  The
+    /// disk turns with emulated time: the command waits for its first
+    /// sector (record R) to come under the head, then takes one sector time
+    /// per sector moved.  `usize::MAX` = the sector was not found: two
+    /// index pulses.  Read ID (`bytes` = 0) waits for the next ID field.
+    fn complete(&mut self, bytes: usize) {
+        if !self.timed {
+            self.int = true;
+            return self.start_result(7);
+        }
+        let rev = self.revolution_ns();
+        let spt = self.sectors_per_track();
+        let slot = rev / spt;
+        let angle = self.now_ns % rev;
+        let t = if bytes == usize::MAX {
+            2 * rev
+        } else if bytes == 0 {
+            slot - angle % slot
+        } else {
+            let op = self.cmd[0] & 0x1F;
+            let first = if op == 0x0D { 0 } else { (self.cmd[4].max(1) as u64 - 1) % spt };
+            let wait = (first * slot + rev - angle) % rev;
+            let size = 128u64 << self.cmd[5].min(3);
+            let sectors = (bytes as u64).div_ceil(size).max(1);
+            // The last sector's data field ends before its slot does: the
+            // gap after it is what lets the next command catch the next
+            // sector on the same turn.
+            let byte_ns: u64 = if self.high_rate { 16_000 } else { 32_000 };
+            let data = (size + 60) * byte_ns; // ID field, gap 2, sync, data, CRC
+            wait + if op == 0x0D { rev } else { (sectors - 1) * slot + data.min(slot) }
+        };
+        self.phase = Phase::Waiting;
+        self.due_is_seek = false;
+        self.due_ns = Some(self.now_ns + t);
+    }
+
+    /// A seek or recalibrate of `steps` cylinders: the interrupt comes after
+    /// the steps (SPECIFY's step rate) and the head settling time.
+    fn seek_done(&mut self, steps: u64) {
+        if !self.timed {
+            self.seek_pending = true;
+            self.int = true;
+            return;
+        }
+        // SRT is in 1 ms units (16 - SRT) at 500 kb/s, 2 ms at 250 kb/s.
+        let srt = (16 - (self.srt_hut >> 4) as u64) * if self.high_rate { 1_000_000 } else { 2_000_000 };
+        self.due_is_seek = true;
+        self.due_ns = Some(self.now_ns + steps * srt + 15_000_000);
+    }
+
+    /// Advance to emulated time `now`; completes a waiting command or seek.
+    pub fn poll(&mut self, now: u64) {
+        self.now_ns = now;
+        if let Some(t) = self.due_ns {
+            if now >= t {
+                self.due_ns = None;
+                if self.due_is_seek {
+                    self.seek_pending = true;
+                } else if self.phase == Phase::Waiting {
+                    self.start_result(7);
+                }
+                self.int = true;
+            }
+        }
     }
 
     fn start_result(&mut self, len: usize) {
@@ -807,6 +910,39 @@ mod tests {
         f.st3_ready_needs_media = true;
         cmd(&mut f, &[0x04, 0x02], None);
         assert_eq!(results(&mut f), vec![0x1A]);
+    }
+
+    #[test]
+    fn a_timed_drive_takes_real_time() {
+        let mut f = I8272::with_timing(true);
+        f.set_disk(Some(disk()));
+        cmd(&mut f, &[0x03, 0xDF, 0x02], None); // SRT 3 ms at 500 kb/s = 6 ms here
+        f.poll(0);
+        cmd(&mut f, &[0x0F, 0x00, 5], None);
+        assert!(!f.interrupt(), "a seek is not instant");
+        f.poll(5 * 6_000_000 + 15_000_000 - 1);
+        assert!(!f.interrupt());
+        f.poll(5 * 6_000_000 + 15_000_000);
+        assert!(f.interrupt());
+        cmd(&mut f, &[0x08], None);
+        assert_eq!(results(&mut f), vec![0x20, 5]);
+        let t0 = 100_000_000;
+        f.poll(t0);
+        let mut dma = Dma { mem: Vec::new(), count: 1024 };
+        cmd(&mut f, &[0x46, 0x00, 5, 0, 3, 2, 9, 0x2A, 0xFF], Some(&mut dma));
+        assert_eq!(dma.mem.len(), 1024, "the data moves at once");
+        assert!(!f.interrupt());
+        assert_eq!(f.read_main_status() & MSR_RQM, 0, "busy until the drive is done");
+        // Record 3 of 9 comes round 2/9 of a revolution after the index;
+        // t0 is half a revolution in; then a sector time and the second
+        // sector's ID, data and CRC (572 bytes at 32 us).
+        let slot = 200_000_000 / 9;
+        let done = t0 + (2 * slot + 200_000_000 - t0 % 200_000_000) % 200_000_000 + slot + 572 * 32_000;
+        f.poll(done - 1);
+        assert!(!f.interrupt());
+        f.poll(done);
+        assert!(f.interrupt());
+        assert_eq!(results(&mut f), vec![0x00, 0, 0, 5, 0, 5, 2]);
     }
 
     #[test]

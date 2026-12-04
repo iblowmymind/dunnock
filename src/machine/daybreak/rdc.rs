@@ -436,6 +436,8 @@ const W_STATUS: usize = 20;
 const W_LABEL: usize = 23;
 /// Clocks between accepting a command or DMA and asserting its interrupt (~50 us).
 const IRQ_DELAY: i32 = 400;
+/// IOP clocks per millisecond (8 MHz).
+const CLOCKS_PER_MS: i32 = 8000;
 
 #[inline]
 fn bswap(v: u16) -> u16 {
@@ -480,6 +482,14 @@ pub struct Rdc {
     xfer_l6: u16,
     xfer_index: u32,
     pub ops: u64,
+    /// Take as long as a real drive: seeks, rotational latency and 3600 rpm
+    /// sector times (false: every operation completes at once).
+    pub timed: bool,
+    /// The cylinder the heads are on.
+    head_cyl: usize,
+    /// Seek and latency of the command being executed, charged to its first
+    /// completion.
+    access_clocks: i32,
     pub log: bool,
 }
 
@@ -490,6 +500,11 @@ impl Default for Rdc {
 }
 
 impl Rdc {
+    /// A controller whose drive takes real time (`timed`) or none.
+    pub fn with_timing(timed: bool) -> Rdc {
+        Rdc { timed, ..Rdc::new() }
+    }
+
     /// Reset-control b8 (RDC') going low: the controller restarts; the
     /// drive and the counters are kept.
     pub fn reset(&mut self) {
@@ -543,6 +558,9 @@ impl Rdc {
             xfer_index: 0,
             ops: 0,
             log: std::env::var("DUNNOCK_RDC_LOG").is_ok(),
+            timed: false,
+            head_cyl: 0,
+            access_clocks: 0,
         }
     }
 
@@ -647,11 +665,11 @@ impl Rdc {
                         for i in 0..SECTOR_BYTES {
                             mem.dma_write8(self.data_dma_addr + i as u32, self.buf[i]);
                         }
-                        self.dma_delay = IRQ_DELAY;
+                        self.dma_delay = self.disk_delay(1);
                     }
                 }
                 if !self.xfer_active {
-                    self.ctlr_delay = IRQ_DELAY;
+                    self.ctlr_delay = self.disk_delay(1);
                 }
             }
             _ => {
@@ -711,7 +729,7 @@ impl Rdc {
             self.data_dma_addr = a;
             return;
         }
-        self.dma_delay = IRQ_DELAY;
+        self.dma_delay = self.disk_delay(1);
     }
 
     fn set_err(&mut self, w: usize, e: u16) {
@@ -731,7 +749,27 @@ impl Rdc {
         }
     }
 
+    /// The delay before a completion interrupt: the controller's own, plus
+    /// (on a timed drive) the command's seek and latency the first time, and
+    /// `sectors` sector times.
+    fn disk_delay(&mut self, sectors: i32) -> i32 {
+        if !self.timed {
+            return IRQ_DELAY;
+        }
+        let rev = 60 * CLOCKS_PER_MS * 1000 / 3600; // 16.7 ms
+        IRQ_DELAY + std::mem::take(&mut self.access_clocks) + sectors * rev / self.drive.geom.sectors.max(1) as i32
+    }
+
     fn execute_dob(&mut self) {
+        if self.timed {
+            // Seek (4 ms plus 40 us a cylinder) and, on average, half a
+            // revolution before the first sector comes round.
+            let cyl = bswap(self.dob[16]) as usize;
+            let dc = cyl.abs_diff(self.head_cyl) as i32;
+            let seek = if dc == 0 { 0 } else { 4 * CLOCKS_PER_MS + dc * CLOCKS_PER_MS / 25 };
+            self.access_clocks = seek + 30 * CLOCKS_PER_MS * 1000 / 3600;
+            self.head_cyl = cyl;
+        }
         for w in [W_HEADER_ERR, W_LABEL_ERR, W_DATA_ERR, W_LAST_ERR] {
             self.set_err(w, ERR_NONE);
         }
@@ -846,7 +884,7 @@ impl Rdc {
             let Some(page) = self.wfifo.pop_front() else { break };
             if let Some(a) = self.wpending.take() {
                 self.wfifo.push_back(Self::page_from(mem, a));
-                self.dma_delay = IRQ_DELAY;
+                self.dma_delay = self.disk_delay(1);
             }
             self.buf = page;
             self.step_label();
@@ -875,7 +913,7 @@ impl Rdc {
         self.dob[16] = bswap(c as u16);
         self.dob[17] = ((s << 8) | h) as u16;
         self.status = if self.xfer_error { 0xc2 } else { 0x42 };
-        self.ctlr_delay = IRQ_DELAY;
+        self.ctlr_delay = self.disk_delay(0);
     }
 
     fn not_found(&mut self) {

@@ -19,7 +19,9 @@ echo "status" > ctl            # prints [  emulated-seconds] and the machine sta
 echo "screenshot s.png" > ctl
 ```
 
-`--print-mp` logs every maintenance-panel (cursor) code with its emulated
+Add `--fast-disks` to scripted installs: by default the floppy and rigid
+disk take real-drive time, and the installer floppies then load several
+times slower.  `--print-mp` logs every maintenance-panel (cursor) code with its emulated
 time, which is how a script waits for codes such as 7504.  Closing the
 pipe, `quit`, SIGINT or SIGTERM saves the rigid disk.
 

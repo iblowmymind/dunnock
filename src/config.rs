@@ -314,6 +314,9 @@ pub struct Config {
     pub hard_disk: Option<PathBuf>,
     pub floppy: Option<PathBuf>,
     pub floppy_write_protect: bool,
+    /// Disk and floppy operations complete at once instead of taking a real
+    /// drive's seek, rotation and transfer times.
+    pub fast_disks: bool,
 
     // [network]
     pub net_interface: NetInterface,
@@ -366,6 +369,7 @@ impl Default for Config {
             hard_disk: None,
             floppy: None,
             floppy_write_protect: false,
+            fast_disks: false,
             net_interface: NetInterface::None,
             nethub_host: "localhost".into(),
             nethub_port: 3333,
@@ -496,6 +500,7 @@ impl Config {
             ("disks", "rigid") => self.hard_disk = path(v),
             ("disks", "floppy") => self.floppy = path(v),
             ("disks", "floppy_write_protect") => self.floppy_write_protect = parse_bool(v).ok_or_else(bad)?,
+            ("disks", "fast_disks") => self.fast_disks = parse_bool(v).ok_or_else(bad)?,
             ("network", "interface") => {
                 self.net_interface = match v.to_ascii_lowercase().as_str() {
                     "none" | "" => NetInterface::None,
@@ -544,6 +549,7 @@ impl Config {
         let _ = writeln!(s, "rigid = {}", p(&self.hard_disk));
         let _ = writeln!(s, "floppy = {}", p(&self.floppy));
         let _ = writeln!(s, "floppy_write_protect = {}", self.floppy_write_protect);
+        let _ = writeln!(s, "fast_disks = {}", self.fast_disks);
         let _ = writeln!(s, "\n[network]");
         let iface = match self.net_interface {
             NetInterface::None => "none",

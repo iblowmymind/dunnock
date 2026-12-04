@@ -229,6 +229,12 @@ releases a captured mouse.
   side files) are read as well.
 * Floppies: ImageDisk `.imd` and `.dmk` (written back as `.imd`).
 
+6085 disk and floppy operations take as long as on the real drives (seeks,
+rotation, transfer at the media's data rate); **Configuration ▸ Uncap disk
+and floppy speed**, `[disks] fast_disks = true` or `--fast-disks` makes
+them finish at once.  (Booting the ViewPoint installer floppy takes about
+2½ emulated minutes on a timed drive, 20 s uncapped.)
+
 Disk changes are written to the image files while the emulator runs, not
 only at exit: 6085 rigid-disk sectors as they are written, 8010 tracks
 within a quarter second, floppies within a second.  A crash of the

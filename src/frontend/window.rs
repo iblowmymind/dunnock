@@ -715,7 +715,8 @@ impl App {
             || e.nethub_port != self.cfg.nethub_port
             || e.rs232 != self.cfg.rs232
             || e.tod_mode != self.cfg.tod_mode
-            || e.print_server != self.cfg.print_server;
+            || e.print_server != self.cfg.print_server
+            || e.fast_disks != self.cfg.fast_disks;
         let model_changed = e.model != self.cfg.model;
         let scale_changed = e.display_scale != self.cfg.display_scale;
         self.cfg = e;
@@ -762,6 +763,12 @@ impl App {
             ui.label("");
             ui.checkbox(&mut self.edit.throttle, "Throttle execution speed");
             ui.end_row();
+            if self.edit.model != Model::Dandelion {
+                ui.label("");
+                ui.checkbox(&mut self.edit.fast_disks, "Uncap disk and floppy speed")
+                    .on_hover_text("Off: seeks, rotation and transfers take as long as on a real drive.  On: they finish at once.");
+                ui.end_row();
+            }
             ui.label("");
             ui.checkbox(&mut self.edit.start, "Start the system when Dunnock opens");
             ui.end_row();

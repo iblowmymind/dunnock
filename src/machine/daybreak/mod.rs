@@ -578,13 +578,13 @@ impl Daybreak {
             pic_options: I8259::new(),
             pit: I8254::new(),
             kbd: I8251::new(),
-            fdc: I8272::new(),
+            fdc: I8272::with_timing(!cfg.fast_disks),
             eeprom,
             mpsc: I8274::new(),
             ppi: [0; 4],
             display: Display::new(),
             fb: Framebuffer::new(1216, 925),
-            rdc: Rdc::new(),
+            rdc: Rdc::with_timing(!cfg.fast_disks),
             enet: I82586::new(link),
             host_prom,
             led: 0,
@@ -813,6 +813,7 @@ impl Daybreak {
             }
         }
         self.now_ns += clocks as u64 * NS_PER_CLOCK;
+        self.io.fdc.poll(self.now_ns);
         if self.now_ns >= self.rs232_next {
             self.poll_rs232();
         }
