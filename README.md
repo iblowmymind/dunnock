@@ -16,7 +16,7 @@ a configuration file.
 | Machine | State |
 |---|---|
 | 8010 Dandelion | Boots ViewPoint from rigid disk to the desktop, passes the power-on diagnostics (including the RTC test), boots the 8" installer floppy; Interlisp-D and XDE packs boot as well. |
-| 6085 Daybreak | Installs ViewPoint 2.0 from its floppies and boots it from the rigid disk to the desktop's Workstation Administration window; runs the boot ROM's self-tests and boot-icon selection (15" and 19" monitors), the Offline Diagnostics (including the System Configuration Utility and the rigid disk Formatter), and the Medley 1.1 Lisp installer and System Tool (Tajo 12.3). See [docs/6085-software.md](docs/6085-software.md). |
+| 6085 Daybreak | Installs ViewPoint 2.0 from its floppies and boots it from the rigid disk to the desktop's Workstation Administration window; runs the boot ROM's self-tests and boot-icon selection (15" and 19" monitors), the Offline Diagnostics (including the System Configuration Utility and the rigid disk Formatter), and the Medley 1.1 installer and Lisp System Tool (Tajo 12.3), which loads the Lisp sysout from its 15 floppies; booting that Lisp volume does not work yet (see [docs/6085-software.md](docs/6085-software.md)). |
 | 6085-II Duke | Reserved; see [docs/6085-II.md](docs/6085-II.md) for what is known. |
 
 ![ViewPoint 2.0 on the emulated 6085](docs/img/6085-viewpoint-2.0.png)
@@ -39,15 +39,20 @@ maintenance panel, beeper, the SA1000/Quantum rigid disk (SA1004, Q2040,
 Q2080), the display controller, the 10 Mb Ethernet controller and the LSEP
 print-server wakeup chain (opt-in).
 
-**6085:** the Daybreak Mesa processor (Dandelion-derived microengine, 4 banks
-of control store, MAPA-based map, interrupt register, Mesa-bus 8254 timer),
-the 80186 IOP with its integrated peripherals, three 8259s, the 8254, the
-93C46 configuration EEPROM, the 8251 keyboard/mouse UART, the 8274 RS232C
-controller (registers), the 8255 debugger port (registers), the 8272 floppy
-controller, the rigid disk controller (8X305/AM2942, DCB interface) with all
-36 drive types of the System Configuration Utility, the 82586 Ethernet
-coprocessor, the DCM display controller with its hardware cursor, the speaker,
-and memory sized by the configuration.  See
+**6085:** the Daybreak Mesa processor (Dandelion-derived microengine, 4K, 8K
+or 16K of control store as configured, MAPA-based map, interrupt register,
+Mesa-bus 8254 timer), the 80186 IOP with its integrated peripherals, three
+8259s, the 8254, the 93C46 configuration EEPROM, the 8251 keyboard/mouse
+UART, the 8274 RS232C controller (port A linked to the host), the 8255
+debugger port (registers), the 8272 floppy controller (360 KB and 1.2 MB),
+the rigid disk controller (8X305/AM2942, DCB interface, two-sector FIFO, DMA
+status) with all 36 drive types of the System Configuration Utility, the
+82586 Ethernet coprocessor, the DCM display controller with its hardware
+cursor and software reset, the memory controllers' parity logic and status
+registers, the reset-control register, the speaker, and memory sized by the
+configuration.  Not emulated: the option boards (PC, local printer,
+scanner/printer), the cartridge tape and colour display, for which no
+register documentation survives.  See
 [docs/6085-emulation-status.md](docs/6085-emulation-status.md) for the
 item-by-item list.
 
