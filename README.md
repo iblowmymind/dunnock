@@ -91,7 +91,9 @@ and status bar follow the host's light or dark theme, and the window fits
 itself to the display size whenever the guest or the scale changes it.
 
 Click the display to capture the mouse and keyboard; press **Ctrl+Alt**
-(**Cmd+Alt** on macOS) to release them.
+(**Cmd+Alt** on macOS) to release them.  The machine runs on its own
+thread, so it keeps running at full speed while the window is covered,
+minimised or in the background.
 
 ### Configuration
 

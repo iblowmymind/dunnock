@@ -17,6 +17,74 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// The machine and its run state, shared with the runner thread.  The UI
+/// takes the machine for the length of a frame and puts it back; between
+/// frames the runner runs it, so it keeps running when the window gets no
+/// frames (hidden, minimised or covered).
+struct Core {
+    machine: Option<Box<dyn Machine>>,
+    running: bool,
+    throttle: bool,
+    /// Set by the UI when the timing should start afresh (new machine, start).
+    restart_timing: bool,
+    last_tick: Instant,
+    speed: f64,
+    speed_window: (Instant, u64),
+    stop: bool,
+}
+
+/// The runner thread: runs the machine in real time (or flat out).
+fn runner(core: Arc<std::sync::Mutex<Core>>, beep: Arc<AtomicU32>) {
+    loop {
+        let throttle;
+        {
+            let mut g = core.lock().unwrap();
+            if g.stop {
+                return;
+            }
+            let now = Instant::now();
+            if g.restart_timing {
+                g.restart_timing = false;
+                g.last_tick = now;
+                g.speed_window = (now, g.machine.as_ref().map(|m| m.now_ns()).unwrap_or(0));
+            }
+            throttle = g.throttle;
+            let running = g.running;
+            if running && g.machine.is_none() {
+                // The UI has the machine for a frame: the time it holds it
+                // is run when it comes back.
+                drop(g);
+                std::thread::sleep(Duration::from_micros(200));
+                continue;
+            }
+            let real = now.duration_since(g.last_tick).min(Duration::from_millis(100));
+            g.last_tick = now;
+            let (t0, ns0) = g.speed_window;
+            if let (true, Some(m)) = (running, g.machine.as_mut()) {
+                if throttle {
+                    m.run_for(real.as_nanos() as u64);
+                } else {
+                    let budget = Instant::now() + Duration::from_millis(10);
+                    while Instant::now() < budget {
+                        m.run_for(2_000_000);
+                    }
+                }
+                beep.store((m.beeper().unwrap_or(0.0) as f32).to_bits(), Ordering::Relaxed);
+                let dt = t0.elapsed().as_secs_f64();
+                if dt >= 1.0 {
+                    let ns = m.now_ns();
+                    g.speed = ns.saturating_sub(ns0) as f64 / 1e9 / dt;
+                    g.speed_window = (Instant::now(), ns);
+                }
+            } else {
+                beep.store(0f32.to_bits(), Ordering::Relaxed);
+            }
+        }
+        // Let the UI in; in real time, wake about every millisecond.
+        std::thread::sleep(if throttle { Duration::from_millis(1) } else { Duration::from_micros(50) });
+    }
+}
+
 /// On macOS the menu lives in the system menu bar.
 const NATIVE_MENU: bool = cfg!(target_os = "macos");
 
@@ -89,9 +157,12 @@ struct App {
     tex: Option<egui::TextureHandle>,
     phosphor: Vec<f32>,
     last_frame_ns: u64,
-    last_tick: Instant,
     speed: f64,
-    speed_window: (Instant, u64),
+    core: Arc<std::sync::Mutex<Core>>,
+    runner: Option<std::thread::JoinHandle<()>>,
+    /// macOS: the activity that keeps App Nap away while the window is open.
+    #[cfg(target_os = "macos")]
+    _activity: Option<objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>>,
     captured: bool,
     mods: egui::Modifiers,
     fullscreen: bool,
@@ -137,9 +208,24 @@ impl App {
             tex: None,
             phosphor: Vec::new(),
             last_frame_ns: u64::MAX,
-            last_tick: Instant::now(),
+            core: Arc::new(std::sync::Mutex::new(Core {
+                machine: None,
+                running: false,
+                throttle: true,
+                restart_timing: true,
+                last_tick: Instant::now(),
+                speed: 0.0,
+                speed_window: (Instant::now(), 0),
+                stop: false,
+            })),
+            runner: None,
+            #[cfg(target_os = "macos")]
+            _activity: {
+                use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
+                let reason = NSString::from_str("Emulating a Xerox workstation");
+                Some(NSProcessInfo::processInfo().beginActivityWithOptions_reason(NSActivityOptions::UserInitiated, &reason))
+            },
             speed: 0.0,
-            speed_window: (Instant::now(), 0),
             captured: false,
             mods: egui::Modifiers::NONE,
             fullscreen: false,
@@ -187,7 +273,7 @@ impl App {
                 self.error = Some(e.to_string());
             }
         }
-        self.speed_window = (Instant::now(), 0);
+        self.core.lock().unwrap().restart_timing = true;
     }
 
     fn note(&mut self, msg: impl Into<String>) {
@@ -202,31 +288,6 @@ impl App {
 
     /// Run the machine for the real time elapsed since the last frame (or as
     /// much as fits in a frame when unthrottled).
-    fn tick(&mut self) {
-        let now = Instant::now();
-        let real = now.duration_since(self.last_tick).min(Duration::from_millis(100));
-        self.last_tick = now;
-        let Some(m) = self.machine.as_mut() else { return };
-        if !self.running {
-            return;
-        }
-        if self.cfg.throttle {
-            m.run_for(real.as_nanos() as u64);
-        } else {
-            let budget = Instant::now() + Duration::from_millis(15);
-            while Instant::now() < budget {
-                m.run_for(4_000_000);
-            }
-        }
-        let (t0, ns0) = self.speed_window;
-        let dt = t0.elapsed().as_secs_f64();
-        if dt >= 1.0 {
-            self.speed = (m.now_ns() - ns0) as f64 / 1e9 / dt;
-            self.speed_window = (Instant::now(), m.now_ns());
-        }
-        self.beep.store((m.beeper().unwrap_or(0.0) as f32).to_bits(), Ordering::Relaxed);
-    }
-
     fn handle_console(&mut self, ctx: &egui::Context) {
         if console::stop_requested() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -276,7 +337,11 @@ impl App {
 
     fn set_capture(&mut self, ctx: &egui::Context, on: bool) {
         self.captured = on;
-        ctx.send_viewport_cmd(egui::ViewportCommand::CursorGrab(if on { egui::CursorGrab::Confined } else { egui::CursorGrab::None }));
+        // macOS can only lock the pointer, not confine it (a confined
+        // grab is ignored there and the pointer leaves at the window's
+        // edge); movement arrives as raw deltas either way.
+        let grab = if cfg!(target_os = "macos") { egui::CursorGrab::Locked } else { egui::CursorGrab::Confined };
+        ctx.send_viewport_cmd(egui::ViewportCommand::CursorGrab(if on { grab } else { egui::CursorGrab::None }));
         ctx.send_viewport_cmd(egui::ViewportCommand::CursorVisible(!on));
     }
 
@@ -352,7 +417,7 @@ impl App {
             MenuAction::StartStop => {
                 if self.machine.is_some() {
                     self.running = !self.running;
-                    self.last_tick = Instant::now();
+                    self.core.lock().unwrap().restart_timing = true;
                 }
             }
             MenuAction::Reset => self.power_on(),
@@ -872,13 +937,42 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, root: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // Take the machine from the runner for this frame.
+        {
+            let mut g = self.core.lock().unwrap();
+            if self.machine.is_none() {
+                self.machine = g.machine.take();
+            }
+            self.speed = g.speed;
+        }
+        if self.runner.is_none() {
+            let (core, beep) = (self.core.clone(), self.beep.clone());
+            self.runner = std::thread::Builder::new().name("emulator".into()).spawn(move || runner(core, beep)).ok();
+        }
+        self.frame(root, frame);
+        let mut g = self.core.lock().unwrap();
+        g.machine = self.machine.take();
+        g.running = self.running;
+        g.throttle = self.cfg.throttle;
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let mut g = self.core.lock().unwrap();
+        g.stop = true;
+        if let Some(m) = g.machine.as_mut().or(self.machine.as_mut()) {
+            m.shutdown();
+        }
+    }
+}
+
+impl App {
+    fn frame(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &root.ctx().clone();
         self.handle_console(ctx);
         #[cfg(target_os = "macos")]
         self.native_menu_frame(ctx);
         self.input(ctx);
-        self.tick();
         if let Some(size) = self.pending_resize.take() {
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
         }
@@ -1013,12 +1107,6 @@ impl eframe::App for App {
             ctx.request_repaint();
         } else {
             ctx.request_repaint_after(Duration::from_millis(100));
-        }
-    }
-
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if let Some(m) = self.machine.as_mut() {
-            m.shutdown();
         }
     }
 }

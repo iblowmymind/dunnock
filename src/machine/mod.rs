@@ -50,7 +50,7 @@ impl Model {
 }
 
 /// A running workstation, as seen by a front end.
-pub trait Machine {
+pub trait Machine: Send {
     /// Human-readable model name.
     fn name(&self) -> &'static str;
     /// Run for (approximately) `ns` nanoseconds of emulated time.

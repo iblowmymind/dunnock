@@ -522,6 +522,8 @@ dependencies = [
  "egui-file-dialog",
  "flate2",
  "muda",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "serde_json",
 ]
 
