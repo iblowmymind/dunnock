@@ -94,7 +94,7 @@ fn adler32(data: &[u8]) -> u32 {
 
 fn png_encode(w: u32, h: u32, raw: &[u8]) -> Vec<u8> {
     let mut out = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
-    let mut chunk = |out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]| {
+    let chunk = |out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]| {
         out.extend_from_slice(&(data.len() as u32).to_be_bytes());
         let mut c = Vec::with_capacity(4 + data.len());
         c.extend_from_slice(kind);

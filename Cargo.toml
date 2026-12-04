@@ -13,11 +13,11 @@ name = "dunnock"
 path = "src/main.rs"
 
 [features]
-default = []
-gui = ["dep:minifb"]
+default = ["gui"]
+gui = ["dep:sdl2"]
 
 [dependencies]
-minifb = { version = "0.27", optional = true }
+sdl2 = { version = "0.37", optional = true }
 
 [profile.release]
 opt-level = 3

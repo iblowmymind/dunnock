@@ -355,6 +355,14 @@ impl Machine for Dandelion {
         )
     }
 
+    fn beeper(&self) -> Option<f64> {
+        if self.dev.beeper.enabled && self.dev.beeper.frequency > 20.0 {
+            Some(self.dev.beeper.frequency)
+        } else {
+            None
+        }
+    }
+
     fn take_tty_output(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.dev.tty.tx)
     }

@@ -4,6 +4,7 @@
 pub mod config;
 pub mod cp;
 pub mod cpu;
+pub mod frontend;
 pub mod input;
 pub mod machine;
 pub mod media;

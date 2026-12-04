@@ -1,6 +1,7 @@
 //! The emulated machines and the interface front ends use to drive them.
 
 pub mod dandelion;
+pub mod daybreak;
 pub mod duke;
 
 use crate::input::{Key, MouseButton};
@@ -56,6 +57,10 @@ pub trait Machine {
     }
     /// Hard reset (power cycle) preserving loaded media.
     fn reset(&mut self);
+    /// Keyboard bell / speaker tone currently sounding, in Hz.
+    fn beeper(&self) -> Option<f64> {
+        None
+    }
 }
 
 /// Construct the configured machine.

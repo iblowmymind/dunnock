@@ -1,0 +1,674 @@
+//! The Daybreak (6085) Mesa processor.
+//!
+//! A descendant of the Dandelion CP with the same 48-bit microword and 2901
+//! data path, but:
+//! * one instruction stream (no microcode tasks — the display, disk and network
+//!   are serviced by the 80186 IOP);
+//! * up to four 4K-word control-store banks selected by `Bank<-`;
+//! * INIA's low nibble is stored complemented in the control store;
+//! * memory is the IOP board's shared DRAM; `Map<-` indexes a map whose base
+//!   is set by `MAPA<-`; real addresses are 21 bits (RH 5 bits);
+//! * a small interrupt register (IOP doorbell, the Mesa-bus 8254 timer) read
+//!   with `<-IntStat`, gated by `SetIE`/`ClrIE`;
+//! * `IO<-` references go to the Mesa-bus I/O space (the 8254 interval timer).
+//!
+//! The semantics follow the Doovke emulator's measured findings.
+
+use crate::cp::micro::{fsy, fsz, fx, fyd, fzn, StackTest};
+use crate::cp::{Alu, IbState, MicroOp};
+
+pub const BANKS: usize = 4;
+pub const BANK_WORDS: usize = 4096;
+
+/// Shared DRAM as seen by the CP: big-endian 16-bit words over the byte array.
+pub struct CpMemory<'a> {
+    pub ram: &'a mut [u8],
+}
+
+impl CpMemory<'_> {
+    #[inline]
+    fn read(&self, w: u32) -> u16 {
+        let mask = self.ram.len() - 1;
+        let b = ((w as usize) << 1) & mask;
+        ((self.ram[b] as u16) << 8) | self.ram[(b + 1) & mask] as u16
+    }
+    #[inline]
+    fn write(&mut self, w: u32, v: u16) {
+        let mask = self.ram.len() - 1;
+        let b = ((w as usize) << 1) & mask;
+        self.ram[b] = (v >> 8) as u8;
+        self.ram[(b + 1) & mask] = v as u8;
+    }
+}
+
+/// The control store, written by the IOP through ports 0x8000-0xDFFF.
+pub struct ControlStore {
+    pub words: Vec<u64>,
+    pub ops: Vec<MicroOp>,
+    /// Bank currently addressed by IOP writes.
+    pub load_bank: usize,
+}
+
+impl Default for ControlStore {
+    fn default() -> Self {
+        let z = MicroOp::decode(0);
+        ControlStore { words: vec![0; BANKS * BANK_WORDS], ops: vec![z; BANKS * BANK_WORDS], load_bank: 0 }
+    }
+}
+
+impl ControlStore {
+    /// Select the bank the IOP loads (port 0xE000), by its one-hot-ish code.
+    pub fn select_bank(&mut self, code: u8) {
+        if let Some(i) = [0x00u8, 0x0c, 0x0a, 0x09].iter().position(|&c| c == code) {
+            self.load_bank = i;
+        }
+    }
+
+    /// Write one byte lane of a microword: lane = (port>>12)-8, address = port & 0xFFF.
+    /// The Daybreak WCS takes the six bytes MSB first, contiguously.
+    pub fn write_lane(&mut self, port: u16, v: u8) {
+        let lane = ((port >> 12) & 0xf) as i32 - 8;
+        if !(0..=5).contains(&lane) {
+            return;
+        }
+        let a = self.load_bank * BANK_WORDS + (port & 0xfff) as usize;
+        let shift = 40 - 8 * lane as u32;
+        let w = (self.words[a] & !(0xffu64 << shift)) | ((v as u64) << shift);
+        self.words[a] = w;
+        let mut op = MicroOp::decode(w);
+        // INIA[8-11] is stored complemented.
+        op.inia ^= 0x00f;
+        self.ops[a] = op;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NiaMod {
+    Normal,
+    IbDispatch,
+    IbRefillTrap,
+}
+
+pub struct DaybreakCp {
+    pub alu: Alu,
+    pub rh: [u8; 16],
+    pub u: [u16; 256],
+    pub link: [u8; 8],
+    pub tpc: u16,
+    pub cycle: u8,
+    pub bank: usize,
+    bank_target: usize,
+    bank_pending: u8,
+    pub stackp: u8,
+    pub xbus: u16,
+    pub ybus: u16,
+    nia_mod: u16,
+    nia_type: NiaMod,
+    alt_uaddr: bool,
+    pub pc16: bool,
+    page_cross: bool,
+    pub ib: [u8; 2],
+    pub ib_front: u8,
+    pub ib_ptr: IbState,
+    ib_empty_pending: bool,
+    stack_trap_pending: bool,
+    pub mar: u32,
+    map_base: u32,
+    /// IOP -> CP doorbell (interrupt register bit 14).
+    pub mint: bool,
+    /// Mesa-bus 8254 counter 0 output (interrupt register bit 15, the process tick).
+    pub timer_int: bool,
+    pub ie: bool,
+    pub trap_code: u8,
+    /// Mesa processor held in reset by the IOP.
+    pub reset_held: bool,
+    pub run: bool,
+    prev_running: bool,
+    /// CP -> IOP interrupt request (SetMPIntIOP); the machine edges it onto the slave PIC.
+    pub mesa_int_request: bool,
+    pub mesa_int_edge: bool,
+    // Mesa-bus I/O (8254)
+    io_ref_pending: bool,
+    io_port: u8,
+    pit32: u32,
+    pit_accum: u32,
+    pit0_reload: u32,
+    pit0_latch: u32,
+    pit0_hi: bool,
+    pit0_accum: u64,
+    pit_latch1: u16,
+    pit_latch2: u16,
+    pit_latched: bool,
+    pit_msb1: bool,
+    pit_msb2: bool,
+    /// Vector stack over/underflow errors through the error trap (the microcode has
+    /// a StackErr handler).  Doovke only recorded them.
+    pub stack_traps_vector: bool,
+    pub instructions: u64,
+}
+
+impl Default for DaybreakCp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DaybreakCp {
+    pub fn new() -> Self {
+        DaybreakCp {
+            alu: Alu::default(),
+            rh: [0; 16],
+            u: [0; 256],
+            link: [0; 8],
+            tpc: 0,
+            cycle: 1,
+            bank: 0,
+            bank_target: 0,
+            bank_pending: 0,
+            stackp: 0,
+            xbus: 0,
+            ybus: 0,
+            nia_mod: 0,
+            nia_type: NiaMod::Normal,
+            alt_uaddr: false,
+            pc16: false,
+            page_cross: false,
+            ib: [0; 2],
+            ib_front: 0,
+            ib_ptr: IbState::Empty,
+            ib_empty_pending: false,
+            stack_trap_pending: false,
+            mar: 0,
+            map_base: 4,
+            mint: false,
+            timer_int: false,
+            ie: false,
+            trap_code: 0,
+            reset_held: true,
+            run: false,
+            prev_running: false,
+            mesa_int_request: false,
+            mesa_int_edge: false,
+            io_ref_pending: false,
+            io_port: 0,
+            pit32: 0xffff_ffff,
+            pit_accum: 0,
+            pit0_reload: 0,
+            pit0_latch: 0,
+            pit0_hi: false,
+            pit0_accum: 0,
+            pit_latch1: 0,
+            pit_latch2: 0,
+            pit_latched: false,
+            pit_msb1: false,
+            pit_msb2: false,
+            stack_traps_vector: false,
+            instructions: 0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        let keep_vector = self.stack_traps_vector;
+        let (pit32, pit0_reload) = (self.pit32, self.pit0_reload);
+        *self = DaybreakCp::new();
+        self.stack_traps_vector = keep_vector;
+        // The Mesa-bus timer is not reset with the processor.
+        self.pit32 = pit32;
+        self.pit0_reload = pit0_reload;
+    }
+
+    pub fn running(&self) -> bool {
+        self.run && !self.reset_held
+    }
+
+    /// IOP write of the control/status register (port 0xB0): b9 = run (Halt'),
+    /// b8 = ring the IOP->CP doorbell.
+    pub fn write_cs_reg(&mut self, v: u16) {
+        self.run = v & 0x0200 != 0;
+        if v & 0x0100 != 0 {
+            self.mint = true;
+        }
+    }
+
+    /// The IOP's reset line for the Mesa processor.
+    pub fn set_reset(&mut self, asserted: bool) {
+        if asserted && !self.reset_held {
+            self.reset();
+        }
+        self.reset_held = asserted;
+    }
+
+    /// Advance the Mesa-bus 8254 by IOP clocks (8 MHz / 128 = 62.5 kHz input).
+    pub fn advance_pit(&mut self, clocks: u32) {
+        self.pit_accum += clocks;
+        while self.pit_accum >= 128 {
+            self.pit_accum -= 128;
+            self.pit32 = self.pit32.wrapping_sub(1);
+        }
+        let period = (if self.pit0_reload > 0 { self.pit0_reload } else { 3125 }) as u64 * 128;
+        self.pit0_accum += clocks as u64;
+        while self.pit0_accum >= period {
+            self.pit0_accum -= period;
+            self.timer_int = true;
+        }
+    }
+
+    fn pit_read(&mut self) -> u16 {
+        match self.io_port {
+            0x41 => {
+                let v = if self.pit_latched { self.pit_latch1 } else { self.pit32 as u16 };
+                let b = if self.pit_msb1 { v >> 8 } else { v & 0xff };
+                if self.pit_msb1 {
+                    self.pit_latched = false;
+                }
+                self.pit_msb1 = !self.pit_msb1;
+                b
+            }
+            0x42 => {
+                let v = if self.pit_latched { self.pit_latch2 } else { (self.pit32 >> 16) as u16 };
+                let b = if self.pit_msb2 { v >> 8 } else { v & 0xff };
+                self.pit_msb2 = !self.pit_msb2;
+                b
+            }
+            _ => 0,
+        }
+    }
+
+    fn pit_write(&mut self, v: u16) {
+        if self.io_port == 0x40 {
+            if !self.pit0_hi {
+                self.pit0_latch = (v & 0xff) as u32;
+                self.pit0_hi = true;
+            } else {
+                self.pit0_reload = self.pit0_latch | (((v & 0xff) as u32) << 8);
+                self.pit0_hi = false;
+            }
+        }
+        if self.io_port == 0x43 && v & 0xff == 0xdc {
+            self.pit_latch1 = self.pit32 as u16;
+            self.pit_latch2 = (self.pit32 >> 16) as u16;
+            self.pit_latched = true;
+            self.pit_msb1 = false;
+            self.pit_msb2 = false;
+        }
+    }
+
+    /// Run up to `n` microinstructions.
+    pub fn run_cycles(&mut self, n: u32, cs: &ControlStore, mem: &mut CpMemory) {
+        let running = self.running();
+        if running && !self.prev_running {
+            // Leaving reset: the boot trap.
+            self.tpc = 0;
+            self.bank = 0;
+            self.bank_pending = 0;
+            self.cycle = 1;
+            self.trap_code = 1;
+        }
+        self.prev_running = running;
+        if !running {
+            return;
+        }
+        for _ in 0..n {
+            self.step(cs, mem);
+        }
+    }
+
+    #[inline]
+    fn step(&mut self, cs: &ControlStore, mem: &mut CpMemory) {
+        self.instructions += 1;
+        let m = cs.ops[self.bank * BANK_WORDS + (self.tpc as usize & 0xfff)];
+        let mut cin = m.cin;
+        let nia_modifier = self.nia_mod;
+        self.nia_mod = 0;
+        let nia_type = self.nia_type;
+        self.nia_type = NiaMod::Normal;
+        let alt_uaddr = self.alt_uaddr;
+        self.alt_uaddr = false;
+        let last_y = self.ybus;
+
+        self.xbus = m.konst;
+        if m.fsz == fsz::IOX_IN {
+            match m.fz {
+                0x9 => {
+                    // <-IntStat (read-to-clear)
+                    self.xbus = ((self.trap_code as u16 & 3) << 6)
+                        | (((!(self.ib_ptr as u16)) & 3) << 4)
+                        | if self.mint { 2 } else { 0 }
+                        | self.timer_int as u16;
+                    self.timer_int = false;
+                    self.mint = false;
+                    self.trap_code = 0;
+                }
+                0xa => {
+                    self.xbus = ((self.trap_code as u16 & 3) << 6)
+                        | (((!(self.ib_ptr as u16)) & 3) << 4)
+                        | ((!(self.stackp as u16)) & 0xf);
+                    self.trap_code = 0;
+                }
+                0xb => self.xbus = self.rh[m.rb as usize] as u16,
+                0xc..=0xf => {
+                    if self.ib_ptr == IbState::Empty {
+                        self.ib_empty_pending = true;
+                    }
+                    match m.fz {
+                        0xc => self.xbus = self.ib_front as u16,
+                        0xd => {
+                            self.xbus = self.ib_front as u16;
+                            self.ib_front = self.ib[(self.ib_ptr as usize) & 1];
+                            self.ib_ptr = self.ib_ptr.dec();
+                        }
+                        0xe => self.xbus = (self.ib_front & 0xf) as u16,
+                        _ => self.xbus = (self.ib_front >> 4) as u16,
+                    }
+                }
+                _ => self.xbus = 0,
+            }
+        }
+
+        let mut invert_pc16 = false;
+        if m.fx == fx::CIN_PC16 {
+            cin = self.pc16;
+            invert_pc16 = true;
+        } else if m.fsz == fsz::NORM && m.fz == fzn::CIN_PC16 {
+            if cin {
+                cin = self.pc16;
+            }
+            invert_pc16 = true;
+        }
+
+        if m.su_read {
+            self.xbus = if m.fsz < 2 {
+                self.u[self.stackp as usize]
+            } else if alt_uaddr {
+                self.u[((m.ra << 4) | (last_y as u8 & 0xf)) as usize]
+            } else {
+                self.u[m.uaddr as usize]
+            };
+        }
+
+        if m.mem && self.cycle == 3 {
+            if self.io_ref_pending {
+                self.xbus = self.pit_read();
+                self.io_ref_pending = false;
+            } else {
+                self.xbus = mem.read(self.mar);
+            }
+        }
+
+        if m.a_bypass && m.fsz == fsz::NORM && m.fz >= fzn::LROT0 {
+            self.xbus = lrot(self.alu.r[m.ra as usize], m.fz);
+        }
+
+        let b_old = self.alu.r[m.rb as usize];
+        self.ybus = self.alu.exec(&m, self.xbus, cin, false);
+
+        let page_cross_cancel = self.page_cross;
+        self.page_cross = false;
+
+        if m.mar_map_mdr {
+            match self.cycle {
+                1 => {
+                    if m.load_map {
+                        let va = ((self.rh[m.rb as usize] as u32) << 16) | self.ybus as u32;
+                        self.mar = ((self.map_base & 0xf) << 16) | ((va >> 8) & 0xffff);
+                    } else {
+                        let hi = if m.afn | 3 == crate::cp::micro::func::R_OR_S { b_old & 0xff00 } else { !b_old & 0xff00 };
+                        let splice = (self.ybus & 0x00ff) | hi;
+                        self.mar = (((self.rh[m.rb as usize] & 0x1f) as u32) << 16) | splice as u32;
+                        if m.mem && (self.alu.pg_carry ^ (m.afn & 1 == 1)) {
+                            self.nia_mod |= 0x2;
+                            self.page_cross = true;
+                        }
+                        // The 2901's upper slices write back the spliced address.
+                        if m.ad == 0 {
+                            self.alu.q = splice;
+                        } else if m.ad == 3 {
+                            self.alu.r[m.rb as usize] = splice;
+                        }
+                    }
+                }
+                2 => {
+                    if self.io_ref_pending {
+                        self.pit_write(self.ybus);
+                        self.io_ref_pending = false;
+                    } else if !page_cross_cancel {
+                        mem.write(self.mar, self.ybus);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if m.late_lrot && m.fz >= fzn::LROT0 {
+            self.xbus = lrot(self.ybus, m.fz);
+        }
+
+        if m.fx == fx::LOAD_RH {
+            self.rh[m.rb as usize] = self.xbus as u8;
+        }
+
+        if m.fsy == fsy::DISP_BR {
+            let b = match m.fy {
+                fyd::NEG_BR => self.alu.neg as u16,
+                fyd::ZERO_BR => self.alu.zero as u16,
+                fyd::NZERO_BR => !self.alu.zero as u16,
+                fyd::MESA_INT_BR => ((self.mint || self.timer_int) && self.ie) as u16,
+                fyd::PG_CARRY_BR => self.alu.pg_carry as u16,
+                fyd::CARRY_BR => self.alu.carry as u16,
+                fyd::XREF_BR => (self.xbus & 0x80) >> 7,
+                fyd::NIB_CARRY_BR => self.alu.nib_carry as u16,
+                fyd::X_DISP => self.xbus & 0xf,
+                fyd::Y_DISP => self.ybus & 0xf,
+                fyd::XC2NPC_DISP => (self.xbus & 0xc) | if self.cycle == 2 { 2 } else { 0 } | if self.pc16 { 0 } else { 1 },
+                // XWtOKDisp on Daybreak: map flags say "writable and present".
+                fyd::YIO_DISP => {
+                    0xc | if self.xbus & 0x80 != 0 && self.xbus & 0x40 != 0 && self.xbus & 0x20 == 0 { 2 } else { 0 }
+                }
+                fyd::XWD_DISP => (self.xbus & 0x60) >> 5,
+                fyd::XH_DISP => ((self.xbus & 0x8000) >> 15) | ((self.xbus & 0x0800) >> 10),
+                fyd::XL_DISP => (self.xbus & 0x1) | ((self.xbus & 0x80) >> 6),
+                _ => (if self.alu.pg_carry ^ (m.afn & 1 == 1) { 2 } else { 0 }) | self.alu.overflow as u16,
+            };
+            self.nia_mod |= b;
+        } else if m.fsy == fsy::NORM {
+            match m.fy {
+                0x0 => self.mesa_int_request = false, // ClrMPIntIOP
+                0x1 => {
+                    // SetMPIntIOP
+                    if !self.mesa_int_request {
+                        self.mesa_int_edge = true;
+                    }
+                    self.mesa_int_request = true;
+                }
+                0x2 => self.trap_code = 0, // ClrIntErr
+                0x3 => {
+                    // IBDisp
+                    if !page_cross_cancel {
+                        let always = m.fsz == fsz::NORM && m.fz == fzn::LOAD_IBPTR1;
+                        let divert = (self.mint || self.timer_int) && self.ie;
+                        if (self.ib_ptr != IbState::Full || divert) && !always {
+                            self.nia_mod |= if divert {
+                                if matches!(self.ib_ptr, IbState::Empty | IbState::Full) {
+                                    0x600
+                                } else {
+                                    0x700
+                                }
+                            } else if self.ib_ptr == IbState::Empty {
+                                0x400
+                            } else {
+                                0x500
+                            };
+                            self.nia_type = NiaMod::IbRefillTrap;
+                        } else {
+                            self.nia_mod |= self.ib_front as u16;
+                            self.nia_type = NiaMod::IbDispatch;
+                            self.ib_front = self.ib[(self.ib_ptr as usize) & 1];
+                            self.ib_ptr = self.ib_ptr.dec();
+                        }
+                    }
+                }
+                0x6 => {
+                    // LoadIB
+                    if m.load_ibptr1 {
+                        if self.ib_ptr != IbState::Empty {
+                            self.ib[0] = (self.xbus >> 8) as u8;
+                            self.ib[1] = self.xbus as u8;
+                            self.ib_ptr = IbState::Full;
+                        } else {
+                            self.ib_ptr = IbState::Byte;
+                            self.ib_front = self.xbus as u8;
+                        }
+                    } else {
+                        self.ib[1] = self.xbus as u8;
+                        if self.ib_ptr != IbState::Empty {
+                            self.ib[0] = (self.xbus >> 8) as u8;
+                            self.ib_ptr = IbState::Full;
+                        } else {
+                            self.ib_front = (self.xbus >> 8) as u8;
+                            self.ib_ptr = IbState::Word;
+                        }
+                    }
+                }
+                0xa => self.map_base = (self.xbus & 0xf) as u32, // MAPA<-
+                0xc => {
+                    // IO<-: the next memory reference goes to the Mesa I/O bus.
+                    self.io_ref_pending = true;
+                    self.io_port = self.rh[m.rb as usize];
+                }
+                0xd => {
+                    // Bank<-: takes effect after one more instruction.
+                    let code = self.ybus & 0xf;
+                    self.bank_target = match code {
+                        0xc => 1,
+                        0xa => 2,
+                        0x9 => 3,
+                        _ => 0,
+                    };
+                    self.bank_pending = 2;
+                }
+                0xe => self.ie = false,
+                0xf => self.ie = true,
+                _ => {}
+            }
+        }
+
+        if m.fsz == fsz::NORM {
+            match m.fz {
+                fzn::LOAD_IBPTR1 => {
+                    if !(m.fsy == fsy::NORM && (m.fy == 0x3 || m.fy == 0x6)) && self.ib_ptr != IbState::Byte {
+                        self.ib_ptr = IbState::Byte;
+                        self.ib_front = self.ib[1];
+                    }
+                }
+                fzn::LOAD_IBPTR0 => {
+                    if self.ib_ptr != IbState::Word {
+                        self.ib_ptr = IbState::Word;
+                        self.ib_front = self.ib[0];
+                    }
+                }
+                fzn::ALT_UADDR => self.alt_uaddr = true,
+                _ => {}
+            }
+        }
+
+        if invert_pc16 {
+            self.pc16 = !self.pc16;
+        }
+
+        if m.su_write {
+            if m.fsz < 2 {
+                self.u[self.stackp as usize] = self.ybus;
+            } else if alt_uaddr {
+                self.u[((m.ra << 4) | (last_y as u8 & 0xf)) as usize] = self.ybus;
+            } else {
+                self.u[m.uaddr as usize] = self.ybus;
+            }
+        }
+
+        if m.load_stackp {
+            self.stackp = (self.ybus & 0xf) as u8;
+        }
+
+        if m.stack_op {
+            let trap = match (m.fx_pop, m.fz_pop, m.push) {
+                (true, true, _) => self.stackp <= 1,
+                (_, true, true) => self.stackp == 15,
+                (true, _, true) => self.stackp == 0,
+                (_, _, true) => self.stackp == 15,
+                _ => self.stackp == 0,
+            };
+            if trap {
+                self.trap_code = 2;
+                if self.stack_traps_vector {
+                    self.stack_trap_pending = true;
+                }
+            }
+            if m.stack_test == StackTest::None {
+                if m.push {
+                    self.stackp = (self.stackp + 1) & 0xf;
+                } else if m.pop {
+                    self.stackp = self.stackp.wrapping_sub(1) & 0xf;
+                }
+            }
+        }
+
+        // Next address (INIA already de-complemented at load time).
+        let nia = match nia_type {
+            NiaMod::Normal => m.inia | nia_modifier,
+            NiaMod::IbDispatch => (m.inia & 0xf0f) | nia_modifier,
+            NiaMod::IbRefillTrap => (m.inia & 0x0ff) | nia_modifier,
+        };
+        self.tpc = nia;
+
+        // IB-empty errors trap to 0 at the start of the next click ("the trap always
+        // occurs in the click AFTER the one which error'd"); smaller EKErr wins.
+        if self.cycle == 3 {
+            let mut vector = false;
+            if self.ib_empty_pending {
+                self.ib_empty_pending = false;
+                if self.trap_code == 0 {
+                    self.trap_code = 3;
+                    vector = true;
+                }
+            }
+            if self.stack_trap_pending {
+                self.stack_trap_pending = false;
+                vector = true;
+            }
+            if vector {
+                self.tpc = 0;
+                self.cycle = 0;
+            }
+        }
+
+        if m.link >= 0 {
+            let l = m.link as usize;
+            if nia & 0x10 == 0 {
+                self.link[l] = (nia & 0xf) as u8;
+            } else {
+                self.nia_mod |= self.link[l] as u16;
+            }
+        }
+
+        if self.bank_pending > 0 {
+            self.bank_pending -= 1;
+            if self.bank_pending == 0 {
+                self.bank = self.bank_target;
+            }
+        }
+        self.cycle += 1;
+        if self.cycle > 3 {
+            self.cycle = 1;
+        }
+    }
+}
+
+#[inline]
+fn lrot(v: u16, fz: u8) -> u16 {
+    match fz {
+        fzn::LROT12 => v.rotate_left(12),
+        fzn::LROT8 => v.rotate_left(8),
+        fzn::LROT4 => v.rotate_left(4),
+        _ => v,
+    }
+}
