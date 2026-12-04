@@ -141,8 +141,8 @@ no diagnostics run is needed.
   Format command writes, apart from the volume's unique ID).
 * **6085** (all 36 types of the System Configuration Utility): every page
   formatted with free-page labels, the physical volume "RD0", an empty bad
-  page table and, for the types it has been measured on (ST212, TM703), the
-  self-describing-disk page.
+  page table and the self-describing-disk page (its two type-specific
+  words measured on ST212, TM703 and ST213; the ST212's values elsewhere).
 
 `--list-disk-types` lists them all: 8010 SA1004 (10 MB), Q2040 (40 MB),
 Q2080 (80 MB); 6085 from the 10 MB ST212 to the 190 MB XT2190, and the Fuji

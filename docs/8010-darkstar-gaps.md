@@ -19,7 +19,7 @@ Tags: **[S]** Darkstar states it (readme, Notes or a code comment), **[C]** visi
 | 3 | Speed throttling not implemented on Unix | readme 7.0 Known Issues, lines 570-576 | n/a (Dunnock has its own throttle) |
 | 4 | SDL forced to software rendering on Unix | readme 7.0, same lines | n/a |
 | 5 | RTC power-up diagnostic fails (flashing MP 0323/0007) when the emulation is not running at 100% speed ("Throttling" off or host too slow); Rigid alternate boot avoids it | readme 3.3.3 item 5 (lines 352-360) | **same** [I]: the TOD tick is host-timed in Darkstar (`IOP/TODClock.cs:78`) but scheduler-timed in Dunnock (`Ev::TodTick` 1 s), so Dunnock is deterministic relative to guest time; the guest RTC test still depends on CP speed being right. |
-| 6 | New unformatted rigid disk hangs the installer / the diagnostic's Fault Analysis ("Fatal error: Microcode"); you must STOP, `Logon Xerox/wizard` and `Format` | readme 3.3.3 item 2 (lines 289-345) | **same** (a blank Q2040 pack is created, `mod.rs` `new_pack(DriveType::Q2040, ..)`). This is real hardware behaviour, not a bug [I]. |
+| 6 | New unformatted rigid disk hangs the installer / the diagnostic's Fault Analysis ("Fatal error: Microcode"); you must STOP, `Logon Xerox/wizard` and `Format` | readme 3.3.3 item 2 (lines 289-345) | **better**: new packs are created already formatted, word-for-word as the Storage Diagnostic 8.0 Format command leaves them (`dandelion/format.rs`), so no diagnostics run is needed. The hang itself is real hardware behaviour [I]. |
 | 7 | MP 937 hang in ViewPoint boot if TOD invalid / post-Y2K dates | readme 3.3.3 item 4 (lines 346-351) | **same** (`TodMode` options mirror Darkstar's). |
 
 ## 3. Hardware Darkstar does not implement (documented by it only indirectly)

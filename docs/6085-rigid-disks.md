@@ -225,3 +225,20 @@ Read back from Offline Diagnostics 2.0.2's EEPROM hex display after selecting ea
 | fx-mk134fa | FX 54MB - MK134FA | 733 | 7 | 0x0200 | 0x0022 | 42.0 |
 | fx-mr335 | FX 54MB - MR335 | 743 | 7 | 0x7fff | 0x0023 | 42.6 |
 | fx-mr548 | FX 86MB - MR548 | 1185 | 7 | 0x7fff | 0x0024 | 68.0 |
+
+
+## 12. Self-describing disk page as written by the formatter (measured)
+
+Offline Diagnostics 2.0.2, Format Rigid Disk, one pass, page 14 (zero label):
+
+| Type | w0 seal | w1 | w2 | w3 sectors | w4 heads | w5 cylinders | w6 RWC | w7 precomp | w8 | w9 | w10 | w254/w255 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| ST212 | 6596 | 0001 | 0108 | 0010 | 0004 | 0132 | FFFF | 0080 | 0000 | 0E10 | 8000 | 2F83 / D07C |
+| TM703 | 6596 | 0001 | 010B | 0010 | 0005 | 0180 | FFFF | 0154 | 0000 | 0E10 | 8000 | 6984 / 967B |
+| ST213 | 6596 | 0001 | 0134 | 0010 | 0002 | 0265 | FFFF | 012C | 0283 | 0E10 | 8000 | 4449 / BBB6 |
+
+w254 is the XNS checksum of words 0-253 and w255 its complement.  w2 and w8
+don't follow from the drive parameters; 0283 also appears as buffer residue
+in the 8010 formatter's root page, so w8 is probably residue.  Dunnock writes
+the measured values for these three types and the ST212's w2/w8 for the
+others; the boot ROM accepts the page (no MP 0211).

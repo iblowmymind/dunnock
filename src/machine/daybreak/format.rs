@@ -14,6 +14,7 @@
 //!   processor ID plus a sequence number) and type 1;
 //! * page 14 holds the "self-describing disk" record (seal 6596, the drive
 //!   geometry, and an XNS checksum in words 254/255), with a zero label.
+//!   Measured on ST212, TM703 and ST213 packs.
 //!
 //! Labels are kept in the form the RDC's command block carries them (bytes
 //! swapped within each word); page data is Mesa (big-endian) words.
@@ -26,13 +27,18 @@ const ROOT_PAGE: usize = 0;
 const BAD_PAGE_TABLE: usize = 1;
 const SDD_PAGE: usize = 14;
 
-/// The self-describing-disk record's drive word (word 2) for the drive types
-/// it has been measured for.
-fn sdd_drive_word(key: &str) -> Option<u16> {
+/// The self-describing-disk record's word 2 and word 8 for the drive types
+/// they have been measured on (Offline Diagnostics 2.0.2 Format Rigid Disk).
+/// Neither follows from the drive's parameters (word 8 looks like buffer
+/// residue: the same value turns up as stack residue in the 8010 formatter's
+/// root page), so other types get the ST212's values; the boot ROM checks
+/// the seal and checksum and takes the geometry from words 3-7.
+fn sdd_words(key: &str) -> (u16, u16) {
     match key {
-        "st212" => Some(0x0108),
-        "tm703" => Some(0x010b),
-        _ => None,
+        "st212" => (0x0108, 0),
+        "tm703" => (0x010b, 0),
+        "st213" => (0x0134, 0x0283),
+        _ => (0x0108, 0),
     }
 }
 
@@ -90,9 +96,10 @@ pub fn diag_formatted(t: &DriveType, host_id: u64, sequence: u32, path: &Path) -
     d.write(BAD_PAGE_TABLE, &[0u8; SECTOR_BYTES], Some(&label_bytes(vol_label)));
 
     // Self-describing disk record.
-    if let Some(w2) = sdd_drive_word(t.key) {
+    {
+        let (w2, w8) = sdd_words(t.key);
         let mut w = [0u16; 256];
-        w[..12].copy_from_slice(&[0x6596, 0x0001, w2, t.sectors as u16, t.heads as u16, t.cylinders, t.rwc, t.precomp, 0x0000, 0x0e10, 0x8000, 0x0000]);
+        w[..12].copy_from_slice(&[0x6596, 0x0001, w2, t.sectors as u16, t.heads as u16, t.cylinders, t.rwc, t.precomp, w8, 0x0e10, 0x8000, 0x0000]);
         w[254] = checksum(&w[..254]);
         w[255] = !w[254];
         let mut page = [0u8; SECTOR_BYTES];
@@ -129,5 +136,16 @@ mod tests {
         assert_eq!((sdd[254], sdd[255]), (0x2f83, 0xd07c));
         assert_eq!(d.label(2), &[0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0x0200, 0x0000, 0xffff, 0xffff, 0xffff]);
         assert_eq!(d.label(19583)[5], 0x7f4c);
+    }
+
+    /// The ST213's record, as measured (checksum 4449/BBB6).
+    #[test]
+    fn st213_sdd() {
+        let d = diag_formatted(drive_type("st213").unwrap(), 0x0000_aa01_2345, 1, Path::new("/dev/null"));
+        let mut b = [0u8; SECTOR_BYTES];
+        d.read_data(14, &mut b);
+        let w: Vec<u16> = (0..256).map(|i| u16::from_be_bytes([b[2 * i], b[2 * i + 1]])).collect();
+        assert_eq!(&w[..12], &[0x6596, 0x0001, 0x0134, 0x0010, 0x0002, 0x0265, 0xffff, 0x012c, 0x0283, 0x0e10, 0x8000, 0]);
+        assert_eq!((w[254], w[255]), (0x4449, 0xbbb6));
     }
 }
