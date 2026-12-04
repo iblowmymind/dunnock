@@ -5,6 +5,7 @@
 //! floppy PATH      insert a floppy image        eject           remove it
 //! type TEXT        type text (\n = Return)      key NAME        press+release a key
 //! screenshot PATH  save the screen as PNG       reset           power-cycle
+//! mouse DX DY      move the mouse               click [BUTTON]  click left/middle/right
 //! status           print machine status         quit            save disks and exit
 //! ```
 
@@ -21,6 +22,8 @@ pub enum Command {
     Type(String),
     Key(String),
     Screenshot(String),
+    Mouse(i32, i32),
+    Click(crate::input::MouseButton),
     Reset,
     Status,
     Quit,
@@ -38,6 +41,15 @@ pub fn parse(line: &str) -> Option<Command> {
         "type" => Command::Type(arg.replace("\\n", "\n")),
         "key" if !arg.is_empty() => Command::Key(arg.to_string()),
         "screenshot" | "shot" if !arg.is_empty() => Command::Screenshot(arg.to_string()),
+        "mouse" => {
+            let mut it = arg.split_whitespace().filter_map(|v| v.parse::<i32>().ok());
+            Command::Mouse(it.next()?, it.next()?)
+        }
+        "click" => Command::Click(match arg {
+            "middle" => crate::input::MouseButton::Middle,
+            "right" => crate::input::MouseButton::Right,
+            _ => crate::input::MouseButton::Left,
+        }),
         "reset" => Command::Reset,
         "status" => Command::Status,
         "quit" | "exit" => Command::Quit,
@@ -61,7 +73,7 @@ pub fn spawn_stdin() -> Receiver<Command> {
                         return;
                     }
                 }
-                None => eprintln!("commands: floppy PATH | eject | type TEXT | key NAME | screenshot PATH | reset | status | quit"),
+                None => eprintln!("commands: floppy PATH | eject | type TEXT | key NAME | mouse DX DY | click [left|middle|right] | screenshot PATH | reset | status | quit"),
             }
         }
     });
@@ -110,6 +122,22 @@ pub fn apply(m: &mut dyn Machine, c: Command) -> bool {
             if let Err(e) = std::fs::write(&p, m.framebuffer().to_png()) {
                 eprintln!("screenshot: {e}");
             }
+        }
+        Command::Mouse(dx, dy) => {
+            // Move in small steps, as a real mouse reports.
+            let n = (dx.abs().max(dy.abs()) / 8).max(1);
+            for i in 0..n {
+                let sx = dx * (i + 1) / n - dx * i / n;
+                let sy = dy * (i + 1) / n - dy * i / n;
+                m.mouse_move(sx, sy);
+                m.run_for(10_000_000);
+            }
+        }
+        Command::Click(b) => {
+            m.mouse_button(b, true);
+            m.run_for(100_000_000);
+            m.mouse_button(b, false);
+            m.run_for(50_000_000);
         }
         Command::Reset => m.reset(),
         Command::Status => eprintln!("{}", m.status()),
