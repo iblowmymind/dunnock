@@ -23,8 +23,8 @@ The [inventory](6085-inventory.md) checked against what `src/machine/daybreak/` 
 | 3 × 8259A (master, slave, expansion) | 00/02, 10/12, 60/62 | done | master IR3 edge, IR4/IR5/IR6 level |
 | 8254 (RS232 and keyboard baud clocks) | 20–26 | done | |
 | 8251A keyboard/mouse UART | 30/32 | done | 9600 bps paced input, mouse reports coalesced |
-| Keyboard reset/loopback (reset reg b5/b14), MP LCD on TxD | – | partial | loopback modelled for the ROM self-test; the LCD protocol isn't parsed (the 6085 shows MP codes on screen and on the LED register) |
-| 8274 MPSC (RS232C DTE/DCE) | 40–46 | stub | register model; transmitted bytes are kept (`DUNNOCK_RS232_LOG` prints them); no host serial link yet |
+| Keyboard reset/loopback (reset reg b5/b14), MP LCD on TxD | – | partial | loopback modelled for the ROM self-test; the LCD protocol isn't parsed: after the self-test none of the available software (ViewPoint, Tajo, Medley, the installers) transmits on this line, and MP codes reach the status bar through the LED register |
+| 8274 MPSC (RS232C DTE/DCE) | 40–46 | partial | asynchronous register model with interrupts; channel A (port A, DTE) is linked to the host by `[serial] rs232` (`listen:PORT`, `connect:HOST:PORT`, `file:PATH`), paced at one character per millisecond; channel B (DCE) has no host side; synchronous modes are not modelled. `DUNNOCK_RS232_LOG` echoes output |
 | 8272A FDC + 9229 separator, 80186 DMA0/timer1 TC | 50–54 | done | 360 KB (9-sector) and 1.2 MB (15-sector) disks; the control register's data-rate bit (b3: 1 = 250 kb/s) must match the media's density, otherwise no address mark is found |
 | 8255A debugger port | 70–76 | stub | registers only (writes to port A also feed the Doovke-style debug log) |
 | Input port / control register | 80 | done | EEPROM DO, speaker enable, floppy motor/select |

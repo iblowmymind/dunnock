@@ -545,6 +545,7 @@ impl App {
             || e.net_interface != self.cfg.net_interface
             || e.nethub_host != self.cfg.nethub_host
             || e.nethub_port != self.cfg.nethub_port
+            || e.rs232 != self.cfg.rs232
             || e.tod_mode != self.cfg.tod_mode
             || e.print_server != self.cfg.print_server;
         let model_changed = e.model != self.cfg.model;
@@ -630,6 +631,17 @@ impl App {
                 ui.end_row();
             });
         });
+        if self.edit.model != Model::Dandelion {
+            ui.separator();
+            ui.label("RS232C port A (6085):");
+            ui.horizontal(|ui| {
+                ui.text_edit_singleline(&mut self.edit.rs232);
+                if crate::serial::Link::check(&self.edit.rs232).is_err() {
+                    ui.colored_label(egui::Color32::RED, "?");
+                }
+            });
+            ui.small("none, listen:PORT (connect with nc localhost PORT), connect:HOST:PORT or file:PATH");
+        }
     }
 
     fn tab_display(&mut self, ui: &mut egui::Ui) {

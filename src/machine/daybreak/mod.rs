@@ -509,6 +509,9 @@ pub struct Daybreak {
     pub io: Io,
     debt: i64,
     now_ns: u64,
+    /// Host end of RS232C port A (8274 channel A) and its next poll time.
+    rs232: crate::serial::Link,
+    rs232_next: u64,
     keys: VecDeque<(u64, u8)>,
     mouse_dx: i32,
     mouse_dy: i32,
@@ -674,6 +677,11 @@ impl Daybreak {
             pending_floppy: None,
             last_cursor: [0; 16],
             dumped: false,
+            rs232: crate::serial::Link::open(&cfg.rs232).unwrap_or_else(|e| {
+                eprintln!("dunnock: {e}");
+                crate::serial::Link::None
+            }),
+            rs232_next: 0,
             perf: std::env::var_os("DUNNOCK_PERF").map(|_| (1_000_000_000, 0, 0, 0, 0)),
             doorbells: 0,
             perf_fdc: 0,
@@ -802,6 +810,9 @@ impl Daybreak {
             }
         }
         self.now_ns += clocks as u64 * NS_PER_CLOCK;
+        if self.now_ns >= self.rs232_next {
+            self.poll_rs232();
+        }
         if let Some((start, len)) = self.event_window {
             self.io.event_log = self.now_ns >= start && self.now_ns < start + len;
         }
@@ -809,6 +820,24 @@ impl Daybreak {
             self.io.now_s = self.now_ns as f64 / 1e9;
         }
         clocks
+    }
+
+    /// Exchange RS232C port A traffic with the host, once per emulated
+    /// millisecond: about one character time at 9600 baud, so host input is
+    /// paced like a real line and never overruns the 8274.
+    fn poll_rs232(&mut self) {
+        self.rs232_next = self.now_ns + 1_000_000;
+        if matches!(self.rs232, crate::serial::Link::None) {
+            self.io.mpsc.a.output.clear();
+            return;
+        }
+        let out = std::mem::take(&mut self.io.mpsc.a.output);
+        self.rs232.send(&out);
+        if self.io.mpsc.rx_pending(false) == 0 {
+            if let Some(&b) = self.rs232.receive(1).first() {
+                self.io.mpsc.receive(false, b);
+            }
+        }
     }
 
     /// Feed the keyboard UART: timed key events first, then mouse reports.

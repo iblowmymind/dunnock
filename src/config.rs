@@ -319,6 +319,10 @@ pub struct Config {
     pub net_interface: NetInterface,
     pub nethub_host: String,
     pub nethub_port: u16,
+    // [serial]
+    /// Host end of the 6085's RS232C port A: "none", "listen:PORT",
+    /// "connect:HOST:PORT" or "file:PATH" (output only).
+    pub rs232: String,
 
     // [time]
     pub tod_mode: TodMode,
@@ -365,6 +369,7 @@ impl Default for Config {
             net_interface: NetInterface::None,
             nethub_host: "localhost".into(),
             nethub_port: 3333,
+            rs232: "none".to_string(),
             tod_mode: TodMode::HostTimeY2k,
             tod_date_time: DateTime::new(1979, 12, 10, 0, 0, 0),
             tod_date: DateTime::new(1955, 11, 5, 0, 0, 0),
@@ -500,6 +505,10 @@ impl Config {
             }
             ("network", "nethub_host") => self.nethub_host = v.to_string(),
             ("network", "nethub_port") => self.nethub_port = v.parse().map_err(|_| bad())?,
+            ("serial", "rs232") => {
+                crate::serial::Link::check(v).map_err(|e| format!("{section}.{key}: {e}"))?;
+                self.rs232 = v.to_string();
+            }
             ("time", "mode") => self.tod_mode = TodMode::from_key(v).ok_or_else(bad)?,
             ("time", "date_time") => self.tod_date_time = DateTime::parse(v).ok_or_else(bad)?,
             ("time", "date") => self.tod_date = DateTime::parse(v).ok_or_else(bad)?,
@@ -543,6 +552,8 @@ impl Config {
         let _ = writeln!(s, "interface = {iface}");
         let _ = writeln!(s, "nethub_host = {}", self.nethub_host);
         let _ = writeln!(s, "nethub_port = {}", self.nethub_port);
+        let _ = writeln!(s, "\n[serial]");
+        let _ = writeln!(s, "rs232 = {}", self.rs232);
         let _ = writeln!(s, "\n[time]");
         let _ = writeln!(s, "mode = {}", self.tod_mode.key());
         let _ = writeln!(s, "date_time = {}", self.tod_date_time);

@@ -10,4 +10,5 @@ pub mod machine;
 pub mod media;
 pub mod net;
 pub mod sched;
+pub mod serial;
 pub mod video;

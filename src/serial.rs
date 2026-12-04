@@ -1,0 +1,177 @@
+//! The host end of an emulated serial port.
+//!
+//! * `none`               no connection: output is dropped, nothing arrives
+//! * `listen:PORT`        a TCP server on 127.0.0.1:PORT; one client at a time
+//!                        (connect with `nc localhost PORT` or telnet)
+//! * `connect:HOST:PORT`  a TCP client, reconnecting if the peer goes away
+//! * `file:PATH`          output appended to a file; nothing arrives
+//!
+//! All sockets are non-blocking; the machine polls the link from its
+//! emulation loop.
+
+use std::io::{ErrorKind, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::time::{Duration, Instant};
+
+pub enum Link {
+    None,
+    Listen { listener: TcpListener, client: Option<TcpStream> },
+    Connect { addr: String, stream: Option<TcpStream>, retry_at: Instant },
+    File(std::fs::File),
+}
+
+impl Link {
+    /// Validate a specification without opening anything.
+    pub fn check(spec: &str) -> Result<(), String> {
+        let s = spec.trim();
+        if s.is_empty() || s.eq_ignore_ascii_case("none") {
+            return Ok(());
+        }
+        match s.split_once(':') {
+            Some(("listen", p)) => p.parse::<u16>().map(|_| ()).map_err(|_| format!("bad port in '{s}'")),
+            Some(("connect", hp)) => match hp.rsplit_once(':') {
+                Some((h, p)) if !h.is_empty() && p.parse::<u16>().is_ok() => Ok(()),
+                _ => Err(format!("expected connect:HOST:PORT, got '{s}'")),
+            },
+            Some(("file", p)) if !p.is_empty() => Ok(()),
+            _ => Err(format!("expected none, listen:PORT, connect:HOST:PORT or file:PATH, got '{s}'")),
+        }
+    }
+
+    pub fn open(spec: &str) -> Result<Link, String> {
+        Self::check(spec)?;
+        let s = spec.trim();
+        if s.is_empty() || s.eq_ignore_ascii_case("none") {
+            return Ok(Link::None);
+        }
+        let (kind, rest) = s.split_once(':').unwrap();
+        match kind {
+            "listen" => {
+                let l = TcpListener::bind(("127.0.0.1", rest.parse::<u16>().unwrap())).map_err(|e| format!("rs232 {s}: {e}"))?;
+                l.set_nonblocking(true).map_err(|e| e.to_string())?;
+                Ok(Link::Listen { listener: l, client: None })
+            }
+            "connect" => Ok(Link::Connect { addr: rest.to_string(), stream: None, retry_at: Instant::now() }),
+            _ => {
+                let f = std::fs::OpenOptions::new().create(true).append(true).open(rest).map_err(|e| format!("rs232 {s}: {e}"))?;
+                Ok(Link::File(f))
+            }
+        }
+    }
+
+    fn stream(&mut self) -> Option<&mut TcpStream> {
+        match self {
+            Link::Listen { listener, client } => {
+                if client.is_none() {
+                    if let Ok((c, _)) = listener.accept() {
+                        let _ = c.set_nonblocking(true);
+                        let _ = c.set_nodelay(true);
+                        *client = Some(c);
+                    }
+                }
+                client.as_mut()
+            }
+            Link::Connect { addr, stream, retry_at } => {
+                if stream.is_none() && Instant::now() >= *retry_at {
+                    *retry_at = Instant::now() + Duration::from_secs(2);
+                    if let Ok(c) = TcpStream::connect(addr.as_str()) {
+                        let _ = c.set_nonblocking(true);
+                        let _ = c.set_nodelay(true);
+                        *stream = Some(c);
+                    }
+                }
+                stream.as_mut()
+            }
+            _ => None,
+        }
+    }
+
+    fn drop_stream(&mut self) {
+        match self {
+            Link::Listen { client, .. } => *client = None,
+            Link::Connect { stream, .. } => *stream = None,
+            _ => {}
+        }
+    }
+
+    /// Send bytes the guest transmitted.
+    pub fn send(&mut self, data: &[u8]) {
+        if data.is_empty() {
+            return;
+        }
+        if let Link::File(f) = self {
+            let _ = f.write_all(data);
+            return;
+        }
+        let failed = match self.stream() {
+            Some(s) => s.write_all(data).is_err(),
+            None => false,
+        };
+        if failed {
+            self.drop_stream();
+        }
+    }
+
+    /// Bytes waiting from the host (at most `max`).
+    pub fn receive(&mut self, max: usize) -> Vec<u8> {
+        let mut buf = vec![0u8; max.max(1)];
+        let r = match self.stream() {
+            Some(s) => s.read(&mut buf),
+            None => return Vec::new(),
+        };
+        match r {
+            Ok(0) => {
+                self.drop_stream();
+                Vec::new()
+            }
+            Ok(n) => {
+                buf.truncate(n);
+                buf
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => Vec::new(),
+            Err(_) => {
+                self.drop_stream();
+                Vec::new()
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn specs() {
+        assert!(Link::check("none").is_ok());
+        assert!(Link::check("listen:2323").is_ok());
+        assert!(Link::check("connect:localhost:23").is_ok());
+        assert!(Link::check("file:/tmp/x").is_ok());
+        assert!(Link::check("listen:x").is_err());
+        assert!(Link::check("serial").is_err());
+    }
+
+    #[test]
+    fn listen_round_trip() {
+        let mut l = Link::open("listen:0").unwrap();
+        let port = match &l {
+            Link::Listen { listener, .. } => listener.local_addr().unwrap().port(),
+            _ => unreachable!(),
+        };
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        c.write_all(b"hi").unwrap();
+        let mut got = Vec::new();
+        for _ in 0..200 {
+            got.extend(l.receive(16));
+            if got.len() >= 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(got, b"hi");
+        l.send(b"ok");
+        let mut b = [0u8; 2];
+        c.read_exact(&mut b).unwrap();
+        assert_eq!(&b, b"ok");
+    }
+}

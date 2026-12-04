@@ -104,6 +104,8 @@ rigid = vp.rd
 floppy = install1.imd
 [time]
 mode = host-y2k              # host, host-y2k, date-time, date, unset
+[serial]
+rs232 = listen:2323          # 6085 RS232C port A: none, listen:PORT, connect:HOST:PORT, file:PATH
 [6085]
 disk_type = auto             # or a key from --list-disk-types
 memory = 3.7                 # 1.1 1.6 2.1 2.6 3.2 3.7 (MB)

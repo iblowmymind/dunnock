@@ -131,6 +131,11 @@ impl I8274 {
         }
     }
 
+    /// Characters waiting to be read on channel A (`false`) or B (`true`).
+    pub fn rx_pending(&self, channel_b: bool) -> usize {
+        if channel_b { self.b.rx.len() } else { self.a.rx.len() }
+    }
+
     /// A character arrives on channel A (`false`) or B (`true`).
     pub fn receive(&mut self, channel_b: bool, v: u8) {
         let c = if channel_b { &mut self.b } else { &mut self.a };
