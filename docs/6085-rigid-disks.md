@@ -179,3 +179,6 @@ The Off-Line Diagnostics' own status words (DIAG-HB 5-24): op complete, op in pr
 3. Allow cylinder `ncyl` (one past the last logical cylinder) as the "diagnostic cylinder" unless a real SDD page shows otherwise [I].
 4. The Pilot-level structures on a formatted disk: PV root page = page 0, bad page table = page 1 (128 entries), SDD page = page 14, volume name "RD0"; Table 4-1 page numbers define the logical-volume split; in 6085-2 (Pilot 150) labels are not checked.
 5. For the Fuji Xerox list: **no information** in any document available (only the menu item "Set FUJI Xerox Rigid Disks" appears, DIAG-HB 4-70, 5-58).
+
+## 10. Addendum: Fuji Xerox list search (second pass)
+A full-text search of all converted documents (6085, globalView, viewpoint) for the Fuji names (FX 26MB MR533, FX 51MB MR535, FX 26MB M2225D, FX 51MB M2227D, FX 86MB M2243T, FX 54MB MK134FA, FX 54MB MR335, FX 86MB MR548) and for "FX 26/51/54/86" finds **no match**. The Fuji list, and geometry for US/RX Mods 5-6 and 80MB Mods 2-4, is not in bitsavers `6085/`, `globalView/` or `viewpoint/`; it must come from the diagnostics software itself or vendor data sheets. Note that the US/RX menu already contains MR322/MR535/M2243AS/MK56FB (vendor names Rodime-Miniscribe-style "MR" series, Micropolis, Toshiba), so the Fuji list probably reuses some of the same mechanisms [I].
