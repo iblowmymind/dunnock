@@ -53,10 +53,29 @@ impl DriveType {
     }
 }
 
-/// The US/RX drive list, in the utility's order.
+/// The drives of the System Configuration Utility's lists, in its order,
+/// with the EEPROM words it stores for each (read back from the utility's
+/// hex display; Offline Diagnostics 2.0.2).
 pub const DRIVE_TYPES: &[DriveType] = &[
     DriveType { key: "st212", label: "10MB Mod 1 - ST212", heads: 4, sectors: 16, cylinders: 306, rwc: 0xffff, precomp: 0x0080, code: 0x0001 },
-    DriveType { key: "st213", label: "10MB Mod 2 - ST213", heads: 2, sectors: 16, cylinders: 0x265, rwc: 0xffff, precomp: 0x012c, code: 0x0009 },
+    DriveType { key: "st213", label: "10MB Mod 2 - ST213", heads: 2, sectors: 16, cylinders: 613, rwc: 0xffff, precomp: 0x012c, code: 0x0009 },
+    DriveType { key: "tm703", label: "20MB Mod 1 - TM703", heads: 5, sectors: 16, cylinders: 384, rwc: 0xffff, precomp: 0x0154, code: 0x0002 },
+    DriveType { key: "tm702", label: "20MB Mod 2 - TM702", heads: 4, sectors: 16, cylinders: 480, rwc: 0xffff, precomp: 0x012c, code: 0x0003 },
+    DriveType { key: "st4026", label: "20MB Mod 2 - ST4026", heads: 4, sectors: 16, cylinders: 480, rwc: 0xffff, precomp: 0x012c, code: 0x0004 },
+    DriveType { key: "q530", label: "20MB Mod 3 - Q530", heads: 6, sectors: 16, cylinders: 320, rwc: 0xffff, precomp: 0x0100, code: 0x0006 },
+    DriveType { key: "st225", label: "20MB Mod 4 - ST225", heads: 4, sectors: 16, cylinders: 480, rwc: 0xffff, precomp: 0x012c, code: 0x000a },
+    DriveType { key: "mr322", label: "20MB Mod 5 - MR322", heads: 4, sectors: 16, cylinders: 615, rwc: 0xffff, precomp: 0x7fff, code: 0x001c },
+    DriveType { key: "d3126", label: "20MB Mod 6 - D3126", heads: 4, sectors: 16, cylinders: 615, rwc: 0xffff, precomp: 0x0100, code: 0x001d },
+    DriveType { key: "t20-tm703", label: "T20MB Mod A - TM703", heads: 5, sectors: 16, cylinders: 492, rwc: 0xffff, precomp: 0x0154, code: 0x000f },
+    DriveType { key: "t20-tm702", label: "T20MB Mod B - TM702", heads: 4, sectors: 16, cylinders: 615, rwc: 0xffff, precomp: 0x012c, code: 0x0010 },
+    DriveType { key: "t20-st4026", label: "T20MB Mod B - ST4026", heads: 4, sectors: 16, cylinders: 615, rwc: 0xffff, precomp: 0x012c, code: 0x0011 },
+    DriveType { key: "t20-q530", label: "T20MB Mod C - Q530", heads: 6, sectors: 16, cylinders: 410, rwc: 0xffff, precomp: 0x0100, code: 0x0012 },
+    DriveType { key: "t20-st225", label: "T20MB Mod D - ST225", heads: 4, sectors: 16, cylinders: 615, rwc: 0xffff, precomp: 0x012c, code: 0x0013 },
+    DriveType { key: "q540", label: "40MB Mod 1 - Q540", heads: 8, sectors: 16, cylinders: 480, rwc: 0xffff, precomp: 0x0100, code: 0x0005 },
+    DriveType { key: "m1303", label: "40MB Mod 2 - M1303", heads: 5, sectors: 16, cylinders: 768, rwc: 0xffff, precomp: 0x0190, code: 0x0007 },
+    DriveType { key: "st4051", label: "40MB Mod 3 - ST4051", heads: 5, sectors: 16, cylinders: 768, rwc: 0xffff, precomp: 0x7fff, code: 0x000b },
+    DriveType { key: "st251", label: "40MB Mod 4 - ST251", heads: 6, sectors: 16, cylinders: 640, rwc: 0xffff, precomp: 0x7fff, code: 0x000c },
+    DriveType { key: "mr535", label: "40MB Mod 5 - MR535", heads: 5, sectors: 16, cylinders: 971, rwc: 0xffff, precomp: 0x0000, code: 0x001e },
     DriveType { key: "m1325", label: "80MB Mod 1 - M1325", heads: 8, sectors: 16, cylinders: 960, rwc: 0xffff, precomp: 0x7fff, code: 0x0008 },
 ];
 

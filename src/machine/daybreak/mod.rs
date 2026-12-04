@@ -460,6 +460,13 @@ pub struct Daybreak {
     last_cursor: [u16; 16],
     watch_pcs: Vec<u32>,
     dumped: bool,
+    /// DUNNOCK_PERF: per-emulated-second counters (next report time, doorbells, IOP interrupts).
+    perf: Option<(u64, u64, u64, u64, u64)>,
+    doorbells: u64,
+    iop_instructions: u64,
+    /// DUNNOCK_EVENT_WINDOW=START:LEN (seconds): log doorbells, disk ops and Mesa interrupts.
+    event_window: Option<(u64, u64)>,
+    ev_prev: (bool, u64, u64),
 }
 
 impl Daybreak {
@@ -579,6 +586,14 @@ impl Daybreak {
             pending_floppy: None,
             last_cursor: [0; 16],
             dumped: false,
+            perf: std::env::var_os("DUNNOCK_PERF").map(|_| (1_000_000_000, 0, 0, 0, 0)),
+            doorbells: 0,
+            iop_instructions: 0,
+            event_window: std::env::var("DUNNOCK_EVENT_WINDOW").ok().and_then(|v| {
+                let (a, b) = v.split_once(':')?;
+                Some(((a.parse::<f64>().ok()? * 1e9) as u64, (b.parse::<f64>().ok()? * 1e9) as u64))
+            }),
+            ev_prev: (false, 0, 0),
             watch_pcs: std::env::var("DUNNOCK_WATCH_PC").map(|v| v.split(',').filter_map(|x| u32::from_str_radix(x, 16).ok()).collect()).unwrap_or_default(),
             trace_from: std::env::var("DUNNOCK_TRACE_IO").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| (s * 1e9) as u64),
         };
@@ -624,6 +639,7 @@ impl Daybreak {
             let mut bus = IopBus { io: &mut self.io, cp: &mut self.cp, cs: &mut self.cs };
             self.iop.step(&mut bus)
         };
+        self.iop_instructions += 1;
         if let Some(d) = self.io.dma_done.take() {
             let pcb = &mut self.iop.pcb;
             pcb.write16(0xc0, d.src as u16);
@@ -658,8 +674,25 @@ impl Daybreak {
             let mut mem = CpMemory { top: self.io.mem.top, ram: &mut self.io.mem.dram };
             self.cp.run_cycles(clocks, &self.cs, &mut mem);
         }
+        if let Some((start, len)) = self.event_window {
+            if self.now_ns >= start && self.now_ns < start + len {
+                let t = (self.now_ns - start) as f64 / 1e3;
+                let (pm, pops, pbells) = self.ev_prev;
+                if self.cp.mint != pm {
+                    eprintln!("{t:10.1}us  CP interrupt from IOP {}", if self.cp.mint { "raised" } else { "taken (IntStat)" });
+                }
+                if self.io.rdc.ops != pops {
+                    eprintln!("{t:10.1}us  disk op #{}", self.io.rdc.ops);
+                }
+                if self.cp.mesa_int_edge && self.doorbells == pbells {
+                    eprintln!("{t:10.1}us  doorbell CP->IOP");
+                }
+                self.ev_prev = (self.cp.mint, self.io.rdc.ops, self.doorbells);
+            }
+        }
         if self.cp.mesa_int_edge {
             self.cp.mesa_int_edge = false;
+            self.doorbells += 1;
             if !self.io.mesa_latch {
                 self.io.mesa_latch = true;
                 self.io.pic_slave.raise_irq(5);
@@ -743,6 +776,21 @@ impl Machine for Daybreak {
             if self.now_ns >= *at {
                 let (_, img) = self.pending_floppy.take().unwrap();
                 self.io.fdc.set_disk(Some(img));
+            }
+        }
+        if let Some((next, ops, bells, cp, iop)) = self.perf {
+            if self.now_ns >= next {
+                eprintln!(
+                    "perf {:.0}s: rdc ops {} doorbells {} CP {}k uinstr IOP {}k instr  IOP cs:ip {:04x}:{:04x}",
+                    self.now_ns as f64 / 1e9,
+                    self.io.rdc.ops - ops,
+                    self.doorbells - bells,
+                    (self.cp.instructions - cp) / 1000,
+                    (self.iop_instructions - iop) / 1000,
+                    self.iop.sregs[1],
+                    self.iop.ip
+                );
+                self.perf = Some((next + 1_000_000_000, self.io.rdc.ops, self.doorbells, self.cp.instructions, self.iop_instructions));
             }
         }
         while self.debt > 0 {
