@@ -64,11 +64,28 @@ impl Display {
         self.reg[(port - WINDOW_BASE) as usize] = v;
     }
 
-    pub fn read(&self, port: u16) -> u8 {
+    pub fn read(&mut self, port: u16) -> u8 {
         match port {
             R_TYPE_SIZE => self.type_size,
+            // ED60-ED6F: DCM software reset (DCM drawing 156P03346 sheet 17,
+            // "ED60/ED6X Software Reset"): the boot ROM blanks the display,
+            // reads it, then programs every register again.
+            0xed60..=0xed6f => {
+                self.soft_reset();
+                0
+            }
             0xec80 | 0xec84 | 0xec88 => 0,
             _ => self.reg[(port - WINDOW_BASE) as usize],
+        }
+    }
+
+    /// The DDC's registers return to their power-up state: video disabled,
+    /// the border-pattern latch back at its first half, cursor cleared.
+    pub fn soft_reset(&mut self) {
+        self.reg[R_CONTROL] = 0;
+        self.border_toggle = false;
+        for r in [R_CURSOR_X_HI, R_CURSOR_X_LO, R_CURSOR_Y_LO, R_CURSOR_Y_HI] {
+            self.reg[r] = 0;
         }
     }
 

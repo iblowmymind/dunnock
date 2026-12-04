@@ -36,8 +36,8 @@ The [inventory](6085-inventory.md) checked against what `src/machine/daybreak/` 
 | Rigid disk controller (8X305 + AM2942 + FIFO) | 200–216 | done | DCB-level model; geometry per pack; ops 0–7; error codes 21/23/31/81; two-sector write FIFO (a disk write's DMA completes when the page fits); a failed label verify still delivers the data (Pilot's boot channel depends on it); the verify compares label words 0–7 and reads the boot-chain link (words 8–9) back, and a multi-sector read follows the chain (stops after an FFFF FFFF end link, jumps at any other non-zero link) — inferred from the boot ROM, which reads boot files in runs with a zero link in the label it expects |
 | 82586 Ethernet + SEEQ 8002 | A0, C0 | done | NetHub link |
 | Speaker (80186 timer 0, control b14) | – | done | tone from timer 0's max counts |
-| Expansion channel / option boards (PCO, LPO, SPO) | 100–1FF, XIntrReq0–7 | missing | the configuration fields exist; no board is emulated |
-| Cartridge tape (floppy drive 1) | – | missing | |
+| Expansion channel / option boards (PCO, LPO, SPO) | 100–1FF, XIntrReq0–7 | missing (absent) | no board is fitted: the slot's I/O space reads FF (undriven bus), the expansion 8259 is present, arbiter commands F2/F4/F8 are accepted. The boards themselves can't be built from the available documents: the IOP reference covers only the IOP side of the PCE arbiter, and no register map of the PCO's I/O and display trappers, the LPO or the SPO survives. The configuration fields are passed to software, which then tries to use the board |
+| Cartridge tape (floppy drive 1) | – | missing (absent) | a floppy-tape drive on the FDC cable; its command protocol is undocumented. Drives 1–3 answer as empty drives |
 
 ## Display (DCM)
 
@@ -46,7 +46,8 @@ The [inventory](6085-inventory.md) checked against what `src/machine/daybreak/` 
 | Bitmap display, border, cursor and mix function | done | `display.rs` |
 | 15-inch / 19-inch monitors | done | the size-sense bit (ECCC bit 0) follows the configuration; the boot ROM then programs 832×633 or 1088×861 |
 | Gate-array vs DDC controller (ECCC bit 1) | partial | reports the DDC |
-| Colour display | missing | undocumented on the 6085 |
+| Colour display | missing | undocumented on the 6085 (the DCM decodes ED80–EDFF as CMPS', probably a colour-map select; nothing else is known) |
+| DCM software reset (ED60–ED6F) | done | a read resets the DDC registers (video off, border latch, cursor); the boot ROM uses it before programming the display |
 | Vertical retrace interrupt | done | slave IR0 |
 
 ## Configuration (EEPROM)

@@ -304,6 +304,9 @@ impl IopBus<'_> {
                 0
             }
             0xa0 => 0,
+            // The expansion channel (option slot C5): no PCO, LPO or SPO
+            // board is fitted, so nothing drives the data bus.
+            0x100..=0x1ff => 0xff,
             // Memory status registers of MCC #1-#3 (MCC #3 only with an MEB).
             0xed20..=0xed25 => {
                 let m = ((port - 0xed20) / 2) as usize;
