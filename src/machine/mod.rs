@@ -19,6 +19,26 @@ pub enum Model {
 }
 
 impl Model {
+    pub const ALL: [Model; 3] = [Model::Dandelion, Model::Daybreak, Model::Duke];
+
+    /// The name used in configuration files and on the command line.
+    pub fn key(self) -> &'static str {
+        match self {
+            Model::Dandelion => "8010",
+            Model::Daybreak => "6085",
+            Model::Duke => "6085-II",
+        }
+    }
+
+    /// The name shown in the user interface.
+    pub fn label(self) -> &'static str {
+        match self {
+            Model::Dandelion => "Xerox 8010 (Dandelion)",
+            Model::Daybreak => "Xerox 6085 (Daybreak)",
+            Model::Duke => "Xerox 6085-II (Duke) - not yet emulated",
+        }
+    }
+
     pub fn from_name(s: &str) -> Option<Model> {
         match s.to_ascii_lowercase().as_str() {
             "8010" | "1108" | "dandelion" | "dlion" | "star" => Some(Model::Dandelion),
@@ -71,5 +91,65 @@ pub fn create(cfg: &crate::config::Config) -> std::io::Result<Box<dyn Machine>> 
         Model::Dandelion => Ok(Box::new(dandelion::Dandelion::new(cfg)?)),
         Model::Daybreak => Ok(Box::new(daybreak::Daybreak::new(cfg)?)),
         Model::Duke => duke::create(cfg),
+    }
+}
+
+/// The rigid disk types a new disk can be created as, per system:
+/// (key, description).
+pub fn disk_types(model: Model) -> Vec<(&'static str, String)> {
+    match model {
+        Model::Dandelion => vec![
+            ("sa1004", "10MB Shugart SA1004 (256 cyl, 4 heads)".to_string()),
+            ("q2040", "40MB Quantum Q2040 (512 cyl, 8 heads)".to_string()),
+            ("q2080", "80MB Quantum Q2080 (1172 cyl, 7 heads)".to_string()),
+        ],
+        Model::Daybreak | Model::Duke => daybreak::sysconfig::DRIVE_TYPES
+            .iter()
+            .map(|d| {
+                (d.key, format!("{} ({} cyl, {} heads, {} sectors, {:.1} MB formatted)", d.label, d.cylinders, d.heads, d.sectors, d.capacity() as f64 / 1e6))
+            })
+            .collect(),
+    }
+}
+
+pub fn disk_types_text() -> String {
+    let mut s = String::new();
+    for m in [Model::Dandelion, Model::Daybreak] {
+        s.push_str(&format!("{}:\n", m.label()));
+        for (k, d) in disk_types(m) {
+            s.push_str(&format!("  {k:<10} {d}\n"));
+        }
+    }
+    s
+}
+
+/// Create a new rigid disk image of type `kind` for `model` at `path`.
+/// 8010 packs start blank (the installer formats them, as on Darkstar);
+/// 6085 packs are low-level formatted as the diagnostics' formatter leaves
+/// them, ready for the installer to partition.
+pub fn new_disk(model: Model, kind: &str, path: &std::path::Path) -> Result<String, String> {
+    if path.exists() {
+        return Err(format!("{} already exists", path.display()));
+    }
+    match model {
+        Model::Dandelion => {
+            let t = match kind.to_ascii_lowercase().as_str() {
+                "sa1004" => dandelion::disk::DriveType::Sa1004,
+                "q2040" => dandelion::disk::DriveType::Q2040,
+                "q2080" => dandelion::disk::DriveType::Q2080,
+                _ => return Err(format!("unknown 8010 disk type {kind} (sa1004, q2040, q2080)")),
+            };
+            let mut d = dandelion::disk::Sa1000Drive::new();
+            d.new_pack(t, path);
+            d.dirty = true;
+            d.save().map_err(|e| e.to_string())?;
+            Ok(format!("8010 {kind} pack"))
+        }
+        Model::Daybreak | Model::Duke => {
+            let t = daybreak::sysconfig::drive_type(kind).ok_or_else(|| format!("unknown 6085 disk type {kind} (see --list-disk-types)"))?;
+            let mut d = daybreak::rdc::RigidDrive::factory_formatted(t.geometry(), path);
+            d.save().map_err(|e| e.to_string())?;
+            Ok(format!("6085 {} pack, formatted", t.label))
+        }
     }
 }

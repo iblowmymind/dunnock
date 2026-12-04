@@ -8,7 +8,7 @@
 use super::console;
 use crate::config::Config;
 use crate::input::{Key, MouseButton};
-use crate::machine::Machine;
+
 use sdl2::audio::{AudioCallback, AudioSpecDesired};
 use sdl2::event::Event;
 use sdl2::keyboard::{Mod, Scancode};
@@ -69,7 +69,15 @@ fn map_key(sc: Scancode) -> Option<Key> {
     })
 }
 
-pub fn run(mut m: Box<dyn Machine>, cfg: &Config) {
+pub fn run(cfg: Config) {
+    let mut m = match crate::machine::create(&cfg) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("dunnock: {e}");
+            std::process::exit(1);
+        }
+    };
+    let cfg = &cfg;
     let sdl = sdl2::init().expect("SDL init");
     let video = sdl.video().expect("SDL video");
     let (mut w, mut h) = (m.framebuffer().width as u32, m.framebuffer().height as u32);
@@ -187,7 +195,7 @@ pub fn run(mut m: Box<dyn Machine>, cfg: &Config) {
         let now = Instant::now();
         let dt = now.duration_since(last).min(Duration::from_millis(50));
         last = now;
-        if cfg.unthrottled {
+        if !cfg.throttle {
             let t0 = Instant::now();
             while t0.elapsed() < Duration::from_millis(14) {
                 m.run_for(5_000_000);

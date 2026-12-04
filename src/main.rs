@@ -1,41 +1,58 @@
 //! Dunnock command-line entry point.
 
-use dunnock::config::{Config, TodMode};
+use dunnock::config::{BootDevice, Config, DateTime, NetInterface, TodMode};
 use dunnock::input::Key;
 use dunnock::machine::{self, Machine, Model};
 use std::path::PathBuf;
 use std::time::Instant;
 
 const USAGE: &str = "\
-Dunnock — Xerox 8010 / 6085 workstation emulator
+Dunnock - Xerox 8010 / 6085 workstation emulator
 
-usage: dunnock [options]
+usage: dunnock [-config FILE] [-rompath DIR] [-start] [options]
 
-  --model M          8010 (Dandelion, default), 6085 (Daybreak), 6085-ii (Duke, reserved)
-  --hd PATH          rigid disk image (created if missing)
-  --floppy PATH      floppy image (.imd or .dmk)
-  --roms DIR         ROM directory (default: ./roms; machine ROMs in DIR/8010, DIR/6085)
-  --boot-rom PATH    6085 boot ROM (merged U196/U223 image)
-  --eeprom PATH      6085 configuration EEPROM (93C46, 128 bytes)
-  --memory KW        main memory in kilowords
-  --host-id HEX      48-bit Ethernet host address
-  --net SPEC         none | nethub:HOST:PORT
-  --tod MODE         host | y2k (host time - 28 years, default) | unset | SECONDS
-  --alt-boot N       8010: hold AltBoot for N seconds (2 = floppy, 3 = Ethernet)
-  --boot-floppy      boot from floppy (8010: AltBoot 2; 6085: hold F2 at power-on)
-  --boot-key CODE    6085: keyboard scan code (decimal) held at power-on
-  --fast             do not throttle to real time
-  --print-server     8010: emulate the LSEP print-server wakeups (Services print servers)
+Settings come from the configuration file (FILE, or dunnock.cfg in the
+current directory, or ~/.config/dunnock/dunnock.cfg), which the
+Configuration dialog edits; the options below override it for this run.
 
-headless / testing:
-  --headless         no window
-  --seconds S        emulated seconds to run (headless)
-  --screenshot PATH  write the screen as PNG at the end (headless)
-  --shot-every S     also write PATH.<n>.png every S emulated seconds
-  --type TEXT@T      type TEXT at emulated time T seconds (repeatable; \\n = Return)
-  --key NAME@T       press and release key NAME at time T (repeatable)
-  --swap PATH@T      change the floppy at time T (repeatable)
-  --print-mp         log maintenance-panel code changes
+  -config FILE         configuration file to load (and save from the dialog)
+  -rompath DIR         ROM directory (machine ROMs in DIR/8010, DIR/6085)
+  -start               start the system as soon as the window opens
+  --type M             system type: 8010 (default), 6085, 6085-II
+  --hd PATH            rigid disk image
+  --floppy PATH        floppy image (.imd or .dmk)
+  --memory KW          8010 memory in kilowords (128..768)
+  --host-id ID         Ethernet host address, e.g. 00:00:aa:01:23:45
+  --net SPEC           none | nethub:HOST:PORT
+  --tod MODE           host | host-y2k | unset | YYYY-MM-DD[ HH:MM:SS]
+  --boot DEVICE        default | rigid | floppy | ethernet | rigid-diagnostics |
+                       floppy-diagnostics | ethernet-diagnostics | alternate-ethernet
+  --boot-floppy        same as --boot floppy
+  --boot-key CODE      6085: also hold this keyboard scan code at power-on
+  --fast               run as fast as possible (no throttling)
+  --print-server       8010: emulate the LSEP print-server wakeups
+  --eeprom PATH        6085: use this EEPROM image instead of the configuration
+  --boot-rom PATH      6085: boot ROM image
+  --disk-type T        6085: rigid disk type (see --list-disk-types)
+  --set S.KEY=VALUE    set any configuration key, e.g. --set 6085.word13=220c
+  --save-config        write the configuration (with overrides) back to FILE
+  --print-config       print the effective configuration and exit
+  --list-disk-types    list the rigid disk types for each system and exit
+  --new-disk TYPE PATH create a new, formatted rigid disk image and exit
+
+headless / automation:
+  --headless           no window
+  --seconds S          emulated seconds to run (0 = until 'quit' on stdin)
+  --screenshot PATH    write the screen as PNG at the end
+  --shot-every S       also write PATH.<n>.png every S emulated seconds
+  --type-text TEXT@T   type TEXT at emulated time T (repeatable; \\n = Return)
+  --key NAME@T         press and release key NAME at time T (repeatable)
+  --swap PATH@T        change the floppy at time T (repeatable)
+  --print-mp           log maintenance-panel code changes
+
+While running (window or headless), commands can be typed on stdin:
+  floppy PATH | eject | type TEXT | key NAME | mouse DX DY | click [BUTTON] |
+  screenshot PATH | reset | status | quit
 ";
 
 struct Script {
@@ -54,116 +71,178 @@ fn parse_at(s: &str) -> Option<(String, f64)> {
     Some((s[..i].to_string(), s[i + 1..].parse().ok()?))
 }
 
+fn die(msg: impl std::fmt::Display) -> ! {
+    eprintln!("dunnock: {msg}");
+    std::process::exit(2)
+}
+
 fn main() {
-    let mut cfg = Config::default();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+
+    // The configuration file comes first; everything else overrides it.
+    let cfg_path = args
+        .iter()
+        .position(|a| a == "-config" || a == "--config")
+        .map(|i| PathBuf::from(args.get(i + 1).unwrap_or_else(|| die("-config needs a file"))))
+        .unwrap_or_else(Config::default_path);
+    let (mut cfg, warnings) = Config::load(&cfg_path);
+    for w in warnings {
+        eprintln!("dunnock: {w}");
+    }
+
     let mut headless = false;
     let mut seconds = 60.0f64;
     let mut shot: Option<PathBuf> = None;
     let mut shot_every: Option<f64> = None;
     let mut print_mp = false;
     let mut script: Vec<Script> = Vec::new();
-    let mut boot_floppy = false;
-    let mut memory_set = false;
+    let mut save = false;
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     let need = |i: &mut usize| -> String {
         *i += 1;
-        match args.get(*i) {
-            Some(v) => v.clone(),
-            None => {
-                eprintln!("missing value for {}", args[*i - 1]);
-                std::process::exit(2)
-            }
-        }
+        args.get(*i).cloned().unwrap_or_else(|| die(format!("missing value for {}", args[*i - 1])))
     };
     while i < args.len() {
         let a = args[i].clone();
         match a.as_str() {
-            "-h" | "--help" => {
+            "-h" | "-help" | "--help" => {
                 print!("{USAGE}");
                 return;
             }
-            "--model" => {
+            "-config" | "--config" => {
+                need(&mut i);
+            }
+            "-rompath" | "--rompath" | "--roms" => cfg.rom_dir = need(&mut i).into(),
+            "-start" | "--start" => cfg.start = true,
+            "--type" | "--model" => {
                 let v = need(&mut i);
-                cfg.model = Model::from_name(&v).unwrap_or_else(|| {
-                    eprintln!("unknown model {v}");
-                    std::process::exit(2)
-                })
+                cfg.model = Model::from_name(&v).unwrap_or_else(|| die(format!("unknown system type {v}")))
             }
             "--hd" => cfg.hard_disk = Some(need(&mut i).into()),
             "--floppy" => cfg.floppy = Some(need(&mut i).into()),
-            "--roms" => cfg.rom_dir = need(&mut i).into(),
-            "--boot-rom" => cfg.boot_rom = Some(need(&mut i).into()),
             "--eeprom" => cfg.eeprom = Some(need(&mut i).into()),
+            "--boot-rom" => cfg.boot_rom = Some(need(&mut i).into()),
             "--memory" => {
-                cfg.memory_kw = need(&mut i).parse().expect("--memory");
-                memory_set = true;
-            }
-            "--host-id" => cfg.host_id = u64::from_str_radix(need(&mut i).trim_start_matches("0x"), 16).expect("--host-id"),
-            "--net" => cfg.network = need(&mut i),
-            "--tod" => {
                 let v = need(&mut i);
-                cfg.tod = match v.as_str() {
-                    "host" => TodMode::Host,
-                    "y2k" => TodMode::HostY2k,
-                    "unset" => TodMode::Unset,
-                    n => TodMode::Fixed(n.parse().expect("--tod")),
+                cfg.set("system", "memory", &v).unwrap_or_else(|e| die(e))
+            }
+            "--host-id" => {
+                let v = need(&mut i);
+                cfg.set("system", "host_id", &v).unwrap_or_else(|e| die(e))
+            }
+            "--net" => {
+                let v = need(&mut i);
+                if v == "none" {
+                    cfg.net_interface = NetInterface::None;
+                } else if let Some(rest) = v.strip_prefix("nethub:") {
+                    let (h, p) = rest.rsplit_once(':').unwrap_or((rest, "3333"));
+                    cfg.net_interface = NetInterface::NetHub;
+                    cfg.nethub_host = h.to_string();
+                    cfg.nethub_port = p.parse().unwrap_or_else(|_| die(format!("bad port in {v}")));
+                } else {
+                    die(format!("--net: expected none or nethub:HOST:PORT, not {v}"));
                 }
             }
-            "--alt-boot" => cfg.alt_boot = need(&mut i).parse().expect("--alt-boot"),
-            "--boot-floppy" => boot_floppy = true,
-            "--boot-key" => cfg.boot_keys.push(need(&mut i).parse().expect("--boot-key")),
-            "--fast" => cfg.unthrottled = true,
+            "--tod" => {
+                let v = need(&mut i);
+                if let Some(m) = TodMode::from_key(&v) {
+                    cfg.tod_mode = m;
+                } else if let Some(d) = DateTime::parse(&v) {
+                    if v.trim().len() > 10 {
+                        cfg.tod_mode = TodMode::DateTime;
+                        cfg.tod_date_time = d;
+                    } else {
+                        cfg.tod_mode = TodMode::Date;
+                        cfg.tod_date = d;
+                    }
+                } else {
+                    die(format!("--tod: bad mode or date {v}"));
+                }
+            }
+            "--boot" => {
+                let v = need(&mut i);
+                cfg.boot = BootDevice::from_key(&v).unwrap_or_else(|| die(format!("unknown boot device {v}")))
+            }
+            "--boot-floppy" => cfg.boot = BootDevice::Floppy,
+            "--alt-boot" => {
+                let n: i32 = need(&mut i).parse().unwrap_or_else(|_| die("--alt-boot N"));
+                cfg.boot = BootDevice::ALL.into_iter().find(|b| b.alt_boot_count() == n).unwrap_or(BootDevice::Default);
+            }
+            "--boot-key" => cfg.boot_keys.push(need(&mut i).parse().unwrap_or_else(|_| die("--boot-key CODE"))),
+            "--fast" => cfg.throttle = false,
             "--print-server" => cfg.print_server = true,
+            "--disk-type" => {
+                let v = need(&mut i);
+                cfg.daybreak.set("disk_type", &v).unwrap_or_else(|e| die(e))
+            }
+            "--set" => {
+                let v = need(&mut i);
+                let (k, val) = v.split_once('=').unwrap_or_else(|| die("--set SECTION.KEY=VALUE"));
+                let (sec, key) = k.split_once('.').unwrap_or_else(|| die("--set SECTION.KEY=VALUE"));
+                cfg.set(sec.trim(), key.trim(), val.trim()).unwrap_or_else(|e| die(e));
+            }
+            "--save-config" => save = true,
+            "--print-config" => {
+                print!("{}", cfg.to_text());
+                return;
+            }
+            "--list-disk-types" => {
+                print!("{}", dunnock::machine::disk_types_text());
+                return;
+            }
+            "--new-disk" => {
+                let t = need(&mut i);
+                let p = PathBuf::from(need(&mut i));
+                match dunnock::machine::new_disk(cfg.model, &t, &p) {
+                    Ok(desc) => {
+                        println!("created {}: {desc}", p.display());
+                        return;
+                    }
+                    Err(e) => die(e),
+                }
+            }
             "--headless" => headless = true,
-            "--seconds" => seconds = need(&mut i).parse().expect("--seconds"),
+            "--seconds" => seconds = need(&mut i).parse().unwrap_or_else(|_| die("--seconds S")),
             "--screenshot" => shot = Some(need(&mut i).into()),
-            "--shot-every" => shot_every = Some(need(&mut i).parse().expect("--shot-every")),
+            "--shot-every" => shot_every = Some(need(&mut i).parse().unwrap_or_else(|_| die("--shot-every S"))),
             "--print-mp" => print_mp = true,
-            "--type" => {
-                let (t, at) = parse_at(&need(&mut i)).expect("--type TEXT@SECONDS");
+            "--type-text" | "--typein" => {
+                let (t, at) = parse_at(&need(&mut i)).unwrap_or_else(|| die("--type-text TEXT@SECONDS"));
                 script.push(Script { at, action: Action::Type(t.replace("\\n", "\n")) });
             }
             "--swap" => {
-                let (p, at) = parse_at(&need(&mut i)).expect("--swap PATH@SECONDS");
+                let (p, at) = parse_at(&need(&mut i)).unwrap_or_else(|| die("--swap PATH@SECONDS"));
                 script.push(Script { at, action: Action::Floppy(p) });
             }
             "--key" => {
-                let (k, at) = parse_at(&need(&mut i)).expect("--key NAME@SECONDS");
-                let key = Key::from_name(&k).unwrap_or_else(|| panic!("unknown key {k}"));
+                let (k, at) = parse_at(&need(&mut i)).unwrap_or_else(|| die("--key NAME@SECONDS"));
+                let key = Key::from_name(&k).unwrap_or_else(|| die(format!("unknown key {k}")));
                 script.push(Script { at, action: Action::Key(key) });
             }
-            other => {
-                eprintln!("unknown option {other}\n\n{USAGE}");
-                std::process::exit(2);
-            }
+            other => die(format!("unknown option {other}\n\n{USAGE}")),
         }
         i += 1;
     }
-    if boot_floppy {
-        match cfg.model {
-            Model::Dandelion => cfg.alt_boot = 2,
-            _ => cfg.boot_keys.push(100),
+    if save {
+        match cfg.save(None) {
+            Ok(()) => eprintln!("dunnock: saved configuration to {}", cfg.path.as_ref().unwrap().display()),
+            Err(e) => die(format!("saving configuration: {e}")),
         }
     }
-    if !memory_set && cfg.model != Model::Dandelion {
-        cfg.memory_kw = 0;
-    }
-
-    let mut m = match machine::create(&cfg) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("dunnock: {e}");
-            std::process::exit(1);
-        }
-    };
 
     if headless || !cfg!(feature = "gui") {
+        let mut m = match machine::create(&cfg) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("dunnock: {e}");
+                std::process::exit(1);
+            }
+        };
         run_headless(m.as_mut(), seconds, shot, shot_every, print_mp, script);
     } else {
         #[cfg(feature = "gui")]
-        dunnock::frontend::window::run(m, &cfg);
+        dunnock::frontend::window::run(cfg);
     }
 }
 
@@ -237,10 +316,10 @@ fn run_headless(
             }
             si += 1;
         }
-        // Feed queued key transitions at a human pace (one per 30 ms).
+        // Feed queued key transitions at a human pace.
         if let Some((k, d)) = pending.pop_front() {
             m.key(k, d);
-            m.run_for(30_000_000);
+            m.run_for(if d { dunnock::frontend::console::KEY_HOLD_NS } else { dunnock::frontend::console::KEY_GAP_NS });
         } else {
             m.run_for(slice);
         }

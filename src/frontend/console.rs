@@ -81,6 +81,13 @@ pub fn spawn_stdin() -> Receiver<Command> {
 }
 
 /// Apply a console command; returns false to quit.
+/// How long scripted keystrokes are held and released.  The guests sample
+/// the keyboard rather than queueing transitions (the 6085's Pilot polls the
+/// keyboard bitmap), so a stroke shorter than a sampling period can be missed
+/// when the machine is busy; these match a brisk human typist.
+pub const KEY_HOLD_NS: u64 = 90_000_000;
+pub const KEY_GAP_NS: u64 = 70_000_000;
+
 pub fn apply(m: &mut dyn Machine, c: Command) -> bool {
     match c {
         Command::Floppy(p) => {
@@ -96,15 +103,15 @@ pub fn apply(m: &mut dyn Machine, c: Command) -> bool {
                 if let Some((k, shift)) = Key::from_char(ch) {
                     if shift {
                         m.key(Key::LShift, true);
-                        m.run_for(20_000_000);
+                        m.run_for(KEY_GAP_NS);
                     }
                     m.key(k, true);
-                    m.run_for(30_000_000);
+                    m.run_for(KEY_HOLD_NS);
                     m.key(k, false);
-                    m.run_for(20_000_000);
+                    m.run_for(KEY_GAP_NS);
                     if shift {
                         m.key(Key::LShift, false);
-                        m.run_for(20_000_000);
+                        m.run_for(KEY_GAP_NS);
                     }
                 }
             }
@@ -112,8 +119,9 @@ pub fn apply(m: &mut dyn Machine, c: Command) -> bool {
         Command::Key(name) => match Key::from_name(&name) {
             Some(k) => {
                 m.key(k, true);
-                m.run_for(50_000_000);
+                m.run_for(KEY_HOLD_NS);
                 m.key(k, false);
+                m.run_for(KEY_GAP_NS);
             }
             None => eprintln!("unknown key {name}"),
         },

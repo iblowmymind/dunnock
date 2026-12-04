@@ -9,8 +9,9 @@ pub mod cp;
 pub mod display;
 pub mod memory;
 pub mod rdc;
+pub mod sysconfig;
 
-use crate::config::Config;
+use crate::config::{BootDevice, Config};
 use crate::cpu::i80186::{I80186, Pcb186};
 use crate::cpu::Bus186;
 use crate::input::{Key, MouseButton};
@@ -76,6 +77,8 @@ pub struct Io {
     diag_uart: Vec<u8>,
     /// Debug: log I/O port traffic (DUNNOCK_TRACE_IO=seconds).
     pub trace_io: bool,
+    /// DUNNOCK_KBD_LOG: log keyboard UART traffic.
+    pub kbd_log: bool,
     pub trace_pc: u32,
 }
 
@@ -230,7 +233,14 @@ impl IopBus<'_> {
             0x20 => io.pit.read_counter(0),
             0x22 => io.pit.read_counter(1),
             0x24 => io.pit.read_counter(2),
-            0x30 => io.kbd.read_data(),
+            0x30 => {
+                let st = io.kbd.rx_ready();
+                let v = io.kbd.read_data();
+                if io.kbd_log {
+                    eprintln!("kbd rx {v:02x}{}", if st { "" } else { " (not ready)" });
+                }
+                v
+            }
             0x32 => io.kbd.read_status(),
             0x50 => io.fdc.read_main_status(),
             0x52 => io.fdc.read_data(),
@@ -292,7 +302,12 @@ impl IopBus<'_> {
             0x22 => io.pit.write_counter(1, v),
             0x24 => io.pit.write_counter(2, v),
             0x26 => io.pit.write_control(v),
-            0x30 => io.kbd.write_data(v),
+            0x30 => {
+                if io.kbd_log {
+                    eprintln!("kbd tx {v:02x}");
+                }
+                io.kbd.write_data(v)
+            }
             0x32 => io.kbd.write_control(v),
             0x52 => {
                 let mut port = FdcDmaPort { mem: &mut io.mem, src: io.dma_src, dst: io.dma_dst, count: io.dma_count, done: &mut io.dma_done };
@@ -437,10 +452,14 @@ impl Daybreak {
             return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}: boot ROM must be 16384 bytes", rom_path.display())));
         }
         let mut eeprom = I93C46::new();
-        let ee_path = cfg.eeprom.clone().unwrap_or_else(|| dir.join("eeprom.bin"));
-        match std::fs::read(&ee_path) {
-            Ok(img) => eeprom.load(&img),
-            Err(e) => eprintln!("dunnock: no configuration EEPROM ({}: {e}); using a blank one", ee_path.display()),
+        // The configuration EEPROM: an image file if one is given, otherwise
+        // built from the configured system configuration.
+        match &cfg.eeprom {
+            Some(p) => {
+                let img = std::fs::read(p).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", p.display())))?;
+                eeprom.load(&img);
+            }
+            None => {}
         }
         // System DRAM: 4 MB covers the 3.7 MB maximum configuration.
         let mem = IopMemory::new(rom, 4 << 20);
@@ -454,7 +473,7 @@ impl Daybreak {
         }
         host_prom[6] = ck;
         host_prom[7] = !ck;
-        let link = crate::net::open_link(&cfg.network, mac);
+        let link = crate::net::open_link(&cfg.network_spec(), mac);
         let mut io = Io {
             mem,
             pic_master: I8259::new(),
@@ -487,10 +506,25 @@ impl Daybreak {
             dma_done: None,
             diag_uart: Vec::new(),
             trace_io: false,
+            kbd_log: std::env::var_os("DUNNOCK_KBD_LOG").is_some(),
             trace_pc: 0,
         };
+        // The rigid disk: a new pack takes the configured drive type.
+        let mut sys = cfg.daybreak.clone();
         if let Some(hd) = &cfg.hard_disk {
-            io.rdc.drive.load(hd)?;
+            let (c, h, s) = sys.disk_geometry();
+            let new_geom = sysconfig::drive_type_for(rdc::Geometry { cylinders: c as usize, heads: h as usize, sectors: s as usize })
+                .map(|d| d.geometry())
+                .unwrap_or(rdc::Geometry::M1325);
+            io.rdc.drive = rdc::RigidDrive::load(hd, new_geom)?;
+            if sys.disk_auto {
+                if let Some(d) = sysconfig::drive_type_for(io.rdc.drive.geom) {
+                    sys.set_drive_type(d);
+                }
+            }
+        }
+        if cfg.eeprom.is_none() {
+            io.eeprom.load(&sys.image());
         }
         if let Some(fd) = &cfg.floppy {
             io.fdc.set_disk(Some(FloppyImage::load(fd)?));
@@ -517,7 +551,16 @@ impl Daybreak {
             trace_from: std::env::var("DUNNOCK_TRACE_IO").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| (s * 1e9) as u64),
         };
         // The boot ROM accepts a boot-icon key once its self-tests are done (~8 s).
-        for &k in &cfg.boot_keys {
+        let icon = match cfg.boot {
+            BootDevice::Default => None,
+            BootDevice::Rigid => Some(99),
+            BootDevice::Floppy => Some(100),
+            BootDevice::Ethernet | BootDevice::AlternateEthernet => Some(101),
+            BootDevice::RigidDiagnostics => Some(103),
+            BootDevice::FloppyDiagnostics => Some(104),
+            BootDevice::EthernetDiagnostics => Some(105),
+        };
+        for &k in icon.iter().chain(&cfg.boot_keys) {
             m.keys.push_back((8_000_000_000, k));
             m.keys.push_back((8_200_000_000, k | KEY_UP));
         }
@@ -601,6 +644,9 @@ impl Daybreak {
                 break;
             }
             self.keys.pop_front();
+            if self.io.kbd_log {
+                eprintln!("kbd host {code:02x} at {:.3}s backlog {}", self.now_ns as f64 / 1e9, self.io.kbd.rx_backlog());
+            }
             self.io.kbd.push_rx(code);
         }
         if self.io.kbd.rx_backlog() == 0 && (self.mouse_dx != 0 || self.mouse_dy != 0) {

@@ -145,8 +145,8 @@ impl Dandelion {
     pub fn new(cfg: &Config) -> io::Result<Dandelion> {
         let rom_dir = cfg.rom_dir.join("8010");
         let rom = load_proms(&rom_dir).or_else(|_| load_proms(&cfg.rom_dir))?;
-        let kw = cfg.memory_kw.clamp(128, 1024);
-        let link = crate::net::open_link(&cfg.network, cfg.host_mac());
+        let kw = cfg.memory_kw.clamp(128, 768);
+        let link = crate::net::open_link(&cfg.network_spec(), cfg.host_mac());
         let mut dev = Devices::new(
             memory::Memory::new(kw),
             rom,
@@ -154,8 +154,8 @@ impl Dandelion {
             ethernet::Ethernet::new(link),
             iopdev::TodClock::new(cfg.tod_seconds()),
         );
-        dev.alt_boot = cfg.alt_boot;
-        dev.alt_boot_counter = cfg.alt_boot;
+        dev.alt_boot = cfg.boot.alt_boot_count();
+        dev.alt_boot_counter = dev.alt_boot;
         if let Some(hd) = &cfg.hard_disk {
             if hd.exists() {
                 dev.disk.drive.load(hd)?;
