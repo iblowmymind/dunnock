@@ -1,0 +1,29 @@
+[package]
+name = "dunnock"
+version = "0.1.0"
+edition = "2021"
+description = "Dunnock: a multi-system emulator for the Xerox 8010 (Dandelion) and 6085 (Daybreak) workstations"
+license = "BSD-2-Clause"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "dunnock"
+path = "src/main.rs"
+
+[features]
+default = ["gui"]
+gui = ["dep:minifb"]
+
+[dependencies]
+minifb = { version = "0.27", optional = true }
+
+[profile.release]
+opt-level = 3
+debug = 1
+lto = "thin"
+codegen-units = 1
+
+[profile.dev]
+opt-level = 1
