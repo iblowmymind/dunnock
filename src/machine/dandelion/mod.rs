@@ -56,6 +56,7 @@ pub struct Dandelion {
     trace_from: Option<u64>,
     /// Insert floppies write-protected.
     pub floppy_wp: bool,
+    chords: super::Chords,
 }
 
 /// The IOP's view of the world.
@@ -172,7 +173,7 @@ impl Dandelion {
             img.write_protected |= cfg.floppy_write_protect;
             dev.fdc.insert(img);
         }
-        let mut m = Dandelion { iop: I8085::new(), cp: DlionCp::new(), dev, iop_debt: 0, floppy_wp: cfg.floppy_write_protect, trace_from: std::env::var("DUNNOCK_TRACE_PORTS").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| (s * 1e9) as u64) };
+        let mut m = Dandelion { iop: I8085::new(), cp: DlionCp::new(), dev, iop_debt: 0, floppy_wp: cfg.floppy_write_protect, chords: Default::default(), trace_from: std::env::var("DUNNOCK_TRACE_PORTS").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| (s * 1e9) as u64) };
         m.cp.print_server = cfg.print_server;
         m.start_events();
         Ok(m)
@@ -281,6 +282,57 @@ impl Dandelion {
         cycles as u64 * CP_CYCLE_NS
     }
 
+    /// What a host key is on the 8010, for Help ▸ Keyboard ("" = the key
+    /// the host key is labelled with).
+    pub fn key_label(key: Key) -> Option<&'static str> {
+        use Key::*;
+        if super::Chords::is_chord_key(key) {
+            return Some("AGAIN\n(Ctrl+Meta)");
+        }
+        Some(match key {
+            Backspace => "BACK\nSPACE",
+            Return | KpEnter => "RETURN",
+            LShift | RShift => "SHIFT",
+            CapsLock => "LOCK",
+            Backslash => "FONT\n(\\ |)",
+            Escape => "STOP",
+            Delete => "DELETE",
+            RAlt => "DEFN/\nEXPAND",
+            LAlt => "KEYBOARD",
+            Right => "OPEN",
+            Left => "PROPS",
+            Up => "COPY",
+            Down => "MOVE",
+            PageUp => "FIND",
+            PageDown => "SAME",
+            End => "SKIP/\nNEXT",
+            Home => "UNDO",
+            F1 => "CENTER",
+            F2 => "BOLD",
+            F3 => "ITALICS",
+            F4 => "T1",
+            F5 => "T10",
+            F6 => "UNDER-\nLINE",
+            F7 => "SUPER-\nSCRIPT",
+            F8 => "LARGER/\nSMALLER",
+            F9 => "MARGINS",
+            F10 => "FONT",
+            F11 => "HELP",
+            F12 => "SUB-\nSCRIPT",
+            Pause => "DEFAULTS",
+            Space => "",
+            _ if Self::key_code(key).is_some() => "",
+            _ => return None,
+        })
+    }
+
+    /// Host key to 8010 keyboard code (Darkstar's code chart).  The layout
+    /// follows the 6085 one, with the 8010's closest keys.
+    #[cfg(test)]
+    pub(crate) fn key_code_for_test(k: Key) -> Option<u8> {
+        Self::key_code(k)
+    }
+
     fn key_code(key: Key) -> Option<u8> {
         use Key::*;
         Some(match key {
@@ -292,15 +344,34 @@ impl Dandelion {
             Num6 => 0x77, Num7 => 0x76, Num8 => 0x75, Num9 => 0x74,
             Minus => 0x72, Equals => 0x71, Return | KpEnter => 0x50, Space => 0x36, Backspace => 0x70,
             LBracket => 0x62, RBracket => 0x61, Period => 0x44, Comma => 0x45, Slash => 0x43,
-            Semicolon => 0x53, Quote => 0x52, Backquote => 0x51, Right => 0x7d, Tab => 0x6d,
+            Semicolon => 0x53, Quote => 0x52, Backquote => 0x51, Tab => 0x6d,
             CapsLock => 0x5e, LShift => 0x5f, RShift => 0x42,
-            F1 => 0x3a, F2 => 0x3b, F3 => 0x39, F4 => 0x19, F5 => 0x28, F6 => 0x18,
-            F7 => 0x37, F8 => 0x17, F9 => 0x1d, F10 => 0x1c, F11 => 0x1b, F12 => 0x1a,
-            PrintScreen => 0x16, ScrollLock => 0x14, Pause => 0x13, NumLock => 0x12,
-            Home => 0x22, PageUp => 0x15, End | Escape => 0x30, PageDown => 0x31, Up => 0x23,
-            Left => 0x24, Backslash => 0x33, Down => 0x32,
-            LCtrl | RCtrl => 0x17, LAlt | RAlt | LMeta | RMeta => 0x37,
-            Delete => 0x3b, Insert => 0x35,
+            Backslash => 0x33,        // FONT, which is also \ | on this keyboard
+            Escape => 0x35,           // STOP
+            Delete => 0x3b,           // DELETE
+            RAlt => 0x30,             // DEFN/EXPAND
+            LAlt => 0x32,             // KEYBOARD
+            Right => 0x37,            // OPEN
+            Left => 0x17,             // PROPS
+            Up => 0x19,               // COPY
+            Down => 0x18,             // MOVE
+            PageUp => 0x39,           // FIND
+            PageDown => 0x28,         // SAME
+            End => 0x22,              // SKIP/NEXT
+            Home => 0x15,             // UNDO
+            F1 => 0x1d,               // CENTER
+            F2 => 0x1c,               // BOLD
+            F3 => 0x1b,               // ITALICS
+            F4 => 0x1e,               // T1 (CASE on the 6085)
+            F5 => 0x11,               // T10 (STRIKEOUT on the 6085)
+            F6 => 0x1a,               // UNDERLINE
+            F7 => 0x16,               // SUPERSCRIPT
+            F8 => 0x13,               // LARGER/SMALLER
+            F9 => 0x24,               // MARGINS
+            F10 => 0x33,              // FONT
+            F11 => 0x23,              // HELP
+            F12 => 0x14,              // SUBSCRIPT
+            Pause => 0x12,            // DEFAULTS
             _ => return None,
         })
     }
@@ -329,6 +400,12 @@ impl Machine for Dandelion {
     }
 
     fn key(&mut self, key: Key, down: bool) {
+        if let Some(again) = self.chords.again(key, down) {
+            self.dev.kbd.key(0x3a, again); // AGAIN
+        }
+        if super::Chords::is_chord_key(key) {
+            return;
+        }
         if let Some(c) = Self::key_code(key) {
             self.dev.kbd.key(c, down);
         }

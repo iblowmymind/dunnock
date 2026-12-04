@@ -194,15 +194,26 @@ disk timeline), `DUNNOCK_RS232_LOG` (6085 serial output), `DUNNOCK_OPHIST=N` (60
 
 ### Keyboard mapping
 
-8010: F1 Again, F2 Delete, F3 Find, F4 Copy, F5 Same, F6 Move, F7 Open,
-F8 Props, F9 Center, F10 Bold, F11 Italics, F12 Underline, Home Skip/Next,
-PgUp Undo, End/Esc Defn/Expand, PgDn Stop, Up Help, Left Margins,
-Right (K48), Down Keyboard, `\` Font; Ctrl = Props.
+**Help ▸ Keyboard** shows the mapping as a picture of the host keyboard.
 
-6085: Esc Stop, F12 Undo, PgUp Again, Home Find, PgDn Copy, End Same,
-Insert Open, Menu/Win Props, Ctrl Font, F1–F10 the top-row keys (at power-on
-F1 rigid disk, F2 floppy, F3 Ethernet, F5–F7 the same with diagnostics),
-Backspace Back Space, Delete DEL, Tab the → (tab) key.
+| Host key | 6085 (1186 label) | 8010 |
+|---|---|---|
+| F1–F10 | CENTER, BOLD, ITALIC, CASE, STRIKEOUT, UNDERLINE, SUPER/SUB, LARGER/SMALLER, MARGINS, FONT (LOOKS) | CENTER, BOLD, ITALICS, T1, T10, UNDERLINE, SUPERSCRIPT, LARGER/SMALLER, MARGINS, FONT |
+| F11, F12, Pause | – | HELP, SUBSCRIPT, DEFAULTS |
+| Esc | STOP | STOP |
+| `` ` `` (left of 1) | ESC (a symbol key on the 6085) | `` ` `` |
+| Backspace / Delete | BACK SPACE / DELETE | BACK SPACE / DELETE |
+| Right Alt / Left Alt | DEFINE/EXPAND (EXPAND) / KEYBOARD (META (ALT)) | DEFN/EXPAND / KEYBOARD |
+| → ← ↑ ↓ | OPEN (HELP), PROPS (EDIT), COPY, MOVE | OPEN, PROPS, COPY, MOVE |
+| PgUp / PgDn / End / Home | FIND / SAME / SKIP/NEXT (NEXT) / UNDO | FIND / SAME / SKIP/NEXT / UNDO |
+| Insert | CLEAR (PrtSc / DO IT, keypad) | – |
+| Ctrl + Win/Cmd | AGAIN | AGAIN |
+| Tab, Caps Lock, Return | TAB, LOCK, RETURN | TAB, LOCK, RETURN |
+| `\` | – | FONT (`\ \|` on the 8010) |
+
+At power-on the 6085's F1 boots the rigid disk, F2 the floppy, F3 Ethernet
+and F5–F7 the same with diagnostics.  **Ctrl+Alt** (Cmd+Alt on macOS)
+releases a captured mouse.
 
 ### Disk image formats
 

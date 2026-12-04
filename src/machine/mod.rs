@@ -50,6 +50,37 @@ impl Model {
 }
 
 /// A running workstation, as seen by a front end.
+/// Host chords shared by the machines: Ctrl together with Meta (Win/Cmd)
+/// is the Xerox AGAIN key.  Ctrl and Meta on their own are not keys.
+#[derive(Default)]
+pub struct Chords {
+    ctrl: u8,
+    meta: u8,
+    again: bool,
+}
+
+impl Chords {
+    /// Feed a host key.  Returns `Some(down)` when AGAIN goes down or up.
+    pub fn again(&mut self, key: Key, down: bool) -> Option<bool> {
+        let count = match key {
+            Key::LCtrl | Key::RCtrl => &mut self.ctrl,
+            Key::LMeta | Key::RMeta => &mut self.meta,
+            _ => return None,
+        };
+        *count = if down { (*count + 1).min(2) } else { count.saturating_sub(1) };
+        let both = self.ctrl > 0 && self.meta > 0;
+        if both != self.again {
+            self.again = both;
+            return Some(both);
+        }
+        None
+    }
+
+    pub fn is_chord_key(key: Key) -> bool {
+        matches!(key, Key::LCtrl | Key::RCtrl | Key::LMeta | Key::RMeta)
+    }
+}
+
 pub trait Machine {
     /// Human-readable model name.
     fn name(&self) -> &'static str;
@@ -96,6 +127,16 @@ pub fn create(cfg: &crate::config::Config) -> std::io::Result<Box<dyn Machine>> 
         Model::Dandelion => Ok(Box::new(dandelion::Dandelion::new(cfg)?)),
         Model::Daybreak => Ok(Box::new(daybreak::Daybreak::new(cfg)?)),
         Model::Duke => duke::create(cfg),
+    }
+}
+
+/// What a host key does on the emulated keyboard, for Help ▸ Keyboard:
+/// None = not mapped, "" = the key printed on the host key, otherwise the
+/// emulated key's name (lines separated by \n).
+pub fn key_label(model: Model, key: Key) -> Option<&'static str> {
+    match model {
+        Model::Dandelion => dandelion::Dandelion::key_label(key),
+        Model::Daybreak | Model::Duke => daybreak::Daybreak::key_label(key),
     }
 }
 
@@ -161,6 +202,24 @@ pub fn new_disk(model: Model, kind: &str, path: &std::path::Path, host_id: u64) 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_mapped_key_has_a_label() {
+        use crate::input::Key::*;
+        let all = [
+            A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
+            Num0, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9,
+            Minus, Equals, LBracket, RBracket, Semicolon, Quote, Backquote, Backslash,
+            Comma, Period, Slash, Space, Return, Backspace, Tab, Escape, CapsLock,
+            LShift, RShift, LAlt, RAlt, F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
+            Up, Down, Left, Right, Home, End, PageUp, PageDown, Insert, Delete,
+            PrintScreen, ScrollLock, Pause, NumLock,
+        ];
+        for k in all {
+            assert_eq!(super::dandelion::Dandelion::key_label(k).is_some(), super::dandelion::Dandelion::key_code_for_test(k).is_some(), "8010 {k:?}");
+            assert_eq!(super::daybreak::Daybreak::key_label(k).is_some(), super::daybreak::Daybreak::key_code_for_test(k).is_some(), "6085 {k:?}");
+        }
+    }
+
     use super::*;
 
     #[test]

@@ -3,7 +3,7 @@
 //! device, load floppies and rigid disks (or create new ones), open the
 //! configuration dialog and go full screen; a status bar with the
 //! maintenance-panel code, run state and speed; click the display to capture
-//! the mouse and keyboard, press Alt to release them.
+//! the mouse and keyboard, press Ctrl+Alt (Cmd+Alt on macOS) to release them.
 
 use crate::config::{BootDevice, Config, DateTime, NetInterface, TodMode};
 use crate::frontend::console;
@@ -86,6 +86,7 @@ struct App {
     // Confirmation for actions that power-cycle the machine.
     confirm: Option<(String, Box<dyn FnOnce(&mut App)>)>,
     about_open: bool,
+    keyboard_open: bool,
     cmds: std::sync::mpsc::Receiver<console::Command>,
     beep: Arc<AtomicU32>,
     _audio: Option<cpal::Stream>,
@@ -123,6 +124,7 @@ impl App {
             bad_pages_text: String::new(),
             confirm: None,
             about_open: false,
+            keyboard_open: false,
             cmds: console::spawn_stdin(),
             beep,
             _audio: audio,
@@ -250,14 +252,9 @@ impl App {
         }
         let (events, mods) = ctx.input(|i| (i.events.clone(), i.modifiers));
         let Some(m) = self.machine.as_mut() else { return };
-        // Modifier keys arrive only as modifier state.
-        let pairs = [(self.mods.shift, mods.shift, Key::LShift), (self.mods.ctrl, mods.ctrl, Key::LCtrl), (self.mods.mac_cmd, mods.mac_cmd, Key::LMeta)];
-        for (was, is, k) in pairs {
-            if was != is {
-                m.key(k, is);
-            }
-        }
-        let alt_released = self.mods.alt && !mods.alt;
+        // Ctrl+Alt (Cmd+Alt on macOS) lets go of the mouse.
+        let chord = |m: &egui::Modifiers| m.alt && (m.ctrl || m.mac_cmd);
+        let release_chord = chord(&mods) && !chord(&self.mods);
         self.mods = mods;
         let mut release = false;
         for e in events {
@@ -285,7 +282,7 @@ impl App {
                 _ => {}
             }
         }
-        if alt_released && self.captured {
+        if release_chord && self.captured {
             release = true;
         }
         if release {
@@ -388,6 +385,10 @@ impl App {
                 }
             });
             ui.menu_button("Help", |ui| {
+                if ui.button("Keyboard...").clicked() {
+                    self.keyboard_open = true;
+                    ui.close();
+                }
                 if ui.button("About...").clicked() {
                     self.about_open = true;
                     ui.close();
@@ -810,7 +811,7 @@ impl eframe::App for App {
                     };
                     ui.label(state);
                     ui.separator();
-                    ui.label(if self.captured { "Mouse captured. Press Alt to release." } else { "Click on the display to capture the mouse." });
+                    ui.label(if self.captured { if cfg!(target_os = "macos") { "Mouse captured. Press Cmd+Alt to release." } else { "Mouse captured. Press Ctrl+Alt to release." } } else { "Click on the display to capture the mouse." });
                     if let Some((msg, t)) = &self.message {
                         if t.elapsed() < Duration::from_secs(8) {
                             ui.separator();
@@ -874,6 +875,10 @@ impl eframe::App for App {
                 }
             }
         }
+        if self.keyboard_open {
+            let model = self.cfg.model;
+            super::keyboard::window(ctx, &mut self.keyboard_open, model);
+        }
         if self.about_open {
             egui::Window::new("About Dunnock").open(&mut self.about_open).collapsible(false).show(ctx, |ui| {
                 ui.heading("Dunnock");
@@ -924,6 +929,13 @@ fn map_key(k: egui::Key) -> Option<Key> {
         E::ArrowUp => Key::Up, E::ArrowDown => Key::Down, E::ArrowLeft => Key::Left, E::ArrowRight => Key::Right,
         E::Home => Key::Home, E::End => Key::End, E::PageUp => Key::PageUp, E::PageDown => Key::PageDown,
         E::Insert => Key::Insert, E::Delete => Key::Delete,
+        // Modifier keys arrive as their own physical keys, left and right apart.
+        E::ShiftLeft => Key::LShift, E::ShiftRight => Key::RShift,
+        E::ControlLeft => Key::LCtrl, E::ControlRight => Key::RCtrl,
+        E::AltLeft => Key::LAlt, E::AltRight => Key::RAlt,
+        E::SuperLeft => Key::LMeta, E::SuperRight => Key::RMeta,
+        E::CapsLock => Key::CapsLock, E::Pause => Key::Pause,
+        E::PrintScreen => Key::PrintScreen, E::ScrollLock => Key::ScrollLock, E::NumLock => Key::NumLock,
         _ => return None,
     })
 }

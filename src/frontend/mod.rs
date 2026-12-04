@@ -3,4 +3,6 @@
 
 pub mod console;
 #[cfg(feature = "gui")]
+pub mod keyboard;
+#[cfg(feature = "gui")]
 pub mod window;

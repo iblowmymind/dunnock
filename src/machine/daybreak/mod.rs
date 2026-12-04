@@ -520,6 +520,7 @@ pub struct Daybreak {
     mouse_dy: i32,
     last_render: Option<Instant>,
     dirty_frame: bool,
+    chords: super::Chords,
     trace_from: Option<u64>,
     /// A floppy waiting to be inserted (disk changes leave the drive empty briefly).
     pending_floppy: Option<(u64, FloppyImage)>,
@@ -677,6 +678,7 @@ impl Daybreak {
             mouse_dy: 0,
             last_render: None,
             dirty_frame: true,
+            chords: Default::default(),
             pending_floppy: None,
             last_cursor: [0; 16],
             dumped: false,
@@ -874,25 +876,99 @@ impl Daybreak {
         self.last_render = Some(Instant::now());
     }
 
+    /// What a host key is on the 6085, for Help ▸ Keyboard: the 6085 name,
+    /// then the 1186's label where it differs.
+    pub fn key_label(k: Key) -> Option<&'static str> {
+        use Key::*;
+        if super::Chords::is_chord_key(k) {
+            return Some("AGAIN\n(Ctrl+Meta)");
+        }
+        Some(match k {
+            Backspace => "BACK\nSPACE",
+            Tab => "TAB",
+            Return | KpEnter => "RETURN",
+            LShift | RShift => "SHIFT",
+            CapsLock => "LOCK",
+            Backquote => "ESC\n(symbol)",
+            Escape => "STOP",
+            Delete => "DELETE",
+            RAlt => "EXPAND",
+            LAlt => "KEYBOARD\n(META)",
+            Right => "OPEN\n(HELP)",
+            Left => "PROPS\n(EDIT)",
+            Up => "COPY",
+            Down => "MOVE",
+            PageUp => "FIND",
+            PageDown => "SAME",
+            End => "NEXT",
+            Home => "UNDO",
+            Insert => "CLEAR\n(DO IT)",
+            F1 => "CENTER",
+            F2 => "BOLD",
+            F3 => "ITALIC",
+            F4 => "CASE",
+            F5 => "STRIKE-\nOUT",
+            F6 => "UNDER-\nLINE",
+            F7 => "SUPER/\nSUB",
+            F8 => "LARGER/\nSMALLER",
+            F9 => "MARGINS",
+            F10 => "FONT\n(LOOKS)",
+            Space => "",
+            _ if Self::key_code(k).is_some() => "",
+            _ => return None,
+        })
+    }
+
     /// Host key to 6085 keyboard station code.  Station codes were read off
     /// the machine: each was held down and the bit it sets in Pilot's
     /// keyboard bitmap identified (docs/6085-hardware.md, "Keyboard station
-    /// codes").  17 is Back Space, 18 the (Para)Tab key, 85 Delete.
+    /// codes").  Names in comments are the 6085's; the 1186 relabels a few.
+    #[cfg(test)]
+    pub(crate) fn key_code_for_test(k: Key) -> Option<u8> {
+        Self::key_code(k)
+    }
+
     fn key_code(k: Key) -> Option<u8> {
         use Key::*;
         Some(match k {
             Q => 19, W => 20, E => 21, R => 22, T => 23, Y => 24, U => 25, I => 26, O => 27, P => 28,
             A => 33, S => 34, D => 35, F => 36, G => 37, H => 38, J => 39, K => 40, L => 41,
             Z => 47, X => 48, C => 49, V => 50, B => 51, N => 52, M => 53,
-            Num1 | Kp1 => 5, Num2 | Kp2 => 6, Num3 | Kp3 => 7, Num4 | Kp4 => 8, Num5 | Kp5 => 9,
-            Num6 | Kp6 => 10, Num7 | Kp7 => 11, Num8 | Kp8 => 12, Num9 | Kp9 => 13, Num0 | Kp0 => 14,
-            Minus => 15, Equals => 16, LBracket => 29, RBracket => 30, Semicolon => 42, Quote => 43, Backquote => 44,
-            Comma => 54, Period => 55, Slash => 56, Tab => 18, Return | KpEnter => 31, Space => 61,
-            LShift => 45, RShift => 57, CapsLock => 109, Backspace => 17, Delete => 85,
-            Escape => 84, F12 => 86, PageUp => 87, Home => 88, PageDown => 89, End => 91,
-            Insert => 93, RMeta | LMeta => 94, LCtrl | RCtrl => 108,
-            F1 => 99, F2 => 100, F3 => 101, F4 => 102, F5 => 103, F6 => 104, F7 => 105,
-            F8 => 106, F9 => 107, F10 => 108,
+            Num1 => 5, Num2 => 6, Num3 => 7, Num4 => 8, Num5 => 9,
+            Num6 => 10, Num7 => 11, Num8 => 12, Num9 => 13, Num0 => 14,
+            Minus => 15, Equals => 16, LBracket => 29, RBracket => 30, Semicolon => 42, Quote => 43,
+            Comma => 54, Period => 55, Slash => 56, Space => 61,
+            Backspace => 17,          // Back Space
+            Tab => 18,                // (Para)Tab
+            Return | KpEnter => 31,   // NewPara (Return)
+            LShift => 45, RShift => 57, CapsLock => 109,
+            Backquote => 4,           // the key left of 1 (ESC on the 1186, a symbol key)
+            Escape => 84,             // STOP
+            Delete => 85,             // DELETE
+            RAlt => 63,               // DEFINE/EXPAND ("EXPAND")
+            LAlt => 46,               // KEYBOARD ("META (ALT)")
+            Right => 93,              // OPEN ("HELP")
+            Left => 94,               // PROPS ("EDIT")
+            Up => 89,                 // COPY
+            Down => 92,               // MOVE
+            PageUp => 88,             // FIND
+            PageDown => 91,           // SAME
+            End => 72,                // SKIP/NEXT ("NEXT", keypad)
+            Home => 86,               // UNDO
+            Insert => 68,             // CLEAR ("PrtSc / DO IT", keypad)
+            F1 => 99,                 // CENTER
+            F2 => 100,                // BOLD
+            F3 => 101,                // ITALIC
+            F4 => 102,                // CASE
+            F5 => 103,                // STRIKEOUT
+            F6 => 104,                // UNDERLINE
+            F7 => 105,                // SUPER/SUB
+            F8 => 106,                // LARGER/SMALLER
+            F9 => 107,                // MARGINS
+            F10 => 108,               // FONT ("LOOKS")
+            Kp7 => 69, Kp8 => 70, Kp9 => 71, Kp4 => 73, Kp5 => 74, Kp6 => 75,
+            Kp1 => 77, Kp2 => 78, Kp3 => 79, Kp0 => 80, KpPeriod => 82,
+            KpPlus => 64, KpMinus => 65, KpMultiply => 66, KpDivide => 67,
             _ => return None,
         })
     }
@@ -987,6 +1063,12 @@ impl Machine for Daybreak {
     }
 
     fn key(&mut self, key: Key, down: bool) {
+        if let Some(again) = self.chords.again(key, down) {
+            self.keys.push_back((0, if again { 87 } else { 87 | KEY_UP })); // AGAIN
+        }
+        if super::Chords::is_chord_key(key) {
+            return;
+        }
         if let Some(c) = Self::key_code(key) {
             self.keys.push_back((0, if down { c } else { c | KEY_UP }));
         }
