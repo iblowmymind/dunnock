@@ -127,7 +127,7 @@ pub fn disk_types_text() -> String {
 /// 8010 packs start blank (the installer formats them, as on Darkstar);
 /// 6085 packs are low-level formatted as the diagnostics' formatter leaves
 /// them, ready for the installer to partition.
-pub fn new_disk(model: Model, kind: &str, path: &std::path::Path) -> Result<String, String> {
+pub fn new_disk(model: Model, kind: &str, path: &std::path::Path, host_id: u64) -> Result<String, String> {
     if path.exists() {
         return Err(format!("{} already exists", path.display()));
     }
@@ -147,9 +147,10 @@ pub fn new_disk(model: Model, kind: &str, path: &std::path::Path) -> Result<Stri
         }
         Model::Daybreak | Model::Duke => {
             let t = daybreak::sysconfig::drive_type(kind).ok_or_else(|| format!("unknown 6085 disk type {kind} (see --list-disk-types)"))?;
-            let mut d = daybreak::rdc::RigidDrive::factory_formatted(t.geometry(), Some(t.code), path);
+            let seq = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as u32).unwrap_or(1);
+            let mut d = daybreak::format::diag_formatted(t, host_id, seq, path);
             d.save().map_err(|e| e.to_string())?;
-            Ok(format!("6085 {} pack, formatted", t.label))
+            Ok(format!("6085 {} pack, formatted with physical volume RD0", t.label))
         }
     }
 }
@@ -164,7 +165,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         for key in ["st4026", "tm702", "xt2190", "fx-mr535"] {
             let p = dir.join(format!("{key}.rd"));
-            new_disk(Model::Daybreak, key, &p).unwrap();
+            new_disk(Model::Daybreak, key, &p, 0xaa012345).unwrap();
             let t = daybreak::sysconfig::drive_type(key).unwrap();
             let d = daybreak::rdc::RigidDrive::load(&p, daybreak::rdc::Geometry::M1325, None).unwrap();
             assert_eq!(d.geom, t.geometry(), "{key}");

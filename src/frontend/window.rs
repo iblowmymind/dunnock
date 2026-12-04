@@ -432,7 +432,7 @@ impl App {
                 a.save_config();
                 a.power_on();
             }),
-            Pick::RigidNew(kind) => match machine::new_disk(self.cfg.model, kind, &path) {
+            Pick::RigidNew(kind) => match machine::new_disk(self.cfg.model, kind, &path, self.cfg.host_id) {
                 Ok(desc) => {
                     self.note(format!("Created {}: {desc}", file_name(&path)));
                     self.confirm("Loading the new rigid disk restarts the system.", move |a| {

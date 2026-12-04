@@ -7,6 +7,7 @@
 pub mod chips;
 pub mod cp;
 pub mod display;
+pub mod format;
 pub mod memory;
 pub mod rdc;
 pub mod sysconfig;
@@ -464,6 +465,8 @@ pub struct Daybreak {
     perf: Option<(u64, u64, u64, u64, u64)>,
     doorbells: u64,
     iop_instructions: u64,
+    /// Insert floppies write-protected.
+    pub floppy_wp: bool,
     /// DUNNOCK_EVENT_WINDOW=START:LEN (seconds): log doorbells, disk ops and Mesa interrupts.
     event_window: Option<(u64, u64)>,
     ev_prev: (bool, u64, u64),
@@ -543,7 +546,14 @@ impl Daybreak {
             let (c, h, s) = sys.disk_geometry();
             let configured = sysconfig::drive_type_for(rdc::Geometry { cylinders: c as usize, heads: h as usize, sectors: s as usize }, Some(sys.get(sysconfig::word::DISK_CODE)));
             let new_geom = configured.map(|d| d.geometry()).unwrap_or(rdc::Geometry::M1325);
-            io.rdc.drive = rdc::RigidDrive::load(hd, new_geom, configured.map(|d| d.code))?;
+            io.rdc.drive = if hd.exists() {
+                rdc::RigidDrive::load(hd, new_geom, configured.map(|d| d.code))?
+            } else {
+                // A new pack, as the diagnostics' formatter would leave it.
+                let t = configured.or_else(|| sysconfig::drive_type("m1325")).unwrap();
+                let seq = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as u32).unwrap_or(1);
+                format::diag_formatted(t, cfg.host_id, seq, hd)
+            };
             if sys.disk_auto {
                 if let Some(d) = sysconfig::drive_type_for(io.rdc.drive.geom, io.rdc.drive.code) {
                     sys.set_drive_type(d);
@@ -565,7 +575,9 @@ impl Daybreak {
         let large = sysconfig::FIELDS.iter().find(|f| f.key == "display_large").unwrap();
         io.display.type_size = (io.display.type_size & !1) | (!sys.flag(large)) as u8;
         if let Some(fd) = &cfg.floppy {
-            io.fdc.set_disk(Some(FloppyImage::load(fd)?));
+            let mut img = FloppyImage::load(fd)?;
+            img.write_protected |= cfg.floppy_write_protect;
+            io.fdc.set_disk(Some(img));
         }
         io.kbd.loopback_timed = true;
         let mut iop = I80186::new();
@@ -588,6 +600,7 @@ impl Daybreak {
             perf: std::env::var_os("DUNNOCK_PERF").map(|_| (1_000_000_000, 0, 0, 0, 0)),
             doorbells: 0,
             iop_instructions: 0,
+            floppy_wp: cfg.floppy_write_protect,
             event_window: std::env::var("DUNNOCK_EVENT_WINDOW").ok().and_then(|v| {
                 let (a, b) = v.split_once(':')?;
                 Some(((a.parse::<f64>().ok()? * 1e9) as u64, (b.parse::<f64>().ok()? * 1e9) as u64))
@@ -861,7 +874,11 @@ impl Machine for Daybreak {
 
     fn insert_floppy(&mut self, path: Option<&Path>) -> io::Result<()> {
         let new = match path {
-            Some(p) => Some(FloppyImage::load(p)?),
+            Some(p) => {
+                let mut img = FloppyImage::load(p)?;
+                img.write_protected |= self.floppy_wp;
+                Some(img)
+            }
             None => None,
         };
         // Eject now; the new disk goes in three seconds later, as an operator would.

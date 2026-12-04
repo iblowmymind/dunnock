@@ -125,6 +125,10 @@ impl RigidDrive {
         if !path.exists() {
             return Ok(Self::factory_formatted(new_geom, new_code, path));
         }
+        Self::load_existing(path)
+    }
+
+    fn load_existing(path: &Path) -> io::Result<RigidDrive> {
         let d = fs::read(path)?;
         // Find the geometry: from a Dunnock trailer, or from the raw size.
         let mut geom = None;
@@ -463,6 +467,9 @@ impl Rdc {
     }
 
     fn command(&mut self, cmd: u8, mem: &mut IopMemory) {
+        if self.log {
+            eprintln!("RDC cmd {cmd:02x} (stream {})", self.xfer_active);
+        }
         let cc = cmd & 3;
         if cc == 1 || cc == 2 {
             self.xfer_active = false;
@@ -475,11 +482,17 @@ impl Rdc {
             }
             2 => {
                 self.execute_dob();
+                // A disk-to-memory DMA armed before Execute completes only
+                // now, when the first sector has come off the disk (and not
+                // at all if the operation failed).
                 if self.data_dma_armed {
-                    for i in 0..SECTOR_BYTES {
-                        mem.dma_write8(self.data_dma_addr + i as u32, self.buf[i]);
-                    }
                     self.data_dma_armed = false;
+                    if self.status & 0x80 == 0 {
+                        for i in 0..SECTOR_BYTES {
+                            mem.dma_write8(self.data_dma_addr + i as u32, self.buf[i]);
+                        }
+                        self.dma_delay = IRQ_DELAY;
+                    }
                 }
                 if !self.xfer_active {
                     self.ctlr_delay = IRQ_DELAY;
@@ -495,6 +508,9 @@ impl Rdc {
     fn start_dma(&mut self, mem: &mut IopMemory) {
         self.dma_was_reset = false;
         let n = self.word_count();
+        if self.log {
+            eprintln!("RDC dma {n} words dir {} (stream {})", self.dma_dir, self.xfer_active);
+        }
         let a = self.dma_addr;
         if n <= 34 {
             if self.dma_dir == 1 {
@@ -513,8 +529,11 @@ impl Rdc {
                 self.buf[i] = mem.dma_read8(a + i as u32);
             }
         } else {
+            // Disk to memory with no transfer running: the DMA waits for the
+            // FIFO, which fills only when the IOP executes a read.
             self.data_dma_armed = true;
             self.data_dma_addr = a;
+            return;
         }
         self.dma_delay = IRQ_DELAY;
     }

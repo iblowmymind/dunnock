@@ -194,7 +194,7 @@ fn main() {
             "--new-disk" => {
                 let t = need(&mut i);
                 let p = PathBuf::from(need(&mut i));
-                match dunnock::machine::new_disk(cfg.model, &t, &p) {
+                match dunnock::machine::new_disk(cfg.model, &t, &p, cfg.host_id) {
                     Ok(desc) => {
                         println!("created {}: {desc}", p.display());
                         return;
