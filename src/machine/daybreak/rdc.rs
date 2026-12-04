@@ -28,6 +28,9 @@ pub const LABEL_WORDS: usize = 10;
 const TRAILER_V1: &[u8; 16] = b"DUNNOCK-RD1325-1";
 /// Version 2 packs: the magic, then cylinders (u16 BE), heads, sectors.
 const TRAILER_V2: &[u8; 16] = b"DUNNOCK-RD6085-2";
+/// Version 3 packs: as version 2, then the drive type code (u16 BE,
+/// FFFF = unknown), which tells apart drive types of the same geometry.
+const TRAILER_V3: &[u8; 16] = b"DUNNOCK-RD6085-3";
 
 /// A drive's geometry (512-byte sectors).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +75,8 @@ impl Geometry {
 /// The drive: sector data, labels and which sectors have been formatted.
 pub struct RigidDrive {
     pub geom: Geometry,
+    /// The System Configuration drive type code the pack was made for.
+    pub code: Option<u16>,
     data: Vec<u8>,
     labels: Vec<u16>,
     formatted: Vec<bool>,
@@ -91,6 +96,7 @@ impl RigidDrive {
         let n = geom.total_sectors();
         RigidDrive {
             geom,
+            code: None,
             data: vec![0; n * SECTOR_BYTES],
             labels: vec![0; n * LABEL_WORDS],
             formatted: vec![false; n],
@@ -104,8 +110,9 @@ impl RigidDrive {
     /// sector has its header, zero data and an empty label), which is what
     /// the diagnostics' formatter leaves too.  (A never-formatted pack would
     /// make every read fail.)
-    pub fn factory_formatted(geom: Geometry, path: &Path) -> RigidDrive {
+    pub fn factory_formatted(geom: Geometry, code: Option<u16>, path: &Path) -> RigidDrive {
         let mut d = RigidDrive::new(geom);
+        d.code = code;
         d.formatted.iter_mut().for_each(|f| *f = true);
         d.path = Some(path.to_path_buf());
         d.dirty = true;
@@ -114,14 +121,15 @@ impl RigidDrive {
 
     /// Load a pack.  A missing file becomes a new, formatted drive of
     /// geometry `new_geom`.
-    pub fn load(path: &Path, new_geom: Geometry) -> io::Result<RigidDrive> {
+    pub fn load(path: &Path, new_geom: Geometry, new_code: Option<u16>) -> io::Result<RigidDrive> {
         if !path.exists() {
-            return Ok(Self::factory_formatted(new_geom, path));
+            return Ok(Self::factory_formatted(new_geom, new_code, path));
         }
         let d = fs::read(path)?;
         // Find the geometry: from a Dunnock trailer, or from the raw size.
         let mut geom = None;
         let mut trailer_at = None;
+        let mut pack_code = None;
         for g in std::iter::once(Geometry::M1325).chain(super::sysconfig::DRIVE_TYPES.iter().map(|t| Geometry {
             cylinders: t.cylinders as usize,
             heads: t.heads as usize,
@@ -137,10 +145,10 @@ impl RigidDrive {
         if geom.is_none() {
             // Version 2: the trailer records the geometry; search for the
             // magic at each plausible data size.
-            let tail = |n: usize| d.len() >= n + 20 && &d[n..n + 16] == TRAILER_V2;
             let mut n = 0;
-            while n + 20 <= d.len() {
-                if tail(n) {
+            while n + 22 <= d.len() {
+                let v3 = &d[n..n + 16] == TRAILER_V3;
+                if v3 || &d[n..n + 16] == TRAILER_V2 {
                     let g = Geometry {
                         cylinders: u16::from_be_bytes([d[n + 16], d[n + 17]]) as usize,
                         heads: d[n + 18] as usize,
@@ -148,7 +156,13 @@ impl RigidDrive {
                     };
                     if g.data_bytes() == n {
                         geom = Some(g);
-                        trailer_at = Some(n + 20);
+                        if v3 {
+                            let c = u16::from_be_bytes([d[n + 20], d[n + 21]]);
+                            pack_code = (c != 0xffff).then_some(c);
+                            trailer_at = Some(n + 22);
+                        } else {
+                            trailer_at = Some(n + 20);
+                        }
                         break;
                     }
                 }
@@ -163,6 +177,7 @@ impl RigidDrive {
                 .unwrap_or(Geometry::M1325)
         });
         let mut drive = RigidDrive::new(geom);
+        drive.code = pack_code;
         drive.path = Some(path.to_path_buf());
         let total = geom.total_sectors();
         let nbytes = geom.data_bytes();
@@ -225,10 +240,11 @@ impl RigidDrive {
             fs::write(side(&path, "formatted"), &bits)?;
             fs::write(side(&path, "labels"), &labels)?;
         } else {
-            out.extend_from_slice(TRAILER_V2);
+            out.extend_from_slice(TRAILER_V3);
             out.extend_from_slice(&(self.geom.cylinders as u16).to_be_bytes());
             out.push(self.geom.heads as u8);
             out.push(self.geom.sectors as u8);
+            out.extend_from_slice(&self.code.unwrap_or(0xffff).to_be_bytes());
             out.extend_from_slice(&labels);
             out.extend_from_slice(&bits);
         }

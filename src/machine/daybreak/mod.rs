@@ -541,12 +541,11 @@ impl Daybreak {
         let mut sys = cfg.daybreak.clone();
         if let Some(hd) = &cfg.hard_disk {
             let (c, h, s) = sys.disk_geometry();
-            let new_geom = sysconfig::drive_type_for(rdc::Geometry { cylinders: c as usize, heads: h as usize, sectors: s as usize })
-                .map(|d| d.geometry())
-                .unwrap_or(rdc::Geometry::M1325);
-            io.rdc.drive = rdc::RigidDrive::load(hd, new_geom)?;
+            let configured = sysconfig::drive_type_for(rdc::Geometry { cylinders: c as usize, heads: h as usize, sectors: s as usize }, Some(sys.get(sysconfig::word::DISK_CODE)));
+            let new_geom = configured.map(|d| d.geometry()).unwrap_or(rdc::Geometry::M1325);
+            io.rdc.drive = rdc::RigidDrive::load(hd, new_geom, configured.map(|d| d.code))?;
             if sys.disk_auto {
-                if let Some(d) = sysconfig::drive_type_for(io.rdc.drive.geom) {
+                if let Some(d) = sysconfig::drive_type_for(io.rdc.drive.geom, io.rdc.drive.code) {
                     sys.set_drive_type(d);
                 }
             }

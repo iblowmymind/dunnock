@@ -182,3 +182,46 @@ The Off-Line Diagnostics' own status words (DIAG-HB 5-24): op complete, op in pr
 
 ## 10. Addendum: Fuji Xerox list search (second pass)
 A full-text search of all converted documents (6085, globalView, viewpoint) for the Fuji names (FX 26MB MR533, FX 51MB MR535, FX 26MB M2225D, FX 51MB M2227D, FX 86MB M2243T, FX 54MB MK134FA, FX 54MB MR335, FX 86MB MR548) and for "FX 26/51/54/86" finds **no match**. The Fuji list, and geometry for US/RX Mods 5-6 and 80MB Mods 2-4, is not in bitsavers `6085/`, `globalView/` or `viewpoint/`; it must come from the diagnostics software itself or vendor data sheets. Note that the US/RX menu already contains MR322/MR535/M2243AS/MK56FB (vendor names Rodime-Miniscribe-style "MR" series, Micropolis, Toshiba), so the Fuji list probably reuses some of the same mechanisms [I].
+
+## 11. Complete drive table (from the System Configuration Utility itself)
+
+Read back from Offline Diagnostics 2.0.2's EEPROM hex display after selecting each type (Dunnock session, Dec 2026) [O]. All types use 16 sectors/track and no reduced-write-current cylinder (word 9 = FFFF). This supersedes the inferred head counts above.
+
+| Key | Utility label | Cylinders | Heads | Precomp | Code | Formatted MB |
+|---|---|---|---|---|---|---|
+| st212 | 10MB Mod 1 - ST212 | 306 | 4 | 0x0080 | 0x0001 | 10.0 |
+| st213 | 10MB Mod 2 - ST213 | 613 | 2 | 0x012c | 0x0009 | 10.0 |
+| tm703 | 20MB Mod 1 - TM703 | 384 | 5 | 0x0154 | 0x0002 | 15.7 |
+| tm702 | 20MB Mod 2 - TM702 | 480 | 4 | 0x012c | 0x0003 | 15.7 |
+| st4026 | 20MB Mod 2 - ST4026 | 480 | 4 | 0x012c | 0x0004 | 15.7 |
+| q530 | 20MB Mod 3 - Q530 | 320 | 6 | 0x0100 | 0x0006 | 15.7 |
+| st225 | 20MB Mod 4 - ST225 | 480 | 4 | 0x012c | 0x000a | 15.7 |
+| mr322 | 20MB Mod 5 - MR322 | 615 | 4 | 0x7fff | 0x001c | 20.2 |
+| d3126 | 20MB Mod 6 - D3126 | 615 | 4 | 0x0100 | 0x001d | 20.2 |
+| t20-tm703 | T20MB Mod A - TM703 | 492 | 5 | 0x0154 | 0x000f | 20.2 |
+| t20-tm702 | T20MB Mod B - TM702 | 615 | 4 | 0x012c | 0x0010 | 20.2 |
+| t20-st4026 | T20MB Mod B - ST4026 | 615 | 4 | 0x012c | 0x0011 | 20.2 |
+| t20-q530 | T20MB Mod C - Q530 | 410 | 6 | 0x0100 | 0x0012 | 20.2 |
+| t20-st225 | T20MB Mod D - ST225 | 615 | 4 | 0x012c | 0x0013 | 20.2 |
+| q540 | 40MB Mod 1 - Q540 | 480 | 8 | 0x0100 | 0x0005 | 31.5 |
+| m1303 | 40MB Mod 2 - M1303 | 768 | 5 | 0x0190 | 0x0007 | 31.5 |
+| st4051 | 40MB Mod 3 - ST4051 | 768 | 5 | 0x7fff | 0x000b | 31.5 |
+| st251 | 40MB Mod 4 - ST251 | 640 | 6 | 0x7fff | 0x000c | 31.5 |
+| mr535 | 40MB Mod 5 - MR535 | 971 | 5 | 0x0000 | 0x001e | 39.8 |
+| d5146h | 40MB Mod 6 - D5146H | 615 | 8 | 0x0000 | 0x001f | 40.3 |
+| t40-st4051 | T40MB Mod C - ST4051 | 977 | 5 | 0x7fff | 0x0014 | 40.0 |
+| t40-st251 | T40MB Mod D - ST251 | 815 | 6 | 0x7fff | 0x0015 | 40.1 |
+| m1325 | 80MB Mod 1 - M1325 | 960 | 8 | 0x7fff | 0x0008 | 62.9 |
+| st4096 | 80MB Mod 2 - ST4096 | 853 | 9 | 0x7fff | 0x000e | 62.9 |
+| m2243as | 80MB Mod 3 - M2243AS | 698 | 11 | 0x7fff | 0x0020 | 62.9 |
+| mk56fb | 80MB Mod 4 - MK56FB | 768 | 10 | 0x7fff | 0x0021 | 62.9 |
+| 355-100 | 100MB Mod 1 - 355-100 | 1072 | 9 | 0x7fff | 0x0025 | 79.0 |
+| xt2190 | 190MB Mod 1 - XT2190 | 1224 | 15 | 0x7fff | 0x0026 | 150.4 |
+| fx-mr533 | FX 26MB - MR533 | 820 | 3 | 0x0000 | 0x0016 | 20.2 |
+| fx-mr535 | FX 51MB - MR535 | 971 | 5 | 0x0000 | 0x0017 | 39.8 |
+| fx-m2225d | FX 26MB - M2225D | 615 | 4 | 0x7fff | 0x0018 | 20.2 |
+| fx-m2227d | FX 51MB - M2227D | 615 | 8 | 0x7fff | 0x0019 | 40.3 |
+| fx-m2243t | FX 86MB - M2243T | 1185 | 7 | 0x0240 | 0x001a | 68.0 |
+| fx-mk134fa | FX 54MB - MK134FA | 733 | 7 | 0x0200 | 0x0022 | 42.0 |
+| fx-mr335 | FX 54MB - MR335 | 743 | 7 | 0x7fff | 0x0023 | 42.6 |
+| fx-mr548 | FX 86MB - MR548 | 1185 | 7 | 0x7fff | 0x0024 | 68.0 |

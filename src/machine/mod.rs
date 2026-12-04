@@ -147,9 +147,30 @@ pub fn new_disk(model: Model, kind: &str, path: &std::path::Path) -> Result<Stri
         }
         Model::Daybreak | Model::Duke => {
             let t = daybreak::sysconfig::drive_type(kind).ok_or_else(|| format!("unknown 6085 disk type {kind} (see --list-disk-types)"))?;
-            let mut d = daybreak::rdc::RigidDrive::factory_formatted(t.geometry(), path);
+            let mut d = daybreak::rdc::RigidDrive::factory_formatted(t.geometry(), Some(t.code), path);
             d.save().map_err(|e| e.to_string())?;
             Ok(format!("6085 {} pack, formatted", t.label))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_6085_disks_keep_their_drive_type() {
+        let dir = std::env::temp_dir().join(format!("dunnock-disk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for key in ["st4026", "tm702", "xt2190", "fx-mr535"] {
+            let p = dir.join(format!("{key}.rd"));
+            new_disk(Model::Daybreak, key, &p).unwrap();
+            let t = daybreak::sysconfig::drive_type(key).unwrap();
+            let d = daybreak::rdc::RigidDrive::load(&p, daybreak::rdc::Geometry::M1325, None).unwrap();
+            assert_eq!(d.geom, t.geometry(), "{key}");
+            assert_eq!(daybreak::sysconfig::drive_type_for(d.geom, d.code).map(|t| t.key), Some(key));
+            assert!(d.is_formatted(0) && d.is_formatted(t.geometry().total_sectors() - 1));
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

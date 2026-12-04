@@ -76,7 +76,23 @@ pub const DRIVE_TYPES: &[DriveType] = &[
     DriveType { key: "st4051", label: "40MB Mod 3 - ST4051", heads: 5, sectors: 16, cylinders: 768, rwc: 0xffff, precomp: 0x7fff, code: 0x000b },
     DriveType { key: "st251", label: "40MB Mod 4 - ST251", heads: 6, sectors: 16, cylinders: 640, rwc: 0xffff, precomp: 0x7fff, code: 0x000c },
     DriveType { key: "mr535", label: "40MB Mod 5 - MR535", heads: 5, sectors: 16, cylinders: 971, rwc: 0xffff, precomp: 0x0000, code: 0x001e },
+    DriveType { key: "d5146h", label: "40MB Mod 6 - D5146H", heads: 8, sectors: 16, cylinders: 615, rwc: 0xffff, precomp: 0x0000, code: 0x001f },
+    DriveType { key: "t40-st4051", label: "T40MB Mod C - ST4051", heads: 5, sectors: 16, cylinders: 977, rwc: 0xffff, precomp: 0x7fff, code: 0x0014 },
+    DriveType { key: "t40-st251", label: "T40MB Mod D - ST251", heads: 6, sectors: 16, cylinders: 815, rwc: 0xffff, precomp: 0x7fff, code: 0x0015 },
     DriveType { key: "m1325", label: "80MB Mod 1 - M1325", heads: 8, sectors: 16, cylinders: 960, rwc: 0xffff, precomp: 0x7fff, code: 0x0008 },
+    DriveType { key: "st4096", label: "80MB Mod 2 - ST4096", heads: 9, sectors: 16, cylinders: 853, rwc: 0xffff, precomp: 0x7fff, code: 0x000e },
+    DriveType { key: "m2243as", label: "80MB Mod 3 - M2243AS", heads: 11, sectors: 16, cylinders: 698, rwc: 0xffff, precomp: 0x7fff, code: 0x0020 },
+    DriveType { key: "mk56fb", label: "80MB Mod 4 - MK56FB", heads: 10, sectors: 16, cylinders: 768, rwc: 0xffff, precomp: 0x7fff, code: 0x0021 },
+    DriveType { key: "355-100", label: "100MB Mod 1 - 355-100", heads: 9, sectors: 16, cylinders: 1072, rwc: 0xffff, precomp: 0x7fff, code: 0x0025 },
+    DriveType { key: "xt2190", label: "190MB Mod 1 - XT2190", heads: 15, sectors: 16, cylinders: 1224, rwc: 0xffff, precomp: 0x7fff, code: 0x0026 },
+    DriveType { key: "fx-mr533", label: "FX 26MB - MR533", heads: 3, sectors: 16, cylinders: 820, rwc: 0xffff, precomp: 0x0000, code: 0x0016 },
+    DriveType { key: "fx-mr535", label: "FX 51MB - MR535", heads: 5, sectors: 16, cylinders: 971, rwc: 0xffff, precomp: 0x0000, code: 0x0017 },
+    DriveType { key: "fx-m2225d", label: "FX 26MB - M2225D", heads: 4, sectors: 16, cylinders: 615, rwc: 0xffff, precomp: 0x7fff, code: 0x0018 },
+    DriveType { key: "fx-m2227d", label: "FX 51MB - M2227D", heads: 8, sectors: 16, cylinders: 615, rwc: 0xffff, precomp: 0x7fff, code: 0x0019 },
+    DriveType { key: "fx-m2243t", label: "FX 86MB - M2243T", heads: 7, sectors: 16, cylinders: 1185, rwc: 0xffff, precomp: 0x0240, code: 0x001a },
+    DriveType { key: "fx-mk134fa", label: "FX 54MB - MK134FA", heads: 7, sectors: 16, cylinders: 733, rwc: 0xffff, precomp: 0x0200, code: 0x0022 },
+    DriveType { key: "fx-mr335", label: "FX 54MB - MR335", heads: 7, sectors: 16, cylinders: 743, rwc: 0xffff, precomp: 0x7fff, code: 0x0023 },
+    DriveType { key: "fx-mr548", label: "FX 86MB - MR548", heads: 7, sectors: 16, cylinders: 1185, rwc: 0xffff, precomp: 0x7fff, code: 0x0024 },
 ];
 
 pub fn drive_type(key: &str) -> Option<&'static DriveType> {
@@ -214,9 +230,10 @@ impl Default for SysConfig {
     }
 }
 
-/// The drive type whose geometry is `g`, if any.
-pub fn drive_type_for(g: super::rdc::Geometry) -> Option<&'static DriveType> {
-    DRIVE_TYPES.iter().find(|d| d.geometry() == g)
+/// The drive type of a pack: by its recorded type code if it has one,
+/// else the first type with its geometry.
+pub fn drive_type_for(g: super::rdc::Geometry, code: Option<u16>) -> Option<&'static DriveType> {
+    code.and_then(|c| DRIVE_TYPES.iter().find(|d| d.code == c && d.geometry() == g)).or_else(|| DRIVE_TYPES.iter().find(|d| d.geometry() == g))
 }
 
 /// The XNS software checksum of `words`.
