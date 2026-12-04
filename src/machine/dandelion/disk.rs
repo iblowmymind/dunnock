@@ -111,6 +111,24 @@ impl Sa1000Drive {
         self.dirty = true;
     }
 
+    /// Install a pack's track words (cylinder-major, then head).
+    pub fn set_pack(&mut self, kind: DriveType, tracks: Vec<u32>, path: &Path) {
+        let (c, h) = kind.geometry();
+        assert_eq!(tracks.len(), c * h * WORDS_PER_TRACK);
+        self.kind = kind;
+        self.cylinders = c;
+        self.heads = h;
+        self.tracks = tracks;
+        self.path = Some(path.to_path_buf());
+        self.dirty = true;
+    }
+
+    /// The words of one track.
+    pub fn track_words(&self, cyl: usize, head: usize) -> &[u32] {
+        let b = (cyl * self.heads + head) * WORDS_PER_TRACK;
+        &self.tracks[b..b + WORDS_PER_TRACK]
+    }
+
     pub fn load(&mut self, path: &Path) -> io::Result<()> {
         let d = fs::read(path)?;
         if d.is_empty() {

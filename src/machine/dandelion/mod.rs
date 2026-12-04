@@ -9,6 +9,7 @@ pub mod disk;
 pub mod display;
 pub mod ethernet;
 pub mod fdc;
+pub mod format;
 pub mod iopdev;
 pub mod memory;
 

@@ -139,11 +139,10 @@ pub fn new_disk(model: Model, kind: &str, path: &std::path::Path, host_id: u64) 
                 "q2080" => dandelion::disk::DriveType::Q2080,
                 _ => return Err(format!("unknown 8010 disk type {kind} (sa1004, q2040, q2080)")),
             };
-            let mut d = dandelion::disk::Sa1000Drive::new();
-            d.new_pack(t, path);
-            d.dirty = true;
+            let seq = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as u32).unwrap_or(1);
+            let mut d = dandelion::format::diag_formatted(t, host_id, seq, path);
             d.save().map_err(|e| e.to_string())?;
-            Ok(format!("8010 {kind} pack"))
+            Ok(format!("8010 {kind} pack, formatted with physical volume Rd0"))
         }
         Model::Daybreak | Model::Duke => {
             let t = daybreak::sysconfig::drive_type(kind).ok_or_else(|| format!("unknown 6085 disk type {kind} (see --list-disk-types)"))?;

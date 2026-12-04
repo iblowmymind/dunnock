@@ -131,12 +131,22 @@ hardware follows the memory size and monitor size.  `--eeprom FILE` uses a
 dumped EEPROM image instead.
 
 **New disks.** `dunnock --new-disk TYPE PATH` (or **Hard Disk ▸ New**)
-creates a rigid disk.  8010 packs (sa1004, q2040, q2080) start blank, as on
-Darkstar.  6085 packs are created exactly as the diagnostics' formatter
-leaves them (every page formatted with free-page labels, the physical volume
-RD0, an empty bad page table and the self-describing-disk page), ready for
-the ViewPoint or Lisp installer to partition.  `--list-disk-types` lists the
-36 6085 types (10 MB ST212 to 190 MB XT2190, and the Fuji Xerox list).
+creates a rigid disk exactly as the machine's own diagnostics formatter
+leaves it, so the ViewPoint, XDE or Lisp installer can partition it at once;
+no diagnostics run is needed.
+
+* **8010** (sa1004, q2040, q2080): every track formatted with the 8010
+  Storage Diagnostic 8.0's last test pattern, cylinder 0 rewritten with the
+  physical volume "Rd0" and an empty bad page table (word-for-word what its
+  Format command writes, apart from the volume's unique ID).
+* **6085** (all 36 types of the System Configuration Utility): every page
+  formatted with free-page labels, the physical volume "RD0", an empty bad
+  page table and, for the types it has been measured on (ST212, TM703), the
+  self-describing-disk page.
+
+`--list-disk-types` lists them all: 8010 SA1004 (10 MB), Q2040 (40 MB),
+Q2080 (80 MB); 6085 from the 10 MB ST212 to the 190 MB XT2190, and the Fuji
+Xerox list.
 
 ### Command line
 
