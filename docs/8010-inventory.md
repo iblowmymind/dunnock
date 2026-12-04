@@ -74,7 +74,7 @@ Dunnock files: `src/machine/dandelion/{cp,devices,disk,display,ethernet,fdc,iopd
 | ID PROM handling | replacing IOP changes host ID; Ethernet host address = processor ID (licensing) | PSVC 3.12; DSK readme 4.1 | emulated |
 | i8257 DMA | channels 0 (floppy), 1 (CP), 2 (test), 3 unused; TC stop, extended write, rotating priority | SYSDEFS; SCH-IOP sheet 7 | partial: verify, autoload not modelled [same as Darkstar] |
 | Interrupt request register | E9: floppy, keyboard, printer Tx/Rx, misc timer, RS232C, LSEP Rx/Tx | SYSDEFS; SCH-IOP sheet 14 | partial: floppy, keyboard, printer/TTY bits only |
-| 8085 interrupt wiring | RST5.5 (CPAttn / MouseHalt / Alto PPI), RST6.5 (RS232C), RST7.5 (FDC) | SCH-IOP sheet 1 | partial: RST7.5 only |
+| 8085 interrupt wiring | RST5.5 (CPAttn / MouseHalt / Alto PPI), RST6.5 (RS232C), RST7.5 (FDC) | SCH-IOP sheet 1 | partial: RST7.5 (FDC) and RST5.5 (CPAttn); RST6.5 has no RS232C board to drive it |
 | i8253 timer | mode-1 misc timer (counter 1 = bell, others baud/time) | SCH-IOP sheet 21; SYSDEFS | partial: counter 1 only |
 | CP-IOP port | CPControl/CPStatus/CPIn/CPOut, DMA mode/in, wakeup modes | SYSDEFS; DSK Notes; HWREF 2.5.6.7 | emulated |
 | Control-store access | ports F8-FF | SYSDEFS | emulated |
@@ -85,10 +85,10 @@ Dunnock files: `src/machine/dandelion/{cp,devices,disk,display,ethernet,fdc,iopd
 ## 7. Floppy
 | Item | Details | Citation | Dunnock |
 |---|---|---|---|
-| Controller | WD FD1797 + external state/status E8 | SCH-IOP sheets 8-12; DSK | partial: Restore/Seek/Step, Read/Write Sector (single), Force Int, Write Track; **no** Read/Write Multiple, Read Address, Read Track |
+| Controller | WD FD1797 + external state/status E8 | SCH-IOP sheets 8-12; DSK | emulated: Restore/Seek/Step, Read/Write Sector (single and multiple), Read Address, Read Track, Force Int, Write Track |
 | Drive | 8" Shugart dual-sided (SA850-class) or Remex, 77 tracks, 300 rpm | PSVC figs 3-5..3-8; OVER p. 5 | emulated at sector level; index every 250 ms vs 200 ms [I] |
 | Formats | SD 128x26, 256x15, 512x8; DD 256x26, 512x15, 1024x8; 1 or 2 sides | OVER p. 5 | emulated via IMD/DMK sector images (500 kbit/s FM/MFM only) |
-| Head cleaning | AltBoot 10, MP 76/77, cleaning disk | MPC; HW88 p. 3-4 | missing (no AltBoot 10 entry) |
+| Head cleaning | AltBoot 10, MP 76/77, cleaning disk | MPC; HW88 p. 3-4 | partial: AltBoot 10 selectable; the cleaning routine is the PROM's |
 | Write protect, disk change, ready, two-sided bits | FDC status + E8 | SCH-IOP sheet 11 | partial |
 
 ## 8. Ethernet / options (OPT board)
@@ -106,7 +106,7 @@ Dunnock files: `src/machine/dandelion/{cp,devices,disk,display,ethernet,fdc,iopd
 | Item | Details | Citation | Dunnock |
 |---|---|---|---|
 | Maintenance panel | 4-digit 7-segment counters, IncMP/ClrMP/BlankMP, 2 push buttons (Boot, AltBoot) | MPANEL; SCH-IOP sheet 20 | emulated (status line) |
-| Boot / AltBoot buttons | AltBoot sampled at boot; hold = increments MP each ~0.75 s; codes 0-10 | ALTBOOT; MPC pp. 1-3; BOOT p. 13 | partial: codes 0-6 only (7-10 missing) |
+| Boot / AltBoot buttons | AltBoot sampled at boot; hold = increments MP each ~0.75 s; codes 0-10 | ALTBOOT; MPC pp. 1-3; BOOT p. 13 | emulated: codes 0-10 selectable |
 | TOD clock | 32-bit seconds, read serially (EF bit 6), set via 4 byte clocks, interrupt/sec, power-loss flag, battery/MP supply | MPANEL; SYSDEFS; HWREF p. 4 | emulated |
 | Keyboard | Star Level 4 interface, 8048/8039 MCU, serial scancodes, KB tone, diag mode; 3 hardware variants | HWREF p. 4; SYSDEFS; keyboard dir | emulated (one US table) |
 | Mouse | mechanical, X/Y counters at ED/EE, 3 switch bits in EF (Star: 2 buttons) | DSVC 3-14..3-17; SYSDEFS | emulated |
@@ -126,11 +126,11 @@ Dunnock files: `src/machine/dandelion/{cp,devices,disk,display,ethernet,fdc,iopd
 Source MPC (1,400 entries), PSVC ch. 6. 0000-0010 AltBoot selection; 0060-0099 floppy pre-boot tests; 0100-0299 load sequence (100-135 phase 0, 150-185 phase 1, 200-240 rigid phase 2, 249-285 floppy phase 2); 0300-0399 boot diagnostics; 0400-0499 EI utility diagnostics; 0500-0599 IOP operational software; 0600-0699 EI memory diagnostics; 0700-0799 EI disk microcode diagnostics; 0800-0899 PI printer diagnostics; 0900-0999 Pilot/Mesa (CP OS software execution); 1000-1199 / 1300-1499 / 1600-1799 EI disk Mesa for 10 / 42 / 29 MB; 2000-2190 server terminal on-line diagnostics; 3000-3886 floppy on-line; 4200-4203 Ethernet; 4500-4598 RS232C/RS366; 5500-5558 LSEP; 7000-7004 applications; 7500-7503 file check; 8000 running; 9000-9951 Lisp. Dunnock's 8010 front-end shows the code in the status line (`mp_code`). Example: 0323/0007 = RTC test failure (emulation speed).
 
 ## 12. Most important gaps in Dunnock (ordered by likely impact)
-1. **No RST5.5/RST6.5**: CPAttn, mouse halt and RS232 interrupts never reach the 8085 (only polled/RST7.5). Cheap to add. [I]
+1. ~~No RST5.5/RST6.5~~ RST5.5 now follows CPAttn (Dec 2026); RST6.5 awaits an RS232C board. [I]
 2. **SA4008 (29 MB) and Trident (80/300 MB) disks** and the **extended 10-click round**: cannot run installations that boot from those drives; images in `bitsavers/bits/Xerox/8010` for 29 MB machines would need the SA4000 28-sector format (Darkstar format fixes 16 sectors, 5325 words/track). [I]
 3. **CPE / `Bank<-` (16K control store), DES, parallel port** and **memory above 768 KW**: needed for the XSIS 1108/1109 and Cedar-style configurations. [S/I]
 4. **Option board**: RS232C/RS366 (Communication server), LSEP (print server hardware beyond the wake chain), Alto PPI/Burdock, mag tape. [S]
-5. **FDC multi-sector/Read Address/Read Track**, floppy head-clean AltBoot 10, and AltBoot 7-9 (Trident). [S]
+5. ~~FDC multi-sector/Read Address/Read Track, AltBoot 7-10~~ done (Dec 2026); Trident hardware itself is still missing. [S]
 6. **Timing fidelity**: display-bank Wait (-47% bandwidth), IOP 3 MHz clock (2.43 CP cycles/T-state), 200 ms floppy index, 60 Hz-based TOD. [S/I]
 7. **Error reporting**: ECC single-bit/syndrome, CS parity, MStatus S-err/syndrome bits. [S]
 8. **Keyboards**: only the US layout; 3 hardware variants documented. [I]
