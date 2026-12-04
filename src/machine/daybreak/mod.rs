@@ -857,8 +857,14 @@ impl Daybreak {
             self.io.kbd.push_rx(code);
         }
         if self.io.kbd.rx_backlog() == 0 && (self.mouse_dx != 0 || self.mouse_dy != 0) {
-            let dx = self.mouse_dx.clamp(-127, 127);
-            let dy = self.mouse_dy.clamp(-127, 127);
+            // The host delivers motion once a frame; a real mouse reports
+            // small steps as it goes.  Sending a quarter of what is pending
+            // per report spreads a frame's motion over about 12 ms of
+            // reports instead of one jump (which Pilot's acceleration would
+            // also magnify).
+            let step = |p: i32| if p == 0 { 0 } else { p.signum() * ((p.abs() + 3) / 4).clamp(1, 127) };
+            let dx = step(self.mouse_dx);
+            let dy = step(self.mouse_dy);
             self.mouse_dx -= dx;
             self.mouse_dy -= dy;
             let sm = |d: i32| if d < 0 { 0x80 | (-d) as u8 } else { d as u8 };

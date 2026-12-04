@@ -113,7 +113,9 @@ often a microcode bug": a CP emulation gap still to be found.
 
 ## Mouse on the 6085
 
-Mouse reports go through the 9600 bps keyboard link at one report per
-character time, and Pilot accelerates large deltas: for exact positioning
-send several small moves (`mouse 20 -10` repeated) rather than one large
-one.  Buttons: left = Point, right = Adjust, middle = Menu.
+Mouse reports go through the 9600 bps keyboard link, three bytes each.
+Dunnock sends pending host motion a quarter at a time per report, so the
+motion of one host frame arrives as several small steps (as from a real
+mouse) instead of one jump, which Pilot's acceleration would magnify.  For
+exact positioning in scripts, small `mouse` moves are still the most
+predictable.  Buttons: left = Point, right = Adjust, middle = Menu.
