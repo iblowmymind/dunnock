@@ -52,7 +52,8 @@ headless / automation:
   --print-mp           log maintenance-panel code changes
 
 While running (window or headless), commands can be typed on stdin:
-  floppy PATH | eject | type TEXT | key NAME | keydown NAME | keyup NAME |
+  floppy PATH | eject | type TEXT | key NAME | keydown NAME | keyup NAME | scan CODE | scandown CODE | scanup CODE |
+  dumpmem PATH |
   mouse DX DY | click [BUTTON] | press [BUTTON] | release [BUTTON] |
   screenshot PATH | reset | status | quit
 Stdin closing (with --seconds 0), SIGINT and SIGTERM save the disks and exit.

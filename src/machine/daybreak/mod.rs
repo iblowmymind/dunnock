@@ -874,6 +874,10 @@ impl Daybreak {
         self.last_render = Some(Instant::now());
     }
 
+    /// Host key to 6085 keyboard station code.  Station codes were read off
+    /// the machine: each was held down and the bit it sets in Pilot's
+    /// keyboard bitmap identified (docs/6085-hardware.md, "Keyboard station
+    /// codes").  17 is Back Space, 18 the (Para)Tab key, 85 Delete.
     fn key_code(k: Key) -> Option<u8> {
         use Key::*;
         Some(match k {
@@ -882,9 +886,9 @@ impl Daybreak {
             Z => 47, X => 48, C => 49, V => 50, B => 51, N => 52, M => 53,
             Num1 | Kp1 => 5, Num2 | Kp2 => 6, Num3 | Kp3 => 7, Num4 | Kp4 => 8, Num5 | Kp5 => 9,
             Num6 | Kp6 => 10, Num7 | Kp7 => 11, Num8 | Kp8 => 12, Num9 | Kp9 => 13, Num0 | Kp0 => 14,
-            Minus => 15, Equals => 16, LBracket => 29, RBracket => 30, Semicolon => 42, Quote => 43,
-            Comma => 54, Period => 55, Slash => 56, Tab => 17, Return | KpEnter => 31, Space => 61,
-            LShift => 45, RShift => 57, CapsLock => 109, Backspace | Delete => 85,
+            Minus => 15, Equals => 16, LBracket => 29, RBracket => 30, Semicolon => 42, Quote => 43, Backquote => 44,
+            Comma => 54, Period => 55, Slash => 56, Tab => 18, Return | KpEnter => 31, Space => 61,
+            LShift => 45, RShift => 57, CapsLock => 109, Backspace => 17, Delete => 85,
             Escape => 84, F12 => 86, PageUp => 87, Home => 88, PageDown => 89, End => 91,
             Insert => 93, RMeta | LMeta => 94, LCtrl | RCtrl => 108,
             F1 => 99, F2 => 100, F3 => 101, F4 => 102, F5 => 103, F6 => 104, F7 => 105,
@@ -981,6 +985,16 @@ impl Machine for Daybreak {
         if let Some(c) = Self::key_code(key) {
             self.keys.push_back((0, if down { c } else { c | KEY_UP }));
         }
+    }
+
+    fn dump_memory(&mut self, p: &str) {
+        let _ = std::fs::write(format!("{p}.sram"), &self.io.mem.sram);
+        let _ = std::fs::write(format!("{p}.dram"), &self.io.mem.dram);
+    }
+
+    fn raw_key(&mut self, code: u8, down: bool) {
+        let c = code & 0x7f;
+        self.keys.push_back((0, if down { c } else { c | KEY_UP }));
     }
 
     fn mouse_move(&mut self, dx: i32, dy: i32) {

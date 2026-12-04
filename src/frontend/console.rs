@@ -25,6 +25,12 @@ pub enum Command {
     Key(String),
     /// Hold a key down (true) or let it go, for chords such as I+V.
     KeyState(String, bool),
+    /// Press and release a raw keyboard code (`scan N`).
+    Scan(u8),
+    /// Hold a raw keyboard code down (true) or let it go (`scandown N`, `scanup N`).
+    ScanState(u8, bool),
+    /// Write the machine's memories to PATH.* (`dumpmem PATH`).
+    DumpMemory(String),
     Screenshot(String),
     Mouse(i32, i32),
     Click(crate::input::MouseButton),
@@ -50,6 +56,10 @@ pub fn parse(line: &str) -> Option<Command> {
         "key" if !arg.is_empty() => Command::Key(arg.to_string()),
         "keydown" if !arg.is_empty() => Command::KeyState(arg.to_string(), true),
         "keyup" if !arg.is_empty() => Command::KeyState(arg.to_string(), false),
+        "scan" => Command::Scan(arg.parse().ok()?),
+        "dumpmem" if !arg.is_empty() => Command::DumpMemory(arg.to_string()),
+        "scandown" => Command::ScanState(arg.parse().ok()?, true),
+        "scanup" => Command::ScanState(arg.parse().ok()?, false),
         "screenshot" | "shot" if !arg.is_empty() => Command::Screenshot(arg.to_string()),
         "mouse" => {
             let mut it = arg.split_whitespace().filter_map(|v| v.parse::<i32>().ok());
@@ -170,6 +180,16 @@ pub fn apply(m: &mut dyn Machine, c: Command) -> bool {
             }
             None => eprintln!("unknown key {name}"),
         },
+        Command::Scan(code) => {
+            m.raw_key(code, true);
+            m.run_for(KEY_HOLD_NS);
+            m.raw_key(code, false);
+            m.run_for(KEY_GAP_NS);
+        }
+        Command::ScanState(code, down) => {
+            m.raw_key(code, down);
+            m.run_for(KEY_GAP_NS);
+        }
         Command::KeyState(name, down) => match Key::from_name(&name) {
             Some(k) => {
                 m.key(k, down);
@@ -204,6 +224,7 @@ pub fn apply(m: &mut dyn Machine, c: Command) -> bool {
             m.run_for(50_000_000);
         }
         Command::Reset => m.reset(),
+        Command::DumpMemory(p) => m.dump_memory(&p),
         Command::Status => eprintln!("[{:8.1}s] {}", m.now_ns() as f64 / 1e9, m.status()),
         Command::Quit => return false,
         Command::EndOfInput => {}

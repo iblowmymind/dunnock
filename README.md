@@ -202,7 +202,7 @@ Right (K48), Down Keyboard, `\` Font; Ctrl = Props.
 6085: Esc Stop, F12 Undo, PgUp Again, Home Find, PgDn Copy, End Same,
 Insert Open, Menu/Win Props, Ctrl Font, F1–F10 the top-row keys (at power-on
 F1 rigid disk, F2 floppy, F3 Ethernet, F5–F7 the same with diagnostics),
-Backspace/Delete Delete.
+Backspace Back Space, Delete DEL, Tab the → (tab) key.
 
 ### Disk image formats
 

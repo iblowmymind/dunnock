@@ -61,6 +61,11 @@ pub trait Machine {
     /// Bring the framebuffer up to date (machines that render lazily).
     fn refresh_display(&mut self) {}
     fn key(&mut self, key: Key, down: bool);
+    /// Press or release a raw keyboard code of the emulated keyboard
+    /// (for keys with no host equivalent); ignored where unsupported.
+    fn raw_key(&mut self, _code: u8, _down: bool) {}
+    /// Write the machine's memories to PATH.* files (debugging aid).
+    fn dump_memory(&mut self, _path: &str) {}
     fn mouse_move(&mut self, dx: i32, dy: i32);
     /// Absolute pointer position in framebuffer coordinates, for machines whose
     /// guest software can be steered to it; default falls back to relative motion.
