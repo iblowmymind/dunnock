@@ -1,0 +1,169 @@
+//! Intel 8274 multi-protocol serial controller: the 6085's two RS232C ports
+//! (I/O 40h channel A data, 42h channel B data, 44h channel A command/status,
+//! 46h channel B command/status).  Channel A is the DTE (modem) port,
+//! channel B the DCE (local printer) port; the 8254's counters 0 and 1 make
+//! their baud clocks.
+//!
+//! Modelled at the register level for asynchronous use: write registers
+//! WR0-WR7 through the WR0 pointer, read registers RR0-RR2, transmission that
+//! completes at once (the bytes go to a host sink), and received characters
+//! supplied by the host.  Interrupts (master 8259 IR4) are raised for
+//! receive-character-available and transmit-buffer-empty when enabled in WR1.
+
+use std::collections::VecDeque;
+
+#[derive(Clone, Debug, Default)]
+pub struct Channel {
+    wr: [u8; 8],
+    pointer: u8,
+    rx: VecDeque<u8>,
+    tx_int_pending: bool,
+    /// Bytes the guest transmitted, for the host to collect.
+    pub output: Vec<u8>,
+}
+
+impl Channel {
+    fn rr0(&self) -> u8 {
+        let mut s = 0x04 | 0x08 | 0x20; // Tx buffer empty, DCD, CTS
+        if !self.rx.is_empty() {
+            s |= 0x01;
+        }
+        if self.tx_int_pending || !self.rx.is_empty() {
+            s |= 0x02; // interrupt pending (channel A only on the real part)
+        }
+        s
+    }
+
+    fn rx_enabled(&self) -> bool {
+        self.wr[3] & 0x01 != 0
+    }
+    fn tx_enabled(&self) -> bool {
+        self.wr[5] & 0x08 != 0
+    }
+
+    fn write_control(&mut self, v: u8) {
+        let reg = self.pointer;
+        self.pointer = 0;
+        if reg == 0 {
+            self.pointer = v & 7;
+            match (v >> 3) & 7 {
+                3 => {
+                    // Channel reset.
+                    let out = std::mem::take(&mut self.output);
+                    *self = Channel { output: out, ..Channel::default() };
+                }
+                5 => self.tx_int_pending = false, // reset Tx interrupt pending
+                _ => {}
+            }
+        } else {
+            self.wr[reg as usize] = v;
+        }
+    }
+
+    fn read_status(&mut self, rr2: u8) -> u8 {
+        let reg = self.pointer;
+        self.pointer = 0;
+        match reg {
+            0 => self.rr0(),
+            1 => 0x01, // all sent
+            2 => rr2,
+            _ => 0,
+        }
+    }
+
+    fn write_data(&mut self, v: u8) {
+        if self.tx_enabled() {
+            self.output.push(v);
+        }
+        if self.output.len() > 1 << 16 {
+            self.output.drain(..1 << 15);
+        }
+        self.tx_int_pending = self.wr[1] & 0x02 != 0;
+    }
+
+    fn read_data(&mut self) -> u8 {
+        self.rx.pop_front().unwrap_or(0)
+    }
+
+    fn interrupt(&self) -> bool {
+        (self.tx_int_pending) || (!self.rx.is_empty() && self.rx_enabled() && self.wr[1] & 0x18 != 0)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct I8274 {
+    pub a: Channel,
+    pub b: Channel,
+}
+
+impl I8274 {
+    pub fn new() -> I8274 {
+        I8274::default()
+    }
+
+    pub fn reset(&mut self) {
+        let (oa, ob) = (std::mem::take(&mut self.a.output), std::mem::take(&mut self.b.output));
+        *self = I8274::default();
+        self.a.output = oa;
+        self.b.output = ob;
+    }
+
+    pub fn handles(port: u16) -> bool {
+        matches!(port, 0x40 | 0x42 | 0x44 | 0x46)
+    }
+
+    pub fn read(&mut self, port: u16) -> u8 {
+        let vector = self.b.wr[2];
+        match port {
+            0x40 => self.a.read_data(),
+            0x42 => self.b.read_data(),
+            0x44 => self.a.read_status(0),
+            _ => self.b.read_status(vector),
+        }
+    }
+
+    pub fn write(&mut self, port: u16, v: u8) {
+        match port {
+            0x40 => self.a.write_data(v),
+            0x42 => self.b.write_data(v),
+            0x44 => self.a.write_control(v),
+            _ => self.b.write_control(v),
+        }
+    }
+
+    /// A character arrives on channel A (`false`) or B (`true`).
+    pub fn receive(&mut self, channel_b: bool, v: u8) {
+        let c = if channel_b { &mut self.b } else { &mut self.a };
+        if c.rx.len() < 256 {
+            c.rx.push_back(v);
+        }
+    }
+
+    /// The RS232CIntReq line (master 8259 IR4).
+    pub fn interrupt(&self) -> bool {
+        self.a.interrupt() || self.b.interrupt()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registers_and_transmit() {
+        let mut m = I8274::new();
+        m.write(0x46, 0x18); // channel B reset
+        m.write(0x46, 0x05); // pointer 5
+        m.write(0x46, 0x68); // Tx enable, 8 bits
+        m.write(0x46, 0x02); // pointer 2
+        m.write(0x46, 0x40); // vector
+        m.write(0x46, 0x02);
+        assert_eq!(m.read(0x46), 0x40);
+        assert_eq!(m.read(0x46) & 0x04, 0x04, "Tx empty");
+        m.write(0x42, b'A');
+        assert_eq!(m.b.output, b"A");
+        m.receive(true, 0x55);
+        assert_eq!(m.read(0x46) & 1, 1);
+        assert_eq!(m.read(0x42), 0x55);
+    }
+}

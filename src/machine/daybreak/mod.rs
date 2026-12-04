@@ -23,6 +23,7 @@ use chips::i8254::I8254;
 use chips::i82586::{EnetMemory, I82586};
 use chips::i8259::I8259;
 use chips::i8272::{FdcDma, I8272};
+use chips::i8274::I8274;
 use chips::i93c46::I93C46;
 use cp::{ControlStore, CpMemory, DaybreakCp};
 use display::Display;
@@ -51,6 +52,10 @@ pub struct Io {
     pub kbd: I8251,
     pub fdc: I8272,
     pub eeprom: I93C46,
+    /// RS232C ports (8274 MPSC).
+    pub mpsc: I8274,
+    /// Debugger port (8255A PPI at 70h-76h): ports A, B, C and the control word.
+    pub ppi: [u8; 4],
     pub display: Display,
     pub fb: Framebuffer,
     pub rdc: Rdc,
@@ -117,6 +122,8 @@ impl Io {
         // The cascade and internal-controller inputs behave as levels.
         let lv = |p: &mut I8259, line: u8, high: bool| if high { p.raise_irq(line) } else { p.lower_irq(line) };
         self.pic_master.set_irq_line(3, self.kbd.rx_ready());
+        let rs = self.mpsc.interrupt();
+        lv(&mut self.pic_master, 4, rs);
         let sp = self.pic_slave.has_pending().is_some();
         lv(&mut self.pic_master, 5, sp);
         lv(&mut self.pic_master, 6, pcb.slave_int_pending());
@@ -245,6 +252,8 @@ impl IopBus<'_> {
             0x50 => io.fdc.read_main_status(),
             0x52 => io.fdc.read_data(),
             0x54 => io.fdc.read_dma_data(),
+            0x40 | 0x42 | 0x44 | 0x46 => io.mpsc.read(port),
+            0x70 | 0x72 | 0x74 => io.ppi[((port - 0x70) / 2) as usize],
             0x80 => io.input_port as u8,
             0x90..=0x9f => io.host_prom_read(port & !1),
             0xd0 => {
@@ -313,7 +322,17 @@ impl IopBus<'_> {
                 let mut port = FdcDmaPort { mem: &mut io.mem, src: io.dma_src, dst: io.dma_dst, count: io.dma_count, done: &mut io.dma_done };
                 io.fdc.write_data(v, Some(&mut port));
             }
-            0x70 => io.diag_uart.push(v),
+            0x40 | 0x42 | 0x44 | 0x46 => {
+                io.mpsc.write(port, v);
+                if std::env::var_os("DUNNOCK_RS232_LOG").is_some() && matches!(port, 0x40 | 0x42) {
+                    eprint!("{}", v as char);
+                }
+            }
+            0x70 => {
+                io.ppi[0] = v;
+                io.diag_uart.push(v);
+            }
+            0x72 | 0x74 | 0x76 => io.ppi[((port - 0x70) / 2) as usize] = v,
             0x90 => io.led = (io.led & 0xff00) | v as u16,
             0x91 => io.led = (io.led & 0x00ff) | (v as u16) << 8,
             0x80 => io.control_reg = (io.control_reg & 0xff00) | v as u16,
@@ -483,6 +502,8 @@ impl Daybreak {
             kbd: I8251::new(),
             fdc: I8272::new(),
             eeprom,
+            mpsc: I8274::new(),
+            ppi: [0; 4],
             display: Display::new(),
             fb: Framebuffer::new(1216, 925),
             rdc: Rdc::new(),
@@ -525,7 +546,18 @@ impl Daybreak {
         }
         if cfg.eeprom.is_none() {
             io.eeprom.load(&sys.image());
+        } else if let Some(p) = &cfg.eeprom {
+            // The hardware below follows whatever the supplied EEPROM says.
+            if let Ok(img) = std::fs::read(p) {
+                sys = sysconfig::SysConfig::from_image(&img);
+            }
         }
+        // The hardware the configuration describes: installed memory (MEB
+        // rows) and the monitor's size-sense pin (ECCC bit 0 = 15-inch).
+        let mem_field = sysconfig::FIELDS.iter().find(|f| f.key == "memory").unwrap();
+        io.mem.top = memory::installed_bytes(sys.field(mem_field)).min(io.mem.dram.len());
+        let large = sysconfig::FIELDS.iter().find(|f| f.key == "display_large").unwrap();
+        io.display.type_size = (io.display.type_size & !1) | (!sys.flag(large)) as u8;
         if let Some(fd) = &cfg.floppy {
             io.fdc.set_disk(Some(FloppyImage::load(fd)?));
         }
@@ -623,7 +655,7 @@ impl Daybreak {
         io.sync_irqs(&self.iop.pcb);
         self.cp.advance_pit(clocks);
         {
-            let mut mem = CpMemory { ram: &mut self.io.mem.dram };
+            let mut mem = CpMemory { top: self.io.mem.top, ram: &mut self.io.mem.dram };
             self.cp.run_cycles(clocks, &self.cs, &mut mem);
         }
         if self.cp.mesa_int_edge {
@@ -753,6 +785,27 @@ impl Machine for Daybreak {
             MouseButton::Middle => 3,
         };
         self.keys.push_back((0, if down { c } else { c | KEY_UP }));
+    }
+
+    /// The speaker: 80186 timer 0 (2 MHz) toggles it, gated by control
+    /// register bit 14 (EnSpkr); in dual max-count mode the output is high
+    /// for max-count A and low for max-count B.
+    fn beeper(&self) -> Option<f64> {
+        if self.io.control_reg & 0x4000 == 0 {
+            return None;
+        }
+        let t = &self.iop.pcb.timers[0];
+        if t.mode & 0x8000 == 0 {
+            return None;
+        }
+        let a = if t.max_a == 0 { 65536.0 } else { t.max_a as f64 };
+        let period = if t.mode & 0x0002 != 0 {
+            a + if t.max_b == 0 { 65536.0 } else { t.max_b as f64 }
+        } else {
+            2.0 * a
+        };
+        let f = 2_000_000.0 / period;
+        (20.0..=20_000.0).contains(&f).then_some(f)
     }
 
     fn mp_code(&self) -> Option<u16> {

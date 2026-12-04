@@ -23,6 +23,8 @@ pub const BANK_WORDS: usize = 4096;
 /// Shared DRAM as seen by the CP: big-endian 16-bit words over the byte array.
 pub struct CpMemory<'a> {
     pub ram: &'a mut [u8],
+    /// Installed bytes (see `IopMemory::top`).
+    pub top: usize,
 }
 
 impl CpMemory<'_> {
@@ -30,12 +32,18 @@ impl CpMemory<'_> {
     fn read(&self, w: u32) -> u16 {
         let mask = self.ram.len() - 1;
         let b = ((w as usize) << 1) & mask;
+        if b >= self.top {
+            return 0xffff;
+        }
         ((self.ram[b] as u16) << 8) | self.ram[(b + 1) & mask] as u16
     }
     #[inline]
     fn write(&mut self, w: u32, v: u16) {
         let mask = self.ram.len() - 1;
         let b = ((w as usize) << 1) & mask;
+        if b >= self.top {
+            return;
+        }
         self.ram[b] = (v >> 8) as u8;
         self.ram[(b + 1) & mask] = v as u8;
     }

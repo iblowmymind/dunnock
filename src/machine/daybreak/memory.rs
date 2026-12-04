@@ -16,12 +16,16 @@ pub struct IopMemory {
     pub rom: Vec<u8>,
     pub sram: Vec<u8>,
     pub dram: Vec<u8>,
+    /// Bytes of system memory installed (the DCM's 1.5 MB address block plus
+    /// the populated MEB rows); above it reads float high and writes are lost.
+    pub top: usize,
     pub map: [u8; 16],
 }
 
 impl IopMemory {
     pub fn new(rom: Vec<u8>, dram_bytes: usize) -> IopMemory {
-        IopMemory { rom, sram: vec![0; SRAM_SIZE], dram: vec![0; dram_bytes.next_power_of_two()], map: [NIL_MAP; 16] }
+        let dram = vec![0; dram_bytes.next_power_of_two()];
+        IopMemory { rom, sram: vec![0; SRAM_SIZE], top: dram.len(), dram, map: [NIL_MAP; 16] }
     }
 
     #[inline]
@@ -43,8 +47,8 @@ impl IopMemory {
             self.sram[a as usize]
         } else {
             match self.translate(a) {
-                Some(i) => self.dram[i],
-                None => 0xff,
+                Some(i) if i < self.top => self.dram[i],
+                _ => 0xff,
             }
         }
     }
@@ -56,7 +60,9 @@ impl IopMemory {
         } else if (a as usize) < SRAM_SIZE {
             self.sram[a as usize] = v;
         } else if let Some(i) = self.translate(a) {
-            self.dram[i] = v;
+            if i < self.top {
+                self.dram[i] = v;
+            }
         }
     }
 
@@ -68,7 +74,12 @@ impl IopMemory {
         if (a >> 20) & 0xf == 0xf {
             self.read8(a & 0xfffff)
         } else {
-            self.dram[a as usize & (self.dram.len() - 1)]
+            let i = a as usize & (self.dram.len() - 1);
+            if i < self.top {
+                self.dram[i]
+            } else {
+                0xff
+            }
         }
     }
 
@@ -77,8 +88,18 @@ impl IopMemory {
         if (a >> 20) & 0xf == 0xf {
             self.write8(a & 0xfffff, v)
         } else {
-            let m = self.dram.len() - 1;
-            self.dram[a as usize & m] = v;
+            let i = a as usize & (self.dram.len() - 1);
+            if i < self.top {
+                self.dram[i] = v;
+            }
         }
     }
+}
+
+/// Installed memory for a System Configuration memory code (EEPROM word 13
+/// low byte): the DCM block (display 512 KB block + 1 MB system RAM, ending
+/// at 1536 KB) plus one 512 KB MEB row per step above the base 1.1 MB.
+pub fn installed_bytes(memory_code: u16) -> usize {
+    let rows = (memory_code.clamp(2, 12) as usize - 2) / 2;
+    (1536 + rows * 512) * 1024
 }
