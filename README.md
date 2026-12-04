@@ -7,34 +7,46 @@ machine model and configuration but not yet emulated.
 
 It was written using the [Darkstar](https://github.com/techfury90/Darkstar)
 emulator (8010) and its `doovke` branch (6085) as references for hardware
-behaviour, but it is a new implementation with its own architecture.
+behaviour, but it is a new implementation with its own architecture.  Its
+user interface follows Darkstar's: a System menu, a configuration dialog and
+a configuration file.
 
 ## Status
 
 | Machine | State |
 |---|---|
-| 8010 Dandelion | Boots ViewPoint from rigid disk, passes the power-on diagnostics (including the RTC test), runs ViewPoint to the desktop/screen saver.  Interlisp-D and XDE packs boot as well. |
-| 6085 Daybreak | Runs the boot ROM's self-tests and boot-device selection, boots the ViewPoint 2.0 installer floppy into Pilot, partitions/formats the rigid disk and installs from the 20-floppy set. |
-| 6085-II Duke | Reserved (`--model 6085-ii` explains what is missing). |
+| 8010 Dandelion | Boots ViewPoint from rigid disk to the desktop, passes the power-on diagnostics (including the RTC test), boots the 8" installer floppy; Interlisp-D and XDE packs boot as well. |
+| 6085 Daybreak | Runs the boot ROM's self-tests and boot-icon selection (15" and 19" monitors), the Offline Diagnostics (including the System Configuration Utility and the rigid disk Formatter), the ViewPoint 2.0 installer (partition and floppy installation), and the Medley 1.1 Lisp installer. |
+| 6085-II Duke | Reserved; see [docs/6085-II.md](docs/6085-II.md) for what is known. |
+
+Hardware notes, inventories and the emulation status of each machine are in
+[docs/](docs/): `8010-hardware.md`, `8010-inventory.md`,
+`8010-darkstar-gaps.md`, `6085-hardware.md`, `6085-inventory.md`,
+`6085-emulation-status.md`, `6085-configuration.md`, `6085-rigid-disks.md`,
+`6085-II.md` and `sources.md`.
 
 ### What is emulated
 
 **8010:** the CP (four AM2901 slices, 4K-word writable control store, eight
 microcode tasks with click/round scheduling, instruction buffer, stack, error
-traps), the Intel 8085 IOP with its 8257 DMA, WD1797 floppy controller and 8"
-drive, keyboard/mouse latches, TOD clock, maintenance panel, beeper, the
-SA1000/Quantum rigid disk (SA1004, Q2040, Q2080 geometries), the display
-controller (border, interlace, retrace-driven display task), the 10 Mb
-Ethernet controller and the LSEP print-server wakeup chain (opt-in).
+traps), the Intel 8085 IOP (RST5.5 from CPAttn, RST7.5 from the floppy) with
+its 8257 DMA, WD1797 floppy controller (including Read Address, Read Track and
+multiple-record transfers) and 8" drive, keyboard/mouse latches, TOD clock,
+maintenance panel, beeper, the SA1000/Quantum rigid disk (SA1004, Q2040,
+Q2080), the display controller, the 10 Mb Ethernet controller and the LSEP
+print-server wakeup chain (opt-in).
 
 **6085:** the Daybreak Mesa processor (Dandelion-derived microengine, 4 banks
 of control store, MAPA-based map, interrupt register, Mesa-bus 8254 timer),
-the 80186 IOP with its integrated peripherals (timers, iRMX-mode interrupt
-controller, DMA), three 8259s, the 8254, the 93C46 configuration EEPROM, the
-8251 keyboard/mouse UART, the 8272 floppy controller, the rigid disk
-controller (8X305/AM2942, label-verifying DOB interface) with a Micropolis 1325,
-the 82586 Ethernet coprocessor and the DCM/DDC display controller with its
-hardware cursor.
+the 80186 IOP with its integrated peripherals, three 8259s, the 8254, the
+93C46 configuration EEPROM, the 8251 keyboard/mouse UART, the 8274 RS232C
+controller (registers), the 8255 debugger port (registers), the 8272 floppy
+controller, the rigid disk controller (8X305/AM2942, DCB interface) with all
+36 drive types of the System Configuration Utility, the 82586 Ethernet
+coprocessor, the DCM display controller with its hardware cursor, the speaker,
+and memory sized by the configuration.  See
+[docs/6085-emulation-status.md](docs/6085-emulation-status.md) for the
+item-by-item list.
 
 The 6085's keyboard and mouse share a **9600 bps** serial link.  Dunnock models
 that rate: keyboard bytes and mouse reports are paced at one character per
@@ -48,51 +60,100 @@ IOP with input interrupts.
 cargo build --release
 ```
 
-The windowed front end uses SDL2 (`libsdl2-dev` on Debian/Ubuntu).  To build
-without it: `cargo build --release --no-default-features` (headless only).
-
-## ROMs
-
-The `roms/` directory holds the firmware:
-
-* `roms/8010/` — the IOP PROMs 537P03029, 537P03030, 537P03700, 537P03032
-  (from the Darkstar distribution).
-* `roms/6085/iop-v2-1988.bin` — the 6085 IOP boot ROM (U196/U223 interleaved,
-  07-Feb-88), `iop-v1-1985.bin` the earlier version, and `eeprom.bin` the
-  93C46 configuration EEPROM (serial 071888, 8K control store, 3.7 MB),
-  with the other dumped EEPROMs in `roms/6085/eeprom/`.  These come from
-  bitsavers' `6085_IOP_Firmware.zip`.
+The windowed front end uses egui/eframe (OpenGL) and cpal for the beeper
+(`libasound2-dev` on Debian/Ubuntu).  To build without it:
+`cargo build --release --no-default-features` (headless only).
 
 ## Running
 
 ```
-dunnock --model 8010 --hd ViewPoint.img
-dunnock --model 6085 --hd vp20.rd --floppy "130P26405_6085_Xerox_ViewPoint_Installer_#1.imd"
+dunnock                          # the window, with the saved configuration (8010 by default)
+dunnock -config star.cfg -start  # another configuration, started at once
 ```
 
-Common options (`dunnock --help` lists them all):
+Like Darkstar, Dunnock opens its window stopped; **System ▸ Start** runs the
+machine and **System ▸ Reset** power-cycles it with the current
+configuration.  The System menu also holds **Alternate Boot** (8010 AltBoot
+sequences; 6085 boot icons), **Floppy Disk** (Load, Unload, Write Protect),
+**Hard Disk** (Load, New, Unload), **Configuration…**, **Full Screen** and
+**Save Screenshot**.  The status bar shows the maintenance-panel code, the
+run state and speed.
 
-* `--model 8010|6085|6085-ii`
-* `--hd PATH` rigid disk (created blank if missing)
-* `--floppy PATH` floppy image: ImageDisk `.imd` or `.dmk` (written back as `.imd`)
-* `--alt-boot N` (8010) hold AltBoot N seconds at power-on; 1 = rigid disk
-  without diagnostics, 2 = floppy, 3 = Ethernet
-* `--boot-floppy` boot from floppy (8010: AltBoot 2; 6085: hold F2)
-* `--net nethub:HOST:PORT` attach the Ethernet to a Dodo NetHub
-* `--tod y2k|host|unset|SECONDS` time of day at power-on (8010)
-* `--fast` run unthrottled
+Click the display to capture the mouse and keyboard; press **Alt** to
+release them.
 
-### Window controls
+### Configuration
 
-Click in the window to capture the mouse (relative motion is passed to the
-guest); press **Ctrl+Alt** to release it.  **Ctrl+Alt+R** resets,
-**Ctrl+Alt+S** saves a screenshot, **Ctrl+Alt+Q** quits (disks are saved).
+Settings live in a configuration file: the one given with `-config`, else
+`dunnock.cfg` in the current directory, else `~/.config/dunnock/dunnock.cfg`.
+The **Configuration** dialog edits it (tabs System, Ethernet, Display, Time,
+and for the 6085 the System Configuration settings); command-line options
+override it for one run.
 
-Commands can also be typed on standard input while the emulator runs:
+```
+[system]
+type = 6085                  # 8010, 6085 or 6085-II
+memory = 768                 # 8010 memory in KW
+host_id = 00:00:aa:01:23:45  # Ethernet address / processor ID
+throttle = true
+[disks]
+rigid = vp.rd
+floppy = install1.imd
+[time]
+mode = host-y2k              # host, host-y2k, date-time, date, unset
+[6085]
+disk_type = auto             # or a key from --list-disk-types
+memory = 3.7                 # 1.1 1.6 2.1 2.6 3.2 3.7 (MB)
+display_large = true         # 19" (false = 15")
+keyboard = us
+boot_device = rigid
+...
+```
+
+**6085 system configuration.** On a real 6085 these settings live in a 93C46
+EEPROM and are edited with the Offline Diagnostics' System Configuration
+Utility.  Dunnock builds the EEPROM (with its checksum) from the `[6085]`
+section at power-up, so no diagnostics run is needed; every field the utility
+offers is there (boot device and icons, boot diagnostics, display, floppy and
+tape drives, keyboard, memory size, option boards, rigid disk type, virtual
+memory, control store, hardware version, RAM bad pages).  The emulated
+hardware follows the memory size and monitor size.  `--eeprom FILE` uses a
+dumped EEPROM image instead.
+
+**New disks.** `dunnock --new-disk TYPE PATH` (or **Hard Disk ▸ New**)
+creates a rigid disk.  8010 packs (sa1004, q2040, q2080) start blank, as on
+Darkstar.  6085 packs are created exactly as the diagnostics' formatter
+leaves them (every page formatted with free-page labels, the physical volume
+RD0, an empty bad page table and the self-describing-disk page), ready for
+the ViewPoint or Lisp installer to partition.  `--list-disk-types` lists the
+36 6085 types (10 MB ST212 to 190 MB XT2190, and the Fuji Xerox list).
+
+### Command line
+
+`dunnock --help` lists every option.  The main ones:
+
+* `-config FILE`, `-rompath DIR`, `-start` (as Darkstar)
+* `--type 8010|6085|6085-II`, `--hd PATH`, `--floppy PATH`, `--memory KW`,
+  `--host-id ID`, `--net none|nethub:HOST:PORT`, `--tod MODE|DATE`,
+  `--boot DEVICE`, `--disk-type T`, `--fast`
+* `--set SECTION.KEY=VALUE` (any configuration key), `--save-config`,
+  `--print-config`, `--list-disk-types`, `--new-disk TYPE PATH`
+
+### Headless runs and automation
+
+```
+dunnock --type 6085 --hd vp.rd --floppy installer.imd --boot floppy --headless \
+        --seconds 0 --type-text '\n@110' --screenshot out.png --shot-every 30
+```
+
+`--type-text TEXT@T`, `--key NAME@T` and `--swap PATH@T` schedule input at
+emulated time T; `--seconds 0` runs until `quit` arrives on stdin.  While
+running (headless or windowed), stdin accepts:
 
 ```
 floppy PATH      insert a floppy        eject            remove it
 type TEXT        type text (\n=Return)  key NAME         press a key
+mouse DX DY      move the mouse         click [BUTTON]   click a button
 screenshot PATH  save the screen        reset            power-cycle
 status           show status            quit             save and exit
 ```
@@ -100,35 +161,41 @@ status           show status            quit             save and exit
 On the 6085 a floppy change leaves the drive empty for three seconds, as an
 operator would, so the guest notices the change.
 
+Debugging aids (environment variables): `DUNNOCK_RDC_LOG` (6085 rigid disk
+commands), `DUNNOCK_KBD_LOG` (6085 keyboard UART), `DUNNOCK_PERF` (6085
+per-second counters), `DUNNOCK_EVENT_WINDOW=START:LEN` (6085 interrupt and
+disk timeline), `DUNNOCK_RS232_LOG` (6085 serial output), `DUNNOCK_TRACE_IO`,
+`DUNNOCK_TRACE_PORTS` (8010), `DUNNOCK_CP_TRACE_EB`, `DUNNOCK_CP_EVENTS`.
+
 ### Keyboard mapping
 
 8010: F1 Again, F2 Delete, F3 Find, F4 Copy, F5 Same, F6 Move, F7 Open,
 F8 Props, F9 Center, F10 Bold, F11 Italics, F12 Underline, Home Skip/Next,
 PgUp Undo, End/Esc Defn/Expand, PgDn Stop, Up Help, Left Margins,
-Right (K48), Down Keyboard, `\` Font; Ctrl = Props, Alt = Open.
+Right (K48), Down Keyboard, `\` Font; Ctrl = Props.
 
 6085: Esc Stop, F12 Undo, PgUp Again, Home Find, PgDn Copy, End Same,
-Insert Open, Menu/Win Props, Ctrl Font, F1–F10 the top-row keys (F2 at
-power-on selects the floppy boot icon), Backspace/Delete Delete.
-
-### Headless / scripted runs
-
-```
-dunnock --model 8010 --hd vp.img --headless --seconds 120 --print-mp \
-        --type '\n@30' --screenshot out.png --shot-every 10
-```
-
-`--key NAME@T`, `--type TEXT@T` and `--swap PATH@T` schedule input at emulated
-time T; `--seconds 0` runs until `quit` arrives on stdin.
+Insert Open, Menu/Win Props, Ctrl Font, F1–F10 the top-row keys (at power-on
+F1 rigid disk, F2 floppy, F3 Ethernet, F5–F7 the same with diagnostics),
+Backspace/Delete Delete.
 
 ### Disk image formats
 
 * 8010 rigid disks use Darkstar's pack format (type byte + 24-bit word
   stream), so existing Darkstar packs work unchanged.
-* 6085 rigid disks are the raw 62,914,560-byte sector image followed by a
-  Dunnock trailer holding sector labels and the formatted-sector map.  Doovke
-  packs (raw image plus `.labels`/`.formatted` side files) are read and
-  written back in their own format.
+* 6085 rigid disks are the raw sector image followed by a Dunnock trailer
+  holding the geometry, drive type, sector labels and formatted-sector map.
+  Bare raw images and Doovke packs (raw image plus `.labels`/`.formatted`
+  side files) are read as well.
+* Floppies: ImageDisk `.imd` and `.dmk` (written back as `.imd`).
+
+## ROMs
+
+The `roms/` directory holds the firmware: `roms/8010/` the IOP PROMs
+537P03029, 537P03030, 537P03700, 537P03032 (from the Darkstar distribution);
+`roms/6085/iop-v2-1988.bin` the 6085 IOP boot ROM (07-Feb-88),
+`iop-v1-1985.bin` the earlier version, and the dumped 93C46 EEPROMs in
+`roms/6085/eeprom/` (from bitsavers' `6085_IOP_Firmware.zip`).
 
 ## Layout
 
@@ -137,15 +204,18 @@ src/cpu/          Intel 8085 and 80186 (with PCB) cores
 src/cp/           shared 48-bit microword decoder and AM2901 ALU
 src/machine/      dandelion/ (8010), daybreak/ (6085), duke.rs (6085-II stub)
 src/media/        floppy image model (IMD read/write, DMK read)
-src/frontend/     SDL2 window and stdin console
-src/sched.rs      event scheduler      src/net.rs  NetHub link
+src/frontend/     egui window and stdin console
+src/config.rs     configuration file and settings
+docs/             hardware notes and emulation status
 ```
 
 ## Tests
 
 `cargo test --release` runs unit tests, the 8085 exercisers (TST8080, 8080PRE,
-CPUTEST, 8085EXM) and a subset of the SingleStepTests 8088 suite for the 80186
-(downloaded on first use; `SST_ALL=1` for all of it).
+CPUTEST, 8085EXM), a subset of the SingleStepTests 8088 suite for the 80186
+(downloaded on first use; `SST_ALL=1` for all of it), boot smoke tests for
+both machines, the EEPROM checksum against all dumped EEPROMs, and the
+formatter's disk layout.
 
 ## License
 
