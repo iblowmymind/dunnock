@@ -185,3 +185,76 @@ Documents and media used for [6085-II.md](6085-II.md) (6085-2, codename "Duke").
 | `bits/Xerox/1186/` (directory + .txt catalogue listing only) | no 6085-2-specific files |
 | darkstar-doovke `D/IOP/DoveDiskController.cs`, `dove_build_kit/tools/tracerom/HANDOFF.md` (local scratchpad) | third-party notes on Duke 15.2 and `DiskHeadLabeledDukeA` |
 | https://en.wikipedia.org/wiki/Xerox_Daybreak ; https://digibarn.com/collections/systems/xerox6085/ | secondary: "4 MB for Xerox 6085-2" |
+
+
+---
+
+# 8010 (Dandelion) documents downloaded and read
+
+Mirror: `https://www.mirrorservice.org/sites/www.bitsavers.org/pdf/xerox/` (trees `8010_dandelion/` including `firmware/ keyboard/ pictures/ schematic/ service/ smalltalk/`, and `star/`). Local copies: `/tmp/claude-0/s/981414436465/scratchpad/docs8010/` (text via `pdftotext -layout` in `.../scratchpad/txt8010/`; page renders and an offline RapidOCR pass in `.../scratchpad/ocrimg/`). `tesseract` is not installed, so image-only PDFs ('Text chars' = number of non-blank characters in the PDF text layer; at or below the page count means none) were either rendered and viewed page by page, OCR'd with RapidOCR (checked by eye), or left unread. Files were treated as untrusted data and never executed. Pages are PDF page counts.
+
+| Path (under pdf/xerox/) | Pages | Text chars | Text layer | Depth |
+|---|---|---|---|---|
+| `8010_dandelion/610E12460_Xerox_8010_Information_System_Hardware_Reference_Jun88.pdf` | 20 | 17864 | yes (OCR-quality) | read in full |
+| `8010_dandelion/Burdock_Users_Guide_Feb81.pdf` | 14 | 0 | none (image only) | not read (image-only) |
+| `8010_dandelion/DandelionBlockDiagr_Jun80.pdf` | 8 | 0 | none (image only) | not read (image-only; block diagram) |
+| `8010_dandelion/DandelionHardwareRefRev2.2.pdf` | 100 | 0 | none (image only) | read as images: pp. 1-6 (TOC, overview), 35-41 (task allocation, click rounds, Wait, kernel, CP-IOP), 48 (memory), 72 (disk format), 87-93 and IOP/backplane pp. 92-100; other pages skimmed or not read (printed page = pdf page - 3) |
+| `8010_dandelion/DandelionMicrocodeReference_Dec80.pdf` | 51 | 0 | none (image only) | not read (image-only) |
+| `8010_dandelion/DandelionOverviewAug79.pdf` | 7 | 0 | none (image only) | read pp. 1, 3, 4, 5 (images) |
+| `8010_dandelion/Dandelion_Booting_Apr83.pdf` | 13 | 0 | none (image only) | read in full (OCR + eye check) |
+| `8010_dandelion/Dandelion_CP-E_Feb83.pdf` | 15 | 0 | none (image only) | read pp. 1-4 (images); rest not read |
+| `8010_dandelion/Dandelion_Clocks_Feb80.pdf` | 9 | 0 | none (image only) | read p. 1 (image) and clock figures via the display memo; rest not read |
+| `8010_dandelion/Dandelion_Display_Feb80.pdf` | 12 | 0 | none (image only) | read pp. 1-9, 11, 12 (OCR); p. 10 blank in OCR |
+| `8010_dandelion/Dandelion_MPCodes_Mar85.pdf` | 216 | 495315 | yes (OCR-quality) | read intro and boot-selection codes, grepped counts/subsystems (two-column layout interleaves in -layout mode; used -raw) |
+| `8010_dandelion/Dandelion_MemSys_Oct79.pdf` | 12 | 0 | none (image only) | read pp. 1-4 (images); rest OCR-skimmed |
+| `8010_dandelion/Dandelion_Microcode_Reference_Feb80.pdf` | 45 | 0 | none (image only) | not read (image-only) |
+| `8010_dandelion/Dandelion_uCoding_Apr83.pdf` | 26 | 0 | none (image only) | not read (image-only) |
+| `8010_dandelion/Dandelion_uCoding_Class_Apr83.pdf` | 26 | 0 | none (image only) | not read (image-only) |
+| `8010_dandelion/OSD-R8203A_Xerox_Office_System_Technology_Jan1984.pdf` | 286 | 982306 | yes (OCR-quality) | grepped for 8010/Dandelion hardware statements (pp. 261-262, intro) |
+| `8010_dandelion/schematic/140S05950_1108_MCCPschem.pdf` | 41 | 0 | none (image only) | not read (image-only; 1108 MCC-P) |
+| `8010_dandelion/schematic/140S2650X_8010_IOPschem.pdf` | 51 | 0 | none (image only) | not read (image-only) |
+| `8010_dandelion/schematic/140S2774X_8010_OPTschem.pdf` | 55 | 0 | none (image only) | not read (image-only) |
+| `8010_dandelion/schematic/156P11186B_Schematic_MSC.pdf` | 48 | 94827 | yes (OCR-quality) | TOC and block diagram read |
+| `8010_dandelion/schematic/156P11217B_Schematic_MCC.pdf` | 46 | 79482 | yes (OCR-quality) | TOC and block diagram read |
+| `8010_dandelion/schematic/156P11442B_Schematic_CP.pdf` | 61 | 99302 | yes (OCR-quality) | TOC read; chip names grepped |
+| `8010_dandelion/schematic/156P11446B_Schematic_IOP.pdf` | 63 | 103706 | yes (OCR-quality) | read in depth for clocks, interrupt wiring, ports, TOC (text layer is OCR-quality) |
+| `8010_dandelion/schematic/156P11448B_Schematic_HSIO.pdf` | 58 | 85289 | yes (OCR-quality) | TOC read |
+| `8010_dandelion/schematic/156P11673A_Schematic_CP.pdf` | 61 | 96944 | yes (OCR-quality) | TOC read (later CP revision) |
+| `8010_dandelion/schematic/156P11940A_Schematic_MCC-X.pdf` | 54 | 91919 | yes (OCR-quality) | not read (text layer present; same structure as MCC) |
+| `8010_dandelion/schematic/156P12028A_Schematic_OPT.pdf` | 45 | 64215 | yes (OCR-quality) | TOC read (Ethernet / LSEP / RS232C sheets) |
+| `8010_dandelion/schematic/156P12068A_Schematic_MSC-X.pdf` | 69 | 121199 | yes (OCR-quality) | TOC read (64K-chip MSC) |
+| `8010_dandelion/schematic/156P12560_1109_CPE-FP.pdf` | 74 | 0 | none (image only) | not read (image-only) |
+| `8010_dandelion/schematic/8010_BackplaneSignals.pdf` | 4 | 0 | none (image only) | not read (same drawing read via HWREF pp. 96-97) |
+| `8010_dandelion/schematic/8010_CPschem_Apr81.pdf` | 48 | 0 | none (image only) | not read (image-only) |
+| `8010_dandelion/schematic/8010_HSIOschem_Oct80.pdf` | 26 | 0 | none (image only) | not read (image-only) |
+| `8010_dandelion/schematic/Maintenance_Panel.pdf` | 5 | 6799 | yes (OCR-quality) | read (OCR-quality text) |
+| `8010_dandelion/schematic/dlion128kSchem_Mar80.pdf` | 21 | 0 | none (image only) | not read (image-only) |
+| `8010_dandelion/schematic/dlionCP.pdf` | 155 | 0 | none (image only) | not read (image-only) |
+| `8010_dandelion/schematic/dlionHSIO_Jul80.pdf` | 89 | 0 | none (image only) | not read (image-only) |
+| `8010_dandelion/schematic/dlionHSIO_Oct80.pdf` | 26 | 0 | none (image only) | not read (image-only) |
+| `8010_dandelion/schematic/dlionIOPschems_Apr80.pdf` | 109 | 0 | none (image only) | not read (image-only) |
+| `8010_dandelion/schematic/dlionMCCschem_Mar80.pdf` | 22 | 0 | none (image only) | not read (image-only) |
+| `8010_dandelion/schematic/dlionMaintPanel_Mar80.pdf` | 5 | 0 | none (image only) | not read (image-only) |
+| `8010_dandelion/schematic/dlionMem.pdf` | 113 | 0 | none (image only) | not read (image-only) |
+| `8010_dandelion/schematic/dlionOPT_Jul80.pdf` | 35 | 0 | none (image only) | not read (image-only) |
+| `8010_dandelion/service/600P84227_8000_Processor_Service_Manual_to_pg_6-73_Nov84.pdf` | 158 | 140859 | yes (OCR-quality) | read: change tags, ch. 3 (floppy/IOP/memory/disk), Tables 4-1/4-2, MP code list 6-16..6-32; later chapters grepped |
+| `8010_dandelion/service/600P84228_29MB_Disk_Console_Service_Manual_Nov84.pdf` | 68 | 43749 | yes (OCR-quality) | skimmed (contents, drive names, SA1004 error-log mention) |
+| `8010_dandelion/service/600P84229_8000_Series_Display_Keyboard_Service_Manual_Nov84.pdf` | 97 | 64947 | yes (OCR-quality) | skimmed (monitor makers, keyboard/mouse repair, server-terminal switches) |
+| `8010_dandelion/service/600P84230_Ethernet_Service_Manual_Nov84.pdf` | 69 | 53919 | yes (OCR-quality) | skimmed (specifications) |
+| `8010_dandelion/smalltalk/Dlion_Smalltalk_MC.pdf` | 92 | 0 | none (image only) | not read (image-only; Smalltalk microcode listing) |
+| `8010_dandelion/smalltalk/Dlion_stklst.pdf` | 731 | 0 | none (image only) | not read (image-only) |
+| `8010_dandelion/smalltalk/Dlion_stklst_1.pdf` | 665 | 0 | none (image only) | not read (image-only) |
+| `star/STAR_Release_1_Product_Software_Functional_Specification_Ver_5.3_198115.pdf` | 336 | 558160 | yes (OCR-quality) | read ch. 3 "Hardware Overview" (pp. 7-10); rest grepped |
+
+## 8010 non-PDF files
+* `8010_dandelion/firmware/8010_Domino_IOProms.zip` - listed and unpacked into a scratch directory, nothing executed: IOP PROM sets for 8010 level 2.4 (`537P02563/02564/02565/02278`), 3.0 (`537P03029/03030/03031/03032`), 3.1 (`537P03029/03030/03700/03032`), `1109_80mb_129..132.bin` (identical to 3.1 for U129/U132, 4 and 5 bytes different in U130/U131), two 8 KB images `85331.8090.bin`, `85581.8090.bin`, disassemblies `25xx.dsm.txt`, `30xx.dsm.txt`, `85331.dsm.txt`, and `firmware.txt` (MD5s and diffs). Compared with `/home/user/dunnock/roms/8010/` (identical 3.1 set).
+* `8010_dandelion/firmware/1108_80mb_disk_jumper.JPG` - photo of a 1108 80 MB disk jumper setting; downloaded, not viewed.
+* `8010_dandelion/keyboard/` - `1108_GI_kbd/` (9 photos), `1108_LP_Cherry_KB/` (`8010_LP_KB_8039.bin/.txt` 8048-family disassembly, `type2_kb.jpg`, `type2_scancodes.txt` read), `Kiku_Serial_Cherry_KB/` (`KIKU_SERIAL_KB_118_8039.bin/.txt`, 7 photos), `8010_keycodes.tif`, `interlisp_virtual_kb.png`; only the text files were read (dump headers and scancode map).
+* `8010_dandelion/pictures/` - `2_OPT.jpg`, `3_CP.jpg`, `4_HSIO.jpg`, `1109_IOP_80mb.jpg`: not downloaded or viewed.
+* Darkstar tree (reference emulator, `/tmp/claude-0/s/981414436465/scratchpad/darkstar-main/`): `README.md`, `D/readme.txt`, `D/Notes/{IOP,Ethernet,8085 code annotation}.txt` read in full; every `D/**/*.cs` outside the generated designers grepped; Xerox sources shipped in it read where relevant: `D/IOP/Source/{SysDefs,BootDefs,AltBoot}.asm,v`, `D/CP/Source/{SAx000Initial,DiskDlionA}.mc,v` (file lists of both source directories checked for Trident, magtape, LSEP, RS232, bank-switch files).
+
+## 8010 notes
+* Almost all of the original Dandelion engineering memos (Hardware Manual, memory, display, clocks, CP-E, booting, overview, block diagram, microcode references, Burdock, schematics `dlion*`) are scans without a text layer; the Hardware Manual's Ethernet, LSEP, MagTape, Trident and IOP chapters are literally "(to be added)" (HWREF pp. 91-92).
+* The processor service manual stops at printed page 6-73 (check chart 6.31 "XSIS 1108 Fault Isolation" is not included).
+* ViewPoint/Star application manuals and the 6085/Daybreak documents are not 8010 hardware sources and were not read for this section; the 6085 section above stays as it was.
+
