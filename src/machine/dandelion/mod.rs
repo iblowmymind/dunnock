@@ -52,6 +52,7 @@ pub struct Dandelion {
     pub cp: DlionCp,
     pub dev: Devices,
     iop_debt: i64,
+    trace_from: Option<u64>,
 }
 
 /// The IOP's view of the world.
@@ -62,6 +63,14 @@ struct IopBus<'a> {
 
 impl IopBus<'_> {
     fn port_in(&mut self, port: u8) -> u8 {
+        let v = self.port_in_inner(port);
+        if self.dev.trace_ports {
+            eprintln!("[{:.6}] pc={:04x} IN  {port:02x} -> {v:02x}", self.dev.sched.now() as f64 / 1e9, self.dev.iop_pc);
+        }
+        v
+    }
+
+    fn port_in_inner(&mut self, port: u8) -> u8 {
         let d = &mut *self.dev;
         match port {
             0x84..=0x87 => d.fdc.read_port(port, d.dma.tc()),
@@ -75,6 +84,9 @@ impl IopBus<'_> {
     }
 
     fn port_out(&mut self, port: u8, v: u8) {
+        if self.dev.trace_ports {
+            eprintln!("[{:.6}] pc={:04x} OUT {port:02x} <- {v:02x}", self.dev.sched.now() as f64 / 1e9, self.dev.iop_pc);
+        }
         let d = &mut *self.dev;
         match port {
             0x84..=0x87 | 0xe8 => d.fdc.write_port(port, v, &mut d.sched),
@@ -155,7 +167,7 @@ impl Dandelion {
         if let Some(fd) = &cfg.floppy {
             dev.fdc.insert(FloppyImage::load(fd)?);
         }
-        let mut m = Dandelion { iop: I8085::new(), cp: DlionCp::new(), dev, iop_debt: 0 };
+        let mut m = Dandelion { iop: I8085::new(), cp: DlionCp::new(), dev, iop_debt: 0, trace_from: std::env::var("DUNNOCK_TRACE_PORTS").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| (s * 1e9) as u64) };
         m.start_events();
         Ok(m)
     }
@@ -232,6 +244,10 @@ impl Dandelion {
     /// Execute one IOP instruction (or DMA cycle) and the CP cycles that fit in it.
     #[inline]
     pub fn step(&mut self) -> u64 {
+        if self.trace_from.is_some_and(|t| self.dev.sched.now() >= t) {
+            self.dev.trace_ports = true;
+            self.dev.iop_pc = self.iop.pc();
+        }
         let t = if self.run_dma() {
             4
         } else {

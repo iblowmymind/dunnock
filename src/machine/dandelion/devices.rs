@@ -37,6 +37,9 @@ pub struct Devices {
     pub alt_boot_counter: i32,
     last_clock: u8,
     dma_test: u8,
+    /// Debug: log IOP port traffic (set from DUNNOCK_TRACE_PORTS).
+    pub trace_ports: bool,
+    pub iop_pc: u16,
 }
 
 impl Devices {
@@ -66,6 +69,8 @@ impl Devices {
             alt_boot_counter: -1,
             last_clock: 0,
             dma_test: 0,
+            trace_ports: false,
+            iop_pc: 0,
         };
         d.dma.reset();
         d.set_host_id(host_id);

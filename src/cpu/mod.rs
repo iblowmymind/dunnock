@@ -39,4 +39,38 @@ pub trait Bus186 {
         self.io_write8(port, value as u8);
         self.io_write8(port.wrapping_add(1), (value >> 8) as u8);
     }
+
+    /// iRMX (slave) mode only: level of the CPU's INTR input, i.e. the
+    /// output of the external 8259A master.  Sampled at every instruction
+    /// boundary while IF is set.  The machine should treat
+    /// [`Pcb186::slave_int_pending`](i80186::Pcb186::slave_int_pending) as
+    /// the level of the master input wired to the 80186's internal
+    /// controller (master IR6 on the 6085).
+    ///
+    /// The default models a machine with no external master: the internal
+    /// controller's INT output drives INTR directly.
+    fn intr_line(&mut self, pcb: &i80186::Pcb186) -> bool {
+        pcb.slave_int_pending()
+    }
+
+    /// iRMX (slave) mode only: run the interrupt-acknowledge cycles on the
+    /// external 8259A cascade and return the vector.  When the master's
+    /// winning input is the internal controller, call
+    /// [`Pcb186::slave_acknowledge`](i80186::Pcb186::slave_acknowledge) for
+    /// the vector.  Only called after `intr_line` returned true.
+    ///
+    /// The default acknowledges the internal controller directly (spurious:
+    /// level 7 of the internal vector base).
+    fn int_ack(&mut self, pcb: &mut i80186::Pcb186) -> u8 {
+        pcb.slave_acknowledge()
+            .unwrap_or((pcb.int_vector as u8 & 0xF8) | 7)
+    }
+
+    /// Master mode only: INT0 (`pin` 0) or INT1 (`pin` 1) is programmed in
+    /// cascade mode and won arbitration; run INTA on the external 8259A slave
+    /// attached to that pin and return its vector.  The default returns the
+    /// pin's internal vector type (12 or 13).
+    fn cascade_ack(&mut self, pin: usize) -> u8 {
+        12 + (pin as u8 & 1)
+    }
 }
