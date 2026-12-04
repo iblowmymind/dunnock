@@ -171,6 +171,10 @@ pub struct DaybreakCp {
     /// a StackErr handler).  Doovke only recorded them.
     pub stack_traps_vector: bool,
     pub instructions: u64,
+    /// Recent macro-opcode dispatches (DUNNOCK_OPHIST=N): (uPC of the
+    /// dispatching microinstruction, opcode byte).
+    pub op_hist: Option<std::collections::VecDeque<(u16, u8)>>,
+    op_hist_len: usize,
     /// Microinstruction address histogram (DUNNOCK_UPC_HIST).
     pub upc_hist: Option<Vec<u64>>,
 }
@@ -210,6 +214,8 @@ impl DaybreakCp {
             map_base: 4,
             mint: false,
             mint_pending: None,
+            op_hist: std::env::var("DUNNOCK_OPHIST").ok().map(|_| std::collections::VecDeque::new()),
+            op_hist_len: std::env::var("DUNNOCK_OPHIST").ok().and_then(|v| v.parse().ok()).unwrap_or(200),
             mint_delay_clocks: std::env::var("DUNNOCK_MINT_DELAY").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
             timer_int: false,
             ie: false,
@@ -556,6 +562,12 @@ impl DaybreakCp {
                         } else {
                             self.nia_mod |= self.ib_front as u16;
                             self.nia_type = NiaMod::IbDispatch;
+                            if let Some(h) = self.op_hist.as_mut() {
+                                if h.len() >= self.op_hist_len {
+                                    h.pop_front();
+                                }
+                                h.push_back((self.tpc, self.ib_front));
+                            }
                             self.ib_front = self.ib[(self.ib_ptr as usize) & 1];
                             self.ib_ptr = self.ib_ptr.dec();
                         }

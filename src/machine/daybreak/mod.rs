@@ -1040,6 +1040,13 @@ impl Machine for Daybreak {
     }
 
     fn shutdown(&mut self) {
+        if let Some(h) = &self.cp.op_hist {
+            eprintln!("last {} opcode dispatches (uPC: opcode):", h.len());
+            for (i, (pc, op)) in h.iter().enumerate() {
+                eprint!("{pc:03x}:{op:02x}{}", if i % 16 == 15 { "\n" } else { " " });
+            }
+            eprintln!();
+        }
         if let Err(e) = self.io.rdc.drive.save() {
             eprintln!("dunnock: saving rigid disk: {e}");
         }

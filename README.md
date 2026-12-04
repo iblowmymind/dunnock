@@ -189,7 +189,7 @@ operator would, so the guest notices the change.
 Debugging aids (environment variables): `DUNNOCK_RDC_LOG` (6085 rigid disk
 commands), `DUNNOCK_KBD_LOG` (6085 keyboard UART), `DUNNOCK_PERF` (6085
 per-second counters), `DUNNOCK_EVENT_WINDOW=START:LEN` (6085 interrupt and
-disk timeline), `DUNNOCK_RS232_LOG` (6085 serial output), `DUNNOCK_TRACE_IO`,
+disk timeline), `DUNNOCK_RS232_LOG` (6085 serial output), `DUNNOCK_OPHIST=N` (6085: the last N macro-opcode dispatches, printed at exit), `DUNNOCK_TRACE_IO`,
 `DUNNOCK_TRACE_PORTS` (8010), `DUNNOCK_CP_TRACE_EB`, `DUNNOCK_CP_EVENTS`.
 
 ### Keyboard mapping
