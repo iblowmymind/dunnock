@@ -351,6 +351,9 @@ pub struct Rdc {
     /// The last read_sector put a sector's data in `buf` (it may still have
     /// failed, on the label verify).
     data_read: bool,
+    /// DMA status bit 0: a transfer hit nonexistent memory (cleared by a
+    /// DMA reset, reset-control b9).
+    dma_error: bool,
     data_dma_addr: u32,
     /// The 512-word FIFO between the DMA and the 8X305, as seen by a
     /// memory-to-disk transfer: up to two sectors.
@@ -393,6 +396,7 @@ impl Rdc {
     /// Reset-control b9 (DMA-FIFO') going low: the FIFO and any DMA waiting
     /// on it are cleared.
     pub fn reset_fifo(&mut self) {
+        self.dma_error = false;
         self.wfifo.clear();
         self.wpending = None;
         self.data_dma_armed = false;
@@ -414,6 +418,7 @@ impl Rdc {
             buf: [0; SECTOR_BYTES],
             data_dma_armed: false,
             data_read: false,
+            dma_error: false,
             data_dma_addr: 0,
             wfifo: std::collections::VecDeque::new(),
             wpending: None,
@@ -469,13 +474,15 @@ impl Rdc {
                 self.ctlr_int = false;
                 self.status
             }
+            // DMA status (IOP-TR 5.3.3.5, Fig 5.35): b1 RunSM and b2
+            // EndOfXfer' are set while a started DMA has not completed (the
+            // boot ROM reads them after each page: a page DMA still pending
+            // when the controller has finished the run means the boot file
+            // ended), b5 FIFOFull' after a DMA reset.
             0x0210 => {
                 self.dma_int = false;
-                if self.dma_was_reset {
-                    0x20
-                } else {
-                    0
-                }
+                let running = self.data_dma_armed || self.wpending.is_some();
+                (if running { 0x06 } else { 0 }) | (self.dma_error as u8) | if self.dma_was_reset { 0x20 } else { 0 }
             }
             0x0204 => (self.word_count() as i32).wrapping_neg() as u8,
             0x0206 => (self.dma_addr >> 1) as u8,
@@ -550,7 +557,7 @@ impl Rdc {
         self.dma_was_reset = false;
         let n = self.word_count();
         if self.log {
-            eprintln!("RDC dma {n} words dir {} (stream {})", self.dma_dir, self.xfer_active);
+            eprintln!("RDC dma {n} words dir {} (stream {}) addr {:06x}", self.dma_dir, self.xfer_active, self.dma_addr);
         }
         let a = self.dma_addr;
         if n <= 34 {
@@ -573,6 +580,19 @@ impl Rdc {
                 self.wpending = Some(a);
             }
             self.pump_writes(mem);
+            return;
+        } else if (a >> 20) & 0xf != 0xf && a as usize + SECTOR_BYTES > mem.top {
+            // Disk to nonexistent memory: nothing acknowledges the bus
+            // cycles, the DMA state machine stops with its error bit set
+            // and the controller's run is abandoned.  The 6085 boot ROM's
+            // Lisp loader relies on this: it streams the virtual-memory file
+            // into real memory until the DMA status reports it is full.
+            self.dma_error = true;
+            if self.xfer_active {
+                self.xfer_error = true;
+                self.finish_transfer();
+            }
+            self.dma_delay = IRQ_DELAY;
             return;
         } else if self.xfer_active {
             self.transfer_next(a, mem);

@@ -101,9 +101,20 @@ pages from disk page 4477) in 100-page runs, its "germ" boot entry pointing
 at that file's page 1.  It reads the whole file and then asks for file page
 49,770, one past the last page (whose label carries the end-of-chain link
 FFFF FFFF), retries that read and gives up with MP 0201.  The Lisp
-microcode never starts.  Either the file is one page short (it was created
-by the System Tool's "Creating VM file" on Dunnock) or the controller
-signals the end of a boot file in a way not yet modelled.  The disk from
+microcode never starts.
+
+What the ROM does (disassembly of the 1988 IOP ROM, fcf00-fd400): a control
+block at ES:DI drives the load; each 100-page run is one RDC command, and
+for each page the ROM programs one 512-byte DMA (fd01b) and then reads the
+DMA status register at 0210h.  Pages the loader's map marks resident go to
+their real-memory address, the rest into a scratch page at 000200h, so the
+whole VM file is walked.  A non-zero DMA status (error, or a DMA still
+pending when the controller has finished: Dunnock now reports both) stops
+the page loop.  The next run starts at the disk address and label page the
+DOB holds after the previous run.  Measured on Dunnock: extending the file
+by one page doesn't help; putting the end link into the DOB address doesn't
+either (the ROM issues a run at FFFF/FF/FF).  Still unknown: how the ROM
+learns the total, and what the controller reports at the end of the file.  The disk from
 step 7 is enough to reproduce it in 40 emulated seconds with
 `DUNNOCK_RDC_LOG=1`.
 
