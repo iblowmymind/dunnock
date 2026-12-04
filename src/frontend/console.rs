@@ -161,7 +161,7 @@ pub fn apply(m: &mut dyn Machine, c: Command) -> bool {
             m.run_for(50_000_000);
         }
         Command::Reset => m.reset(),
-        Command::Status => eprintln!("{}", m.status()),
+        Command::Status => eprintln!("[{:8.1}s] {}", m.now_ns() as f64 / 1e9, m.status()),
         Command::Quit => return false,
     }
     true
