@@ -40,6 +40,9 @@ pub struct Config {
     pub boot_keys: Vec<u8>,
     /// Run as fast as possible instead of at real speed.
     pub unthrottled: bool,
+    /// 8010: emulate the LSEP print-server wakeup chain (for Services print-server
+    /// software); off for workstations, where it would confuse the diagnostics.
+    pub print_server: bool,
 }
 
 impl Default for Config {
@@ -58,6 +61,7 @@ impl Default for Config {
             alt_boot: -1,
             boot_keys: Vec::new(),
             unthrottled: false,
+            print_server: false,
         }
     }
 }

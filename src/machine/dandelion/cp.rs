@@ -109,11 +109,18 @@ pub struct DlionCp {
     err_trap_clicks: u8,
     exit_kernel: bool,
     pub printer_active: bool,
+    /// Allow the LSEP print-server wakeup emulation.
+    pub print_server: bool,
     printer_event: crate::sched::EventId,
     pub chan: IopChannel,
     /// Set whenever an IBDisp dispatches (for macro-level stepping/tracing).
     pub ib_dispatched: bool,
     pub instructions: u64,
+    /// Debug tracing (DUNNOCK_CP_TRACE_EB=n: trace after n IOP->CP port bytes).
+    pub eb_count: u64,
+    pub trace_after_eb: u64,
+    pub trace_left: u64,
+    pub trace_mp: u16,
 }
 
 impl Default for DlionCp {
@@ -154,10 +161,15 @@ impl DlionCp {
             err_trap_clicks: 0,
             exit_kernel: false,
             printer_active: false,
+            print_server: false,
             printer_event: crate::sched::EventId::NONE,
             chan: IopChannel::default(),
             ib_dispatched: false,
             instructions: 0,
+            eb_count: 0,
+            trace_after_eb: std::env::var("DUNNOCK_CP_TRACE_EB").ok().and_then(|v| v.parse().ok()).unwrap_or(u64::MAX),
+            trace_left: 30000,
+            trace_mp: 0,
         };
         cp.reset();
         cp
@@ -532,6 +544,10 @@ impl DlionCp {
             nia_type = NiaMod::Normal;
             nia_modifier = 0;
         }
+        if self.eb_count >= self.trace_after_eb && self.trace_left > 0 {
+            self.trace_left -= 1;
+            eprintln!("{} {:03x} c{} x={:04x} y={:04x} w={:02x} d={} p={}", task, self.tpc[task], self.cycle, self.xbus, self.ybus, dev.wake, dev.display.on as u8, self.printer_active as u8);
+        }
         let mut nia = m.inia;
         match nia_type {
             NiaMod::Normal => nia |= nia_modifier,
@@ -616,7 +632,7 @@ impl DlionCp {
                 } else {
                     dev.wake &= !(1 << T_DISPLAY);
                 }
-            } else if !dev.display.on {
+            } else if self.print_server && !dev.display.on {
                 // Print-server microcode enabling the LSEP wakeup chain; stand in for
                 // the line-sync timing that drives the printer and refresh tasks.
                 self.printer_active = true;
@@ -736,7 +752,14 @@ impl DlionCp {
 
     pub fn iop_port_write(&mut self, port: u8, v: u8, wake: &mut u8) {
         match port {
-            0xeb => self.dma_write(v, wake),
+            0xeb => {
+                self.eb_count += 1;
+                if v == 0xc1 && self.trace_mp == 320 && std::env::var("DUNNOCK_CP_TRACE_320").is_ok() && self.trace_after_eb == u64::MAX {
+                    self.trace_after_eb = self.eb_count;
+                    self.trace_left = 200000;
+                }
+                self.dma_write(v, wake)
+            }
             0xec => self.write_cp_ctl(v, wake),
             0xee => self.chan.dma_complete_n = false,
             0xf8..=0xfd => {

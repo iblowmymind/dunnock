@@ -1,0 +1,951 @@
+//! Intel 8272A floppy disk controller (ports 0x50 MSR, 0x52 data, 0x54 DMA
+//! data; INT -> slave 8259 IR4, edge-detected by the board glue).
+//!
+//! Three-phase protocol (command bytes in, execution, result bytes out) over
+//! the sector-level [`FloppyImage`].  Only drive 0 exists on the 6085 FDC
+//! (PFloppy.ASM:990); other unit selects behave as empty drives.
+//!
+//! # Behaviour carried over from Doovke
+//! * **Empty drive = stall.**  A media-requiring command on an empty drive
+//!   never completes: no INT, no result, MSR reads CB only, until an FDC
+//!   reset.  The IOP's software timeout then reports notReady, which is how
+//!   Pilot notices a disk change.  (A present but unformatted track instead
+//!   gives the missing-address-mark result.)
+//! * Read Data selects the track by the command's C (not the head position),
+//!   gathers sectors R..EOT by their ID R field (missing ones skipped), then
+//!   for a multi-track (MT) read sectors 1..EOT of the other head, and hands
+//!   the whole buffer to DMA at once.  The result C/H/R is the sector after
+//!   the last one transferred, with MT/non-MT end-of-track rollover rules.
+//! * Read ID reports C = present cylinder, R = 1, N from the track.
+//! * Sense Interrupt Status after reset returns 0xC0|drive for each of the
+//!   four drives in turn; with nothing pending it returns the single byte
+//!   0x80.  Seek/Recalibrate complete immediately and interrupt.
+//! * ST3 always reports Ready (the drive's RDY line is unconnected on this
+//!   board); [`I8272::st3_ready_needs_media`] restores media gating.
+//! * Sense-type and invalid commands do not interrupt.  NDM is never set.
+//!
+//! # Additions
+//! Doovke answers Write Data and Format Track as invalid commands.  Here they
+//! are implemented (Write Data with write-protect -> ST1.NW, Format Track
+//! building a fresh track of SC sectors from the DMA-supplied C/H/R/N
+//! IDs).  Read Track, Read/Write Deleted Data and Scan remain invalid as in
+//! the reference.
+//!
+//! # DMA
+//! On the board the FDC is serviced by 80186 DMA channel 0, with DACK'
+//! counting 80186 timer 1.  The chip hands whole transfers to an [`FdcDma`]
+//! implementation passed to [`I8272::write_data`] (the command executes on
+//! its last parameter byte).  With `None` the execution phase is left for
+//! programmed I/O through ports 0x52/0x54 and ended by the last byte or
+//! [`I8272::terminal_count`].
+
+use crate::media::floppy::{FloppyImage, Mode, Sector, Track};
+
+/// The machine side of the FDC's DMA channel.
+///
+/// Doovke's implementation (DoveIOPIO, `_fdc.DmaOut`) for reads: destination
+/// = PCB 0xC4 | (PCB 0xC6 & 0xF) << 16, count = PCB 0xC8; copy
+/// `min(count, len)` bytes (all of them if count is 0) into IOP memory,
+/// advance 0xC4/0xC6 by that amount, decrement 0xC8 (to 0 if exhausted),
+/// pulse timer 1 once per byte, and if the count was exhausted force timer 1
+/// to its terminal count (the driver reads it as the residual).  Doovke has
+/// no write path; the natural counterpart reads from the channel 0 source
+/// pointer (PCB 0xC0 | (0xC2 & 0xF) << 16) with the same count/timer rules.
+pub trait FdcDma {
+    /// Disk -> memory.  Returns the bytes taken; 0 means all of them.
+    fn disk_to_memory(&mut self, data: &[u8]) -> usize;
+    /// Memory -> disk (Write Data, Format Track).  Fill `buf` as far as the
+    /// DMA count allows and return the bytes supplied; sectors past that
+    /// point are left unwritten.
+    fn memory_to_disk(&mut self, buf: &mut [u8]) -> usize;
+}
+
+// Main status register.
+pub const MSR_RQM: u8 = 0x80;
+pub const MSR_DIO: u8 = 0x40;
+pub const MSR_NDM: u8 = 0x20;
+pub const MSR_CB: u8 = 0x10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Command,
+    Execution,
+    Result,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExecKind {
+    Read,
+    Write,
+    Format,
+}
+
+pub struct I8272 {
+    phase: Phase,
+    cmd: [u8; 9],
+    cmd_len: usize,
+    cmd_idx: usize,
+    result: [u8; 7],
+    res_len: usize,
+    res_idx: usize,
+
+    int: bool,
+    present_cyl: u8,
+    st0: u8,
+    reset_senses: u8,
+    seek_pending: bool,
+    no_media: bool,
+    srt_hut: u8,
+    hlt_nd: u8,
+
+    // Execution phase.
+    exec_kind: ExecKind,
+    exec: Vec<u8>,
+    exec_idx: usize,
+    pend_c: u8,
+    pend_h: u8,
+    pend_r: u8,
+    pend_n: u8,
+    pend_eot: u8,
+    pend_unit: u8,
+    pend_mt: bool,
+
+    /// The diskette in drive 0, if any.
+    pub disk: Option<FloppyImage>,
+    /// Gate ST3.Ready on media presence (Doovke's DOVE_ST3_MEDIA=1).
+    pub st3_ready_needs_media: bool,
+
+    /// Diagnostics.
+    pub command_count: u64,
+    pub no_media_stalls: u64,
+    pub reset_count: u64,
+}
+
+impl Default for I8272 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn command_bytes(op: u8) -> usize {
+    match op & 0x1F {
+        0x02 | 0x05 | 0x06 | 0x09 | 0x0C | 0x11 | 0x19 | 0x1D => 9,
+        0x03 | 0x0F => 3,
+        0x04 | 0x07 | 0x0A => 2,
+        0x0D => 6,
+        _ => 1,
+    }
+}
+
+fn needs_media(op: u8) -> bool {
+    matches!(op, 0x02 | 0x05 | 0x06 | 0x09 | 0x0A | 0x0C | 0x0D | 0x11 | 0x19 | 0x1D)
+}
+
+fn size_code(bytes: usize) -> u8 {
+    match bytes {
+        128 => 0,
+        256 => 1,
+        1024 => 3,
+        2048 => 4,
+        _ => 2,
+    }
+}
+
+/// Sector R numbers a Read/Write covers on one head: `first..=last`, or just
+/// `first` if `last < first`.
+fn sector_range(first: u8, last: u8) -> std::ops::RangeInclusive<u32> {
+    let count = if last >= first { (last - first) as u32 + 1 } else { 1 };
+    first as u32..=first as u32 + count - 1
+}
+
+impl I8272 {
+    /// Powers up idle (RQM, no INT); the boot driver pulses the reset line
+    /// when it wants the post-reset drive senses.
+    pub fn new() -> I8272 {
+        I8272 {
+            phase: Phase::Command,
+            cmd: [0; 9],
+            cmd_len: 0,
+            cmd_idx: 0,
+            result: [0; 7],
+            res_len: 0,
+            res_idx: 0,
+            int: false,
+            present_cyl: 0,
+            st0: 0,
+            reset_senses: 0,
+            seek_pending: false,
+            no_media: false,
+            srt_hut: 0,
+            hlt_nd: 0,
+            exec_kind: ExecKind::Read,
+            exec: Vec::with_capacity(2 * 18 * 512),
+            exec_idx: 0,
+            pend_c: 0,
+            pend_h: 0,
+            pend_r: 0,
+            pend_n: 0,
+            pend_eot: 0,
+            pend_unit: 0,
+            pend_mt: false,
+            disk: None,
+            st3_ready_needs_media: false,
+            command_count: 0,
+            no_media_stalls: 0,
+            reset_count: 0,
+        }
+    }
+
+    /// Hardware reset (release edge of WriteResetReg bit 2): idle, present
+    /// cylinder 0, four pending drive-status senses, INT asserted.  Specify
+    /// parameters survive.
+    pub fn reset(&mut self) {
+        self.reset_count += 1;
+        self.no_media = false;
+        self.phase = Phase::Command;
+        self.cmd_idx = 0;
+        self.cmd_len = 0;
+        self.res_idx = 0;
+        self.res_len = 0;
+        self.exec.clear();
+        self.exec_idx = 0;
+        self.present_cyl = 0;
+        self.reset_senses = 4;
+        self.seek_pending = false;
+        self.int = true;
+    }
+
+    /// The INT pin (slave 8259 IR4; raise on its rising edge).
+    pub fn interrupt(&self) -> bool {
+        self.int
+    }
+
+    /// Insert (Some) or eject (None) the diskette, returning the old one.
+    pub fn set_disk(&mut self, disk: Option<FloppyImage>) -> Option<FloppyImage> {
+        std::mem::replace(&mut self.disk, disk)
+    }
+
+    fn has_media(&self, unit: u8) -> bool {
+        unit == 0 && self.disk.is_some()
+    }
+
+    /// Specify parameters (SRT/HUT, HLT/ND) as last programmed.
+    pub fn specify(&self) -> (u8, u8) {
+        (self.srt_hut, self.hlt_nd)
+    }
+
+    pub fn present_cylinder(&self) -> u8 {
+        self.present_cyl
+    }
+
+    // ---- Registers ----
+
+    /// Main status register (port 0x50).
+    pub fn read_main_status(&self) -> u8 {
+        if self.no_media {
+            return MSR_CB;
+        }
+        match self.phase {
+            Phase::Result => MSR_RQM | MSR_DIO | MSR_CB,
+            Phase::Execution if self.exec_kind == ExecKind::Read => MSR_RQM | MSR_DIO | MSR_CB,
+            Phase::Execution => MSR_RQM | MSR_CB,
+            Phase::Command if self.cmd_idx > 0 => MSR_RQM | MSR_CB,
+            Phase::Command => MSR_RQM,
+        }
+    }
+
+    /// Data register read (port 0x52): a result byte, or an execution byte
+    /// in programmed-I/O mode.
+    pub fn read_data(&mut self) -> u8 {
+        match self.phase {
+            Phase::Result => {
+                if self.res_idx == 0 {
+                    self.int = false;
+                }
+                let b = self.result[self.res_idx];
+                self.res_idx += 1;
+                if self.res_idx >= self.res_len {
+                    self.go_idle();
+                }
+                b
+            }
+            Phase::Execution => self.read_dma_data(),
+            Phase::Command => 0xFF,
+        }
+    }
+
+    /// DMA data port read (0x54): next execution-phase byte of a read.
+    pub fn read_dma_data(&mut self) -> u8 {
+        if self.phase != Phase::Execution || self.no_media || self.exec_kind != ExecKind::Read {
+            return 0xFF;
+        }
+        let b = self.exec.get(self.exec_idx).copied().unwrap_or(0);
+        self.exec_idx += 1;
+        if self.exec_idx >= self.exec.len() {
+            let n = self.exec_idx;
+            self.finish_read(n);
+        }
+        b
+    }
+
+    /// DMA data port write (0x54): next execution-phase byte of a write or
+    /// format in programmed-I/O mode.
+    pub fn write_dma_data(&mut self, v: u8) {
+        if self.phase != Phase::Execution || self.no_media || self.exec_kind == ExecKind::Read {
+            return;
+        }
+        if let Some(slot) = self.exec.get_mut(self.exec_idx) {
+            *slot = v;
+        }
+        self.exec_idx += 1;
+        if self.exec_idx >= self.exec.len() {
+            let n = self.exec_idx;
+            self.finish_to_disk(n);
+        }
+    }
+
+    /// Terminal count: end the current transfer where it stands.
+    pub fn terminal_count(&mut self) {
+        if self.phase != Phase::Execution || self.no_media {
+            return;
+        }
+        let n = self.exec_idx;
+        match self.exec_kind {
+            ExecKind::Read => self.finish_read(n),
+            _ => self.finish_to_disk(n),
+        }
+    }
+
+    /// Data register write (port 0x52).  Command bytes are accepted only in
+    /// the command phase (execution-phase bytes for programmed-I/O writes go
+    /// to the same place); the command runs on its last byte, using `dma`
+    /// for its data transfer if given.
+    pub fn write_data(&mut self, v: u8, dma: Option<&mut dyn FdcDma>) {
+        match self.phase {
+            Phase::Command => {}
+            Phase::Execution => return self.write_dma_data(v),
+            Phase::Result => return,
+        }
+        if self.cmd_idx == 0 {
+            self.cmd[0] = v;
+            self.cmd_len = command_bytes(v);
+            self.cmd_idx = 1;
+        } else if self.cmd_idx < self.cmd.len() {
+            self.cmd[self.cmd_idx] = v;
+            self.cmd_idx += 1;
+        }
+        if self.cmd_idx >= self.cmd_len {
+            self.execute(dma);
+        }
+    }
+
+    // ---- Execution ----
+
+    fn execute(&mut self, dma: Option<&mut dyn FdcDma>) {
+        let op = self.cmd[0] & 0x1F;
+        self.command_count += 1;
+        let unit = self.cmd[1] & 3;
+        let head = (self.cmd[1] >> 2) & 1;
+
+        if needs_media(op) && !self.has_media(unit) {
+            self.no_media_stalls += 1;
+            self.no_media = true;
+            self.phase = Phase::Execution;
+            self.exec.clear();
+            self.exec_idx = 0;
+            return;
+        }
+
+        match op {
+            0x03 => {
+                self.srt_hut = self.cmd[1];
+                self.hlt_nd = self.cmd[2];
+                self.go_idle();
+            }
+            0x07 => {
+                self.present_cyl = 0;
+                self.st0 = 0x20 | unit;
+                self.seek_pending = true;
+                self.int = true;
+                self.go_idle();
+            }
+            0x0F => {
+                self.present_cyl = self.cmd[2];
+                self.st0 = 0x20 | (head << 2) | unit;
+                self.seek_pending = true;
+                self.int = true;
+                self.go_idle();
+            }
+            0x08 => {
+                self.int = false;
+                if self.reset_senses > 0 {
+                    self.result[0] = 0xC0 | (4 - self.reset_senses);
+                    self.result[1] = 0;
+                    self.reset_senses -= 1;
+                    self.start_result(2);
+                } else if self.seek_pending {
+                    self.result[0] = self.st0;
+                    self.result[1] = self.present_cyl;
+                    self.seek_pending = false;
+                    self.start_result(2);
+                } else {
+                    self.result[0] = 0x80;
+                    self.start_result(1);
+                }
+            }
+            0x04 => {
+                self.result[0] = self.st3(unit, head);
+                self.start_result(1);
+            }
+            0x0A => self.read_id(unit, head),
+            0x06 => self.read_sectors(unit, head, dma),
+            0x05 => self.write_sectors(unit, head, dma),
+            0x0D => self.format_track(unit, head, dma),
+            _ => {
+                self.st0 = 0x80;
+                self.result[0] = 0x80;
+                self.start_result(1);
+            }
+        }
+    }
+
+    fn st3(&self, unit: u8, head: u8) -> u8 {
+        let disk = if unit == 0 { self.disk.as_ref() } else { None };
+        let mut s = (head << 2) | unit | 0x08; // TwoSided
+        if !self.st3_ready_needs_media || disk.is_some() {
+            s |= 0x20;
+        }
+        if self.present_cyl == 0 {
+            s |= 0x10;
+        }
+        if disk.is_some_and(|d| d.write_protected) {
+            s |= 0x40;
+        }
+        s
+    }
+
+    fn read_id(&mut self, unit: u8, head: u8) {
+        let n = self
+            .disk
+            .as_ref()
+            .and_then(|d| d.track(self.present_cyl as usize, head as usize))
+            .map(|t| t.sectors.first().map_or(2, |s| size_code(s.data.len())));
+        self.st0 = (if n.is_some() { 0 } else { 0x40 }) | (head << 2) | unit;
+        self.result = [
+            self.st0,
+            if n.is_some() { 0 } else { 0x01 },
+            0,
+            self.present_cyl,
+            head,
+            1,
+            n.unwrap_or(2),
+        ];
+        self.int = true;
+        self.start_result(7);
+    }
+
+    /// Latch the Read/Write command parameters.
+    fn latch_rw(&mut self, unit: u8, head: u8) {
+        self.pend_c = self.cmd[2];
+        self.pend_h = head;
+        self.pend_r = self.cmd[4];
+        self.pend_n = self.cmd[5];
+        self.pend_eot = self.cmd[6];
+        self.pend_unit = unit;
+        self.pend_mt = self.cmd[0] & 0x80 != 0;
+    }
+
+    /// Abnormal termination with the command's C/H/R/N.
+    fn abnormal(&mut self, st1: u8) {
+        self.st0 = 0x40 | (self.pend_h << 2) | self.pend_unit;
+        self.set_rw_result(st1, self.pend_c, self.pend_h, self.pend_r);
+        self.int = true;
+        self.start_result(7);
+    }
+
+    fn read_sectors(&mut self, unit: u8, head: u8, dma: Option<&mut dyn FdcDma>) {
+        self.latch_rw(unit, head);
+        let (c, r, eot) = (self.pend_c as usize, self.pend_r, self.pend_eot);
+        let Some(disk) = self.disk.as_ref() else { return };
+        let Some(track) = disk.track(c, head as usize) else {
+            return self.abnormal(0x01); // missing address mark
+        };
+        self.exec.clear();
+        for rr in sector_range(r, eot) {
+            if let Some(i) = u8::try_from(rr).ok().and_then(|rr| track.find(rr)) {
+                self.exec.extend_from_slice(&track.sectors[i].data);
+            }
+        }
+        if self.pend_mt {
+            if let Some(other) = disk.track(c, (head ^ 1) as usize) {
+                for rr in sector_range(1, eot) {
+                    if let Some(i) = other.find(rr as u8) {
+                        self.exec.extend_from_slice(&other.sectors[i].data);
+                    }
+                }
+            }
+        }
+        self.exec_kind = ExecKind::Read;
+        self.exec_idx = 0;
+        self.phase = Phase::Execution;
+        if let Some(dma) = dma {
+            let sent = dma.disk_to_memory(&self.exec);
+            let sent = if sent > 0 { sent } else { self.exec.len() };
+            self.finish_read(sent);
+        }
+    }
+
+    /// End of a Read: result C/H/R is the sector after the last transferred.
+    fn finish_read(&mut self, bytes: usize) {
+        let (c, h, r) = self.next_chr(bytes);
+        self.st0 = (self.pend_h << 2) | self.pend_unit;
+        self.set_rw_result(0, c, h, r);
+        self.exec.clear();
+        self.exec_idx = 0;
+        self.int = true;
+        self.start_result(7);
+    }
+
+    fn next_chr(&self, bytes: usize) -> (u8, u8, u8) {
+        let sec_bytes = 128usize << (self.pend_n & 7);
+        let secs = bytes.div_ceil(sec_bytes).max(1);
+        let mut rr = self.pend_r as usize + secs;
+        let (mut cc, mut hh) = (self.pend_c, self.pend_h);
+        if rr > self.pend_eot as usize {
+            rr = 1;
+            if self.pend_mt {
+                if self.pend_h == 0 {
+                    hh = 1;
+                } else {
+                    hh = 0;
+                    cc = cc.wrapping_add(1);
+                }
+            } else {
+                cc = cc.wrapping_add(1);
+            }
+        }
+        (cc, hh, rr as u8)
+    }
+
+    fn set_rw_result(&mut self, st1: u8, c: u8, h: u8, r: u8) {
+        self.result = [self.st0, st1, 0, c, h, r, self.pend_n];
+    }
+
+    fn write_protected(&self) -> bool {
+        self.disk.as_ref().is_some_and(|d| d.write_protected)
+    }
+
+    fn write_sectors(&mut self, unit: u8, head: u8, dma: Option<&mut dyn FdcDma>) {
+        self.latch_rw(unit, head);
+        if self.write_protected() {
+            return self.abnormal(0x02); // not writable
+        }
+        let Some(disk) = self.disk.as_ref() else { return };
+        let c = self.pend_c as usize;
+        let Some(track) = disk.track(c, head as usize) else {
+            return self.abnormal(0x01);
+        };
+        // Size the buffer to the sectors that exist.
+        let mut total: usize = sector_range(self.pend_r, self.pend_eot)
+            .filter_map(|rr| u8::try_from(rr).ok().and_then(|rr| track.find(rr)))
+            .map(|i| track.sectors[i].data.len())
+            .sum();
+        if self.pend_mt {
+            if let Some(other) = disk.track(c, (head ^ 1) as usize) {
+                total += sector_range(1, self.pend_eot)
+                    .filter_map(|rr| other.find(rr as u8))
+                    .map(|i| other.sectors[i].data.len())
+                    .sum::<usize>();
+            }
+        }
+        self.exec.clear();
+        self.exec.resize(total, 0);
+        self.exec_kind = ExecKind::Write;
+        self.exec_idx = 0;
+        self.phase = Phase::Execution;
+        if let Some(dma) = dma {
+            let got = dma.memory_to_disk(&mut self.exec).min(total);
+            self.finish_to_disk(got);
+        }
+    }
+
+    fn format_track(&mut self, unit: u8, head: u8, dma: Option<&mut dyn FdcDma>) {
+        self.pend_unit = unit;
+        self.pend_h = head;
+        self.pend_n = self.cmd[2];
+        if self.write_protected() {
+            self.st0 = 0x40 | (head << 2) | unit;
+            self.result = [self.st0, 0x02, 0, self.present_cyl, head, 0, self.pend_n];
+            self.int = true;
+            return self.start_result(7);
+        }
+        let ids = self.cmd[3] as usize * 4;
+        self.exec.clear();
+        self.exec.resize(ids, 0);
+        self.exec_kind = ExecKind::Format;
+        self.exec_idx = 0;
+        self.phase = Phase::Execution;
+        if let Some(dma) = dma {
+            let got = dma.memory_to_disk(&mut self.exec).min(ids);
+            self.finish_to_disk(got);
+        }
+    }
+
+    /// End of a Write Data or Format Track with `bytes` received.
+    fn finish_to_disk(&mut self, bytes: usize) {
+        let bytes = bytes.min(self.exec.len());
+        match self.exec_kind {
+            ExecKind::Write => self.commit_write(bytes),
+            ExecKind::Format => self.commit_format(bytes),
+            ExecKind::Read => {}
+        }
+        self.exec.clear();
+        self.exec_idx = 0;
+        self.int = true;
+        self.start_result(7);
+    }
+
+    fn commit_write(&mut self, bytes: usize) {
+        let (c, head) = (self.pend_c as usize, self.pend_h as usize);
+        let (r, eot, mt) = (self.pend_r, self.pend_eot, self.pend_mt);
+        let mut off = 0;
+        if let Some(disk) = self.disk.as_mut() {
+            let mut put = |t: Option<&mut Track>, range: std::ops::RangeInclusive<u32>| {
+                let Some(t) = t else { return };
+                for rr in range {
+                    let Some(i) = u8::try_from(rr).ok().and_then(|rr| t.find(rr)) else { continue };
+                    if off >= bytes {
+                        return;
+                    }
+                    let s = &mut t.sectors[i];
+                    let n = s.data.len().min(bytes - off);
+                    s.data[..n].copy_from_slice(&self.exec[off..off + n]);
+                    s.data[n..].fill(0);
+                    s.deleted = false;
+                    s.crc_error = false;
+                    off += s.data.len();
+                }
+            };
+            put(disk.track_mut(c, head), sector_range(r, eot));
+            if mt {
+                put(disk.track_mut(c, head ^ 1), sector_range(1, eot));
+            }
+            if bytes > 0 {
+                disk.modified = true;
+            }
+        }
+        let (cc, hh, rr) = self.next_chr(bytes);
+        self.st0 = (self.pend_h << 2) | self.pend_unit;
+        self.set_rw_result(0, cc, hh, rr);
+    }
+
+    fn commit_format(&mut self, bytes: usize) {
+        let (cyl, head, unit) = (self.present_cyl, self.pend_h, self.pend_unit);
+        let fill = self.cmd[5];
+        let mfm = self.cmd[0] & 0x40 != 0;
+        let mut sectors = Vec::with_capacity(bytes / 4);
+        for id in self.exec[..bytes - bytes % 4].chunks_exact(4) {
+            sectors.push(Sector {
+                c: id[0],
+                h: id[1],
+                r: id[2],
+                n: id[3],
+                data: vec![fill; 128usize << (id[3] & 7)],
+                deleted: false,
+                crc_error: false,
+            });
+        }
+        let last = sectors.last().map_or([cyl, head, 0, self.pend_n], |s| [s.c, s.h, s.r, s.n]);
+        let mode = if mfm { Mode::Mfm250 } else { Mode::Fm250 };
+        if let Some(disk) = self.disk.as_mut() {
+            disk.set_track(cyl as usize, head as usize, Track { mode, sectors });
+        }
+        self.st0 = (head << 2) | unit;
+        self.result = [self.st0, 0, 0, last[0], last[1], last[2], last[3]];
+    }
+
+    fn start_result(&mut self, len: usize) {
+        self.res_len = len;
+        self.res_idx = 0;
+        self.phase = Phase::Result;
+    }
+
+    fn go_idle(&mut self) {
+        self.phase = Phase::Command;
+        self.cmd_idx = 0;
+        self.cmd_len = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    /// A 40-cylinder, 2-head disk of 9 x 512-byte MFM sectors; each sector
+    /// is filled with a byte identifying it.
+    fn disk() -> FloppyImage {
+        let mut d = FloppyImage::blank(Path::new("/nonexistent/test.imd"), 40);
+        for c in 0..40u8 {
+            for h in 0..2u8 {
+                let mut t = Track::formatted(Mode::Mfm250, c, h, 9, 512, 0);
+                for s in t.sectors.iter_mut() {
+                    s.data.fill(tag(c, h, s.r));
+                }
+                d.set_track(c as usize, h as usize, t);
+            }
+        }
+        d.modified = false;
+        d
+    }
+
+    fn tag(c: u8, h: u8, r: u8) -> u8 {
+        c.wrapping_mul(20).wrapping_add(h * 10).wrapping_add(r)
+    }
+
+    /// Mock 80186 DMA channel: memory buffer + byte count.
+    struct Dma {
+        mem: Vec<u8>,
+        count: usize,
+    }
+
+    impl FdcDma for Dma {
+        fn disk_to_memory(&mut self, data: &[u8]) -> usize {
+            let n = if self.count > 0 { self.count.min(data.len()) } else { data.len() };
+            self.mem.extend_from_slice(&data[..n]);
+            self.count -= n.min(self.count);
+            n
+        }
+        fn memory_to_disk(&mut self, buf: &mut [u8]) -> usize {
+            let n = self.count.min(buf.len()).min(self.mem.len());
+            buf[..n].copy_from_slice(&self.mem[..n]);
+            self.mem.drain(..n);
+            self.count -= n;
+            n
+        }
+    }
+
+    fn cmd(f: &mut I8272, bytes: &[u8], dma: Option<&mut dyn FdcDma>) {
+        let (last, first) = bytes.split_last().unwrap();
+        for &b in first {
+            assert_ne!(f.read_main_status() & MSR_RQM, 0);
+            assert_eq!(f.read_main_status() & MSR_DIO, 0);
+            f.write_data(b, None);
+        }
+        f.write_data(*last, dma);
+    }
+
+    fn results(f: &mut I8272) -> Vec<u8> {
+        let mut v = Vec::new();
+        while f.read_main_status() & (MSR_RQM | MSR_DIO) == (MSR_RQM | MSR_DIO) {
+            v.push(f.read_data());
+        }
+        v
+    }
+
+    #[test]
+    fn reset_senses_and_specify() {
+        let mut f = I8272::new();
+        assert_eq!(f.read_main_status(), MSR_RQM);
+        assert!(!f.interrupt());
+        f.reset();
+        assert!(f.interrupt());
+        for drv in 0..4u8 {
+            cmd(&mut f, &[0x08], None);
+            assert!(!f.interrupt());
+            assert_eq!(results(&mut f), vec![0xC0 | drv, 0]);
+        }
+        cmd(&mut f, &[0x08], None);
+        assert_eq!(results(&mut f), vec![0x80]);
+        cmd(&mut f, &[0x03, 0xDF, 0x02], None);
+        assert_eq!(f.specify(), (0xDF, 0x02));
+        assert_eq!(f.read_main_status(), MSR_RQM);
+    }
+
+    #[test]
+    fn seek_recalibrate_sense_drive() {
+        let mut f = I8272::new();
+        f.set_disk(Some(disk()));
+        cmd(&mut f, &[0x0F, 0x04, 12], None);
+        assert!(f.interrupt());
+        cmd(&mut f, &[0x08], None);
+        assert_eq!(results(&mut f), vec![0x24, 12]);
+        cmd(&mut f, &[0x04, 0x00], None);
+        assert_eq!(results(&mut f), vec![0x28]);
+        cmd(&mut f, &[0x07, 0x00], None);
+        cmd(&mut f, &[0x08], None);
+        assert_eq!(results(&mut f), vec![0x20, 0]);
+        cmd(&mut f, &[0x04, 0x00], None);
+        assert_eq!(results(&mut f), vec![0x38]);
+        // Empty units still read Ready unless gated.
+        cmd(&mut f, &[0x04, 0x02], None);
+        assert_eq!(results(&mut f), vec![0x3A]);
+        f.st3_ready_needs_media = true;
+        cmd(&mut f, &[0x04, 0x02], None);
+        assert_eq!(results(&mut f), vec![0x1A]);
+    }
+
+    #[test]
+    fn read_data_via_dma() {
+        let mut f = I8272::new();
+        f.set_disk(Some(disk()));
+        cmd(&mut f, &[0x0F, 0x00, 5], None);
+        cmd(&mut f, &[0x08], None);
+        results(&mut f);
+        let mut dma = Dma { mem: Vec::new(), count: 1024 };
+        // Read C5 H0 R3..R9, but the DMA count stops it after two sectors.
+        cmd(&mut f, &[0x46, 0x00, 5, 0, 3, 2, 9, 0x2A, 0xFF], Some(&mut dma));
+        assert!(f.interrupt());
+        assert_eq!(dma.mem.len(), 1024);
+        assert!(dma.mem[..512].iter().all(|&b| b == tag(5, 0, 3)));
+        assert!(dma.mem[512..].iter().all(|&b| b == tag(5, 0, 4)));
+        assert_eq!(results(&mut f), vec![0x00, 0, 0, 5, 0, 5, 2]);
+        assert!(!f.interrupt());
+    }
+
+    #[test]
+    fn multitrack_read_rolls_over() {
+        let mut f = I8272::new();
+        f.set_disk(Some(disk()));
+        let mut dma = Dma { mem: Vec::new(), count: 0 };
+        // MT read from C5 H0 R8: R8, R9 on head 0 then R1..R9 on head 1.
+        cmd(&mut f, &[0xC6, 0x00, 5, 0, 8, 2, 9, 0x2A, 0xFF], Some(&mut dma));
+        assert_eq!(dma.mem.len(), 11 * 512);
+        assert_eq!(dma.mem[2 * 512], tag(5, 1, 1));
+        assert_eq!(results(&mut f), vec![0x00, 0, 0, 5, 1, 1, 2]);
+        // Ending on head 1 rolls to the next cylinder, head 0.
+        let mut dma = Dma { mem: Vec::new(), count: 0 };
+        cmd(&mut f, &[0xC6, 0x04, 5, 1, 9, 2, 9, 0x2A, 0xFF], Some(&mut dma));
+        assert_eq!(results(&mut f), vec![0x04, 0, 0, 6, 0, 1, 2]);
+        // Non-MT past EOT: next cylinder, same head.
+        let mut dma = Dma { mem: Vec::new(), count: 0 };
+        cmd(&mut f, &[0x46, 0x04, 7, 1, 9, 2, 9, 0x2A, 0xFF], Some(&mut dma));
+        assert_eq!(results(&mut f), vec![0x04, 0, 0, 8, 1, 1, 2]);
+    }
+
+    #[test]
+    fn read_data_programmed_io() {
+        let mut f = I8272::new();
+        f.set_disk(Some(disk()));
+        cmd(&mut f, &[0x46, 0x00, 2, 0, 1, 2, 1, 0x2A, 0xFF], None);
+        assert_eq!(f.read_main_status(), MSR_RQM | MSR_DIO | MSR_CB);
+        for _ in 0..512 {
+            assert_eq!(f.read_dma_data(), tag(2, 0, 1));
+        }
+        assert!(f.interrupt());
+        assert_eq!(results(&mut f), vec![0x00, 0, 0, 3, 0, 1, 2]);
+    }
+
+    #[test]
+    fn read_id_and_missing_track() {
+        let mut f = I8272::new();
+        let mut d = disk();
+        d.tracks[3][0] = None;
+        f.set_disk(Some(d));
+        cmd(&mut f, &[0x0F, 0x00, 4], None);
+        cmd(&mut f, &[0x08], None);
+        results(&mut f);
+        cmd(&mut f, &[0x4A, 0x00], None);
+        assert_eq!(results(&mut f), vec![0x00, 0, 0, 4, 0, 1, 2]);
+        cmd(&mut f, &[0x46, 0x00, 3, 0, 1, 2, 9, 0x2A, 0xFF], None);
+        assert_eq!(results(&mut f), vec![0x40, 0x01, 0, 3, 0, 1, 2]);
+    }
+
+    #[test]
+    fn empty_drive_stalls_until_reset() {
+        let mut f = I8272::new();
+        cmd(&mut f, &[0x46, 0x00, 0, 0, 1, 2, 9, 0x2A, 0xFF], None);
+        assert_eq!(f.read_main_status(), MSR_CB);
+        assert!(!f.interrupt());
+        assert_eq!(f.no_media_stalls, 1);
+        f.reset();
+        assert_eq!(f.read_main_status(), MSR_RQM);
+        // Unit 1 never has media.
+        f.set_disk(Some(disk()));
+        cmd(&mut f, &[0x4A, 0x01], None);
+        assert_eq!(f.read_main_status(), MSR_CB);
+    }
+
+    #[test]
+    fn invalid_command() {
+        let mut f = I8272::new();
+        cmd(&mut f, &[0x1F], None);
+        assert!(!f.interrupt());
+        assert_eq!(results(&mut f), vec![0x80]);
+    }
+
+    #[test]
+    fn write_data_via_dma() {
+        let mut f = I8272::new();
+        f.set_disk(Some(disk()));
+        let mut src: Vec<u8> = (0..1024).map(|i| i as u8).collect();
+        src.extend_from_slice(&[0xEE; 512]);
+        let mut dma = Dma { mem: src, count: 1024 };
+        cmd(&mut f, &[0x45, 0x04, 10, 1, 4, 2, 9, 0x2A, 0xFF], Some(&mut dma));
+        assert_eq!(results(&mut f), vec![0x04, 0, 0, 10, 1, 6, 2]);
+        let d = f.disk.as_ref().unwrap();
+        assert!(d.modified);
+        let t = d.track(10, 1).unwrap();
+        assert_eq!(t.sectors[t.find(4).unwrap()].data[5], 5);
+        assert_eq!(t.sectors[t.find(5).unwrap()].data[0], 0);
+        assert_eq!(t.sectors[t.find(6).unwrap()].data[0], tag(10, 1, 6));
+
+        // Read it back.
+        let mut back = Dma { mem: Vec::new(), count: 1024 };
+        cmd(&mut f, &[0x46, 0x04, 10, 1, 4, 2, 9, 0x2A, 0xFF], Some(&mut back));
+        assert_eq!(&back.mem[..1024], &(0..1024).map(|i| i as u8).collect::<Vec<_>>()[..]);
+        results(&mut f);
+
+        // Write-protected media.
+        f.disk.as_mut().unwrap().write_protected = true;
+        let mut dma = Dma { mem: vec![0; 512], count: 512 };
+        cmd(&mut f, &[0x45, 0x00, 1, 0, 1, 2, 1, 0x2A, 0xFF], Some(&mut dma));
+        assert_eq!(results(&mut f), vec![0x40, 0x02, 0, 1, 0, 1, 2]);
+        cmd(&mut f, &[0x04, 0x00], None);
+        assert_ne!(results(&mut f)[0] & 0x40, 0);
+    }
+
+    #[test]
+    fn format_track_via_dma() {
+        let mut f = I8272::new();
+        f.set_disk(Some(FloppyImage::blank(Path::new("/nonexistent/b.imd"), 40)));
+        cmd(&mut f, &[0x0F, 0x04, 7], None);
+        cmd(&mut f, &[0x08], None);
+        results(&mut f);
+        // Interleaved IDs 1,4,7,2,5,8,3,6,9.
+        let mut ids = Vec::new();
+        for r in [1u8, 4, 7, 2, 5, 8, 3, 6, 9] {
+            ids.extend_from_slice(&[7, 1, r, 2]);
+        }
+        let mut dma = Dma { mem: ids, count: 36 };
+        cmd(&mut f, &[0x4D, 0x04, 2, 9, 0x54, 0xE5], Some(&mut dma));
+        assert!(f.interrupt());
+        assert_eq!(results(&mut f), vec![0x04, 0, 0, 7, 1, 9, 2]);
+        let t = f.disk.as_ref().unwrap().track(7, 1).unwrap();
+        assert_eq!(t.sectors.len(), 9);
+        assert_eq!(t.sectors[1].r, 4);
+        assert!(t.sectors.iter().all(|s| s.data.len() == 512 && s.data[0] == 0xE5));
+        assert_eq!(t.mode, Mode::Mfm250);
+        // Readable afterwards.
+        let mut back = Dma { mem: Vec::new(), count: 0 };
+        cmd(&mut f, &[0x46, 0x04, 7, 1, 1, 2, 9, 0x2A, 0xFF], Some(&mut back));
+        assert_eq!(back.mem.len(), 9 * 512);
+        assert_eq!(results(&mut f), vec![0x04, 0, 0, 8, 1, 1, 2]);
+    }
+
+    #[test]
+    fn write_data_programmed_io_with_tc() {
+        let mut f = I8272::new();
+        f.set_disk(Some(disk()));
+        cmd(&mut f, &[0x45, 0x00, 3, 0, 2, 2, 9, 0x2A, 0xFF], None);
+        assert_eq!(f.read_main_status(), MSR_RQM | MSR_CB);
+        for _ in 0..512 {
+            f.write_dma_data(0x99);
+        }
+        f.terminal_count();
+        assert_eq!(results(&mut f), vec![0x00, 0, 0, 3, 0, 3, 2]);
+        let t = f.disk.as_ref().unwrap().track(3, 0).unwrap();
+        assert_eq!(t.sectors[t.find(2).unwrap()].data[511], 0x99);
+        assert_eq!(t.sectors[t.find(3).unwrap()].data[0], tag(3, 0, 3));
+    }
+}

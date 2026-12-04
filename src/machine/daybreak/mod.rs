@@ -1,5 +1,699 @@
-//! The Xerox 6085 "Daybreak" (Dove).
+//! The Xerox 6085 "Daybreak" (Dove): an 80186 I/O processor running the
+//! "Opie" firmware, which loads microcode into and supervises a Daybreak Mesa
+//! processor (a descendant of the Dandelion CP).  The IOP owns every device:
+//! the display controller, 8272 floppy, rigid-disk controller, 82586
+//! Ethernet, and the 8251-attached keyboard/mouse, which speaks at 9600 bps.
+
+pub mod chips;
 pub mod cp;
 pub mod display;
 pub mod memory;
 pub mod rdc;
+
+use crate::config::Config;
+use crate::cpu::i80186::{I80186, Pcb186};
+use crate::cpu::Bus186;
+use crate::input::{Key, MouseButton};
+use crate::machine::Machine;
+use crate::media::floppy::FloppyImage;
+use crate::video::Framebuffer;
+use chips::i8251::I8251;
+use chips::i8254::I8254;
+use chips::i82586::{EnetMemory, I82586};
+use chips::i8259::I8259;
+use chips::i8272::{FdcDma, I8272};
+use chips::i93c46::I93C46;
+use cp::{ControlStore, CpMemory, DaybreakCp};
+use display::Display;
+use memory::IopMemory;
+use rdc::Rdc;
+use std::collections::VecDeque;
+use std::io;
+use std::path::Path;
+use std::time::Instant;
+
+/// IOP clock (and the timebase for everything else on the board).
+pub const CLOCK_HZ: u64 = 8_000_000;
+const NS_PER_CLOCK: u64 = 125;
+/// Display retrace (frame) interrupt: 26.316 ms = 38 Hz.
+const RETRACE_CLOCKS: u32 = 210_526;
+/// Keyboard release flag.
+const KEY_UP: u8 = 0x80;
+
+/// Everything the 80186 reaches over its buses.
+pub struct Io {
+    pub mem: IopMemory,
+    pub pic_master: I8259,
+    pub pic_slave: I8259,
+    pub pic_options: I8259,
+    pub pit: I8254,
+    pub kbd: I8251,
+    pub fdc: I8272,
+    pub eeprom: I93C46,
+    pub display: Display,
+    pub fb: Framebuffer,
+    pub rdc: Rdc,
+    pub enet: I82586,
+    host_prom: [u8; 8],
+    pub led: u16,
+    control_reg: u16,
+    reset_reg: u16,
+    prev_reset: u8,
+    cs_reg: u16,
+    mesa_latch: bool,
+    input_port: u16,
+    retrace_accum: u32,
+    pub retraces: u64,
+    prev_fdc_int: bool,
+    prev_rdc_ctlr: bool,
+    prev_rdc_dma: bool,
+    /// Snapshot of the PCB DMA channel 0 destination/count, taken before each
+    /// IOP instruction (the FDC's DMA is serviced inside that instruction).
+    dma_src: u32,
+    dma_dst: u32,
+    dma_count: u16,
+    dma_done: Option<DmaDone>,
+    diag_uart: Vec<u8>,
+}
+
+impl Io {
+    fn raise_retrace(&mut self) {
+        self.pic_slave.raise_irq(0);
+        self.retraces += 1;
+    }
+
+    /// Fold device interrupt outputs into the 8259s.
+    fn sync_irqs(&mut self, pcb: &Pcb186) {
+        let fdc = self.fdc.interrupt();
+        if fdc && !self.prev_fdc_int {
+            self.pic_slave.raise_irq(4);
+        }
+        if !fdc {
+            self.pic_slave.lower_irq(4);
+        }
+        self.prev_fdc_int = fdc;
+        let c = self.rdc.ctlr_int;
+        if c && !self.prev_rdc_ctlr {
+            self.pic_slave.raise_irq(3);
+        }
+        if !c {
+            self.pic_slave.lower_irq(3);
+        }
+        self.prev_rdc_ctlr = c;
+        let d = self.rdc.dma_int;
+        if d && !self.prev_rdc_dma {
+            self.pic_slave.raise_irq(2);
+        }
+        if !d {
+            self.pic_slave.lower_irq(2);
+        }
+        self.prev_rdc_dma = d;
+        self.pic_master.set_irq_line(3, self.kbd.rx_ready());
+        self.pic_master.set_irq_line(5, self.pic_slave.has_pending().is_some());
+        self.pic_master.set_irq_line(6, pcb.slave_int_pending());
+    }
+
+    fn host_prom_read(&self, port: u16) -> u8 {
+        let i = ((port - 0x90) >> 1) as usize;
+        self.host_prom.get(i).copied().unwrap_or(0xff)
+    }
+}
+
+/// The FDC's DMA path: the 186 DMA channel 0 registers say where and how much.
+struct FdcDmaPort<'a> {
+    mem: &'a mut IopMemory,
+    src: u32,
+    dst: u32,
+    count: u16,
+    done: &'a mut Option<DmaDone>,
+}
+
+/// PCB updates owed after an FDC DMA (applied once the instruction completes).
+#[derive(Clone, Copy, Default)]
+struct DmaDone {
+    src: u32,
+    dst: u32,
+    count: u16,
+    bytes: u32,
+    terminal: bool,
+}
+
+impl FdcDmaPort<'_> {
+    fn account(&mut self, n: usize) {
+        let terminal = self.count > 0 && (self.count as usize) <= n;
+        self.count = if (self.count as usize) > n { self.count - n as u16 } else { 0 };
+        let prev = self.done.map(|d| d.bytes).unwrap_or(0);
+        *self.done = Some(DmaDone {
+            src: self.src & 0xfffff,
+            dst: self.dst & 0xfffff,
+            count: self.count,
+            bytes: prev + n as u32,
+            terminal: terminal || self.done.map(|d| d.terminal).unwrap_or(false),
+        });
+    }
+}
+
+impl FdcDma for FdcDmaPort<'_> {
+    fn disk_to_memory(&mut self, data: &[u8]) -> usize {
+        let mut n = data.len();
+        if self.count > 0 && (self.count as usize) < n {
+            n = self.count as usize;
+        }
+        for (i, &b) in data[..n].iter().enumerate() {
+            self.mem.write8(self.dst + i as u32, b);
+        }
+        self.dst += n as u32;
+        self.account(n);
+        n
+    }
+    fn memory_to_disk(&mut self, buf: &mut [u8]) -> usize {
+        let mut n = buf.len();
+        if self.count > 0 && (self.count as usize) < n {
+            n = self.count as usize;
+        }
+        for (i, b) in buf[..n].iter_mut().enumerate() {
+            *b = self.mem.read8(self.src + i as u32);
+        }
+        self.src += n as u32;
+        self.account(n);
+        n
+    }
+}
+
+struct EnetMem<'a>(&'a mut IopMemory);
+
+impl EnetMemory for EnetMem<'_> {
+    fn read8(&mut self, a: u32) -> u8 {
+        self.0.read8(a)
+    }
+    fn write8(&mut self, a: u32, v: u8) {
+        self.0.write8(a, v)
+    }
+}
+
+struct IopBus<'a> {
+    io: &'a mut Io,
+    cp: &'a mut DaybreakCp,
+    cs: &'a mut ControlStore,
+}
+
+impl IopBus<'_> {
+    fn port_read(&mut self, port: u16) -> u8 {
+        let io = &mut *self.io;
+        if Display::handles(port) {
+            return io.display.read(port);
+        }
+        if Rdc::handles(port) {
+            return io.rdc.read(port);
+        }
+        match port {
+            0x00 => io.pic_master.read_command(),
+            0x02 => io.pic_master.read_data(),
+            0x10 => io.pic_slave.read_command(),
+            0x12 => io.pic_slave.read_data(),
+            0x60 => io.pic_options.read_command(),
+            0x62 => io.pic_options.read_data(),
+            0x20 => io.pit.read_counter(0),
+            0x22 => io.pit.read_counter(1),
+            0x24 => io.pit.read_counter(2),
+            0x30 => io.kbd.read_data(),
+            0x32 => io.kbd.read_status(),
+            0x50 => io.fdc.read_main_status(),
+            0x52 => io.fdc.read_data(),
+            0x54 => io.fdc.read_dma_data(),
+            0x80 => io.input_port as u8,
+            0x90..=0x9f => io.host_prom_read(port & !1),
+            0xd0 => {
+                io.pic_slave.lower_irq(0);
+                0
+            }
+            0xb0 => {
+                io.mesa_latch = false;
+                io.pic_slave.lower_irq(5);
+                self.cp.mesa_int_request = false;
+                0
+            }
+            0xc0 => {
+                io.pic_slave.lower_irq(1);
+                0
+            }
+            0xa0 => 0,
+            _ => 0,
+        }
+    }
+
+    fn port_write(&mut self, port: u16, v: u8) {
+        let io = &mut *self.io;
+        if (0x8000..=0xdfff).contains(&port) {
+            self.cs.write_lane(port, v);
+            return;
+        }
+        if port == 0xe000 {
+            self.cs.select_bank(v);
+            return;
+        }
+        if (0xe010..=0xe01f).contains(&port) {
+            io.mem.map[(port - 0xe010) as usize] = v;
+            return;
+        }
+        if Display::handles(port) {
+            io.display.write(port, v);
+            return;
+        }
+        if Rdc::handles(port) {
+            io.rdc.write(port, v as u16, &mut io.mem);
+            return;
+        }
+        match port {
+            0x00 => io.pic_master.write_command(v),
+            0x02 => io.pic_master.write_data(v),
+            0x10 => io.pic_slave.write_command(v),
+            0x12 => io.pic_slave.write_data(v),
+            0x60 => io.pic_options.write_command(v),
+            0x62 => io.pic_options.write_data(v),
+            0x20 => io.pit.write_counter(0, v),
+            0x22 => io.pit.write_counter(1, v),
+            0x24 => io.pit.write_counter(2, v),
+            0x26 => io.pit.write_control(v),
+            0x30 => io.kbd.write_data(v),
+            0x32 => io.kbd.write_control(v),
+            0x52 => {
+                let mut port = FdcDmaPort { mem: &mut io.mem, src: io.dma_src, dst: io.dma_dst, count: io.dma_count, done: &mut io.dma_done };
+                io.fdc.write_data(v, Some(&mut port));
+            }
+            0x70 => io.diag_uart.push(v),
+            0x90 => io.led = (io.led & 0xff00) | v as u16,
+            0x91 => io.led = (io.led & 0x00ff) | (v as u16) << 8,
+            0x80 => io.control_reg = (io.control_reg & 0xff00) | v as u16,
+            0x81 => io.control_reg = (io.control_reg & 0x00ff) | (v as u16) << 8,
+            0xa0 | 0xa1 => {
+                let mut m = EnetMem(&mut io.mem);
+                io.enet.channel_attention(&mut m);
+            }
+            0xc0 => {
+                io.reset_reg = (io.reset_reg & 0xff00) | v as u16;
+                if v & 0x08 != 0 {
+                    io.kbd.reset();
+                }
+                if v & 0x04 != 0 && io.prev_reset & 0x04 == 0 {
+                    io.fdc.reset();
+                }
+                if (v ^ io.prev_reset) & 0x40 != 0 {
+                    self.cp.set_reset(v & 0x40 == 0);
+                }
+                io.prev_reset = v;
+            }
+            0xc1 => io.reset_reg = (io.reset_reg & 0x00ff) | (v as u16) << 8,
+            0xb0 => {
+                io.cs_reg = (io.cs_reg & 0xff00) | v as u16;
+                self.cp.write_cs_reg(io.cs_reg);
+            }
+            0xb1 => {
+                io.cs_reg = (io.cs_reg & 0x00ff) | (v as u16) << 8;
+                self.cp.write_cs_reg(io.cs_reg);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Bus186 for IopBus<'_> {
+    #[inline]
+    fn mem_read8(&mut self, a: u32) -> u8 {
+        self.io.mem.read8(a)
+    }
+    #[inline]
+    fn mem_write8(&mut self, a: u32, v: u8) {
+        self.io.mem.write8(a, v)
+    }
+    fn io_read8(&mut self, port: u16) -> u8 {
+        self.port_read(port)
+    }
+    fn io_write8(&mut self, port: u16, v: u8) {
+        self.port_write(port, v)
+    }
+    fn io_read16(&mut self, port: u16) -> u16 {
+        if Display::handles(port) {
+            return self.io.display.read(port) as u16 | (self.io.display.read(port + 1) as u16) << 8;
+        }
+        if Rdc::handles(port) {
+            return self.io.rdc.read(port) as u16;
+        }
+        if (0xf0..=0xff).contains(&port) {
+            return 0;
+        }
+        match port {
+            0x80 => self.io.input_port | self.io.eeprom.input_port_bits(),
+            0xb0 => {
+                self.port_read(0xb0);
+                0
+            }
+            _ => self.port_read(port) as u16 | (self.port_read(port.wrapping_add(1)) as u16) << 8,
+        }
+    }
+    fn io_write16(&mut self, port: u16, v: u16) {
+        if Rdc::handles(port) {
+            self.io.rdc.write(port, v, &mut self.io.mem);
+            return;
+        }
+        if port == 0xd0 {
+            self.io.eeprom.write_config(v);
+            return;
+        }
+        self.port_write(port, v as u8);
+        self.port_write(port.wrapping_add(1), (v >> 8) as u8);
+    }
+    fn intr_line(&mut self, pcb: &Pcb186) -> bool {
+        self.io.sync_irqs(pcb);
+        self.io.pic_master.has_pending().is_some()
+    }
+    fn int_ack(&mut self, pcb: &mut Pcb186) -> u8 {
+        self.io.sync_irqs(pcb);
+        let io = &mut *self.io;
+        match io.pic_master.has_pending() {
+            Some(5) => {
+                if let Some(s) = io.pic_slave.has_pending() {
+                    io.pic_master.acknowledge(5);
+                    return io.pic_slave.acknowledge(s);
+                }
+                io.pic_master.acknowledge(5)
+            }
+            Some(6) => match pcb.slave_acknowledge() {
+                Some(v) => {
+                    io.pic_master.acknowledge(6);
+                    v
+                }
+                None => io.pic_master.acknowledge(6),
+            },
+            Some(l) => io.pic_master.acknowledge(l),
+            None => (pcb.int_vector as u8 & 0xf8) | 7,
+        }
+    }
+}
+
+pub struct Daybreak {
+    pub iop: I80186,
+    pub cp: DaybreakCp,
+    pub cs: ControlStore,
+    pub io: Io,
+    debt: i64,
+    now_ns: u64,
+    keys: VecDeque<(u64, u8)>,
+    mouse_dx: i32,
+    mouse_dy: i32,
+    last_render: Option<Instant>,
+    dirty_frame: bool,
+}
+
+impl Daybreak {
+    pub fn new(cfg: &Config) -> io::Result<Daybreak> {
+        let dir = cfg.rom_dir.join("6085");
+        let rom_path = cfg.boot_rom.clone().unwrap_or_else(|| dir.join("iop-v2-1988.bin"));
+        let rom = std::fs::read(&rom_path).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", rom_path.display())))?;
+        if rom.len() != memory::EPROM_SIZE {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}: boot ROM must be 16384 bytes", rom_path.display())));
+        }
+        let mut eeprom = I93C46::new();
+        let ee_path = cfg.eeprom.clone().unwrap_or_else(|| dir.join("eeprom.bin"));
+        match std::fs::read(&ee_path) {
+            Ok(img) => eeprom.load(&img),
+            Err(e) => eprintln!("dunnock: no configuration EEPROM ({}: {e}); using a blank one", ee_path.display()),
+        }
+        // System DRAM: 4 MB covers the 3.7 MB maximum configuration.
+        let mem = IopMemory::new(rom, 4 << 20);
+        let mac = cfg.host_mac();
+        let mut host_prom = [0u8; 8];
+        host_prom[..6].copy_from_slice(&mac);
+        let mut ck = host_prom[0];
+        for b in &host_prom[1..6] {
+            ck ^= b;
+            ck = ck.rotate_left(1);
+        }
+        host_prom[6] = ck;
+        host_prom[7] = !ck;
+        let link = crate::net::open_link(&cfg.network, mac);
+        let mut io = Io {
+            mem,
+            pic_master: I8259::new(),
+            pic_slave: I8259::new(),
+            pic_options: I8259::new(),
+            pit: I8254::new(),
+            kbd: I8251::new(),
+            fdc: I8272::new(),
+            eeprom,
+            display: Display::new(),
+            fb: Framebuffer::new(1216, 925),
+            rdc: Rdc::new(),
+            enet: I82586::new(link),
+            host_prom,
+            led: 0,
+            control_reg: 0,
+            reset_reg: 0,
+            prev_reset: 0,
+            cs_reg: 0,
+            mesa_latch: false,
+            input_port: 0x0060,
+            retrace_accum: 0,
+            retraces: 0,
+            prev_fdc_int: false,
+            prev_rdc_ctlr: false,
+            prev_rdc_dma: false,
+            dma_src: 0,
+            dma_dst: 0,
+            dma_count: 0,
+            dma_done: None,
+            diag_uart: Vec::new(),
+        };
+        if let Some(hd) = &cfg.hard_disk {
+            io.rdc.drive.load(hd)?;
+        }
+        if let Some(fd) = &cfg.floppy {
+            io.fdc.set_disk(Some(FloppyImage::load(fd)?));
+        }
+        let mut iop = I80186::new();
+        iop.reset();
+        let mut m = Daybreak {
+            iop,
+            cp: DaybreakCp::new(),
+            cs: ControlStore::default(),
+            io,
+            debt: 0,
+            now_ns: 0,
+            keys: VecDeque::new(),
+            mouse_dx: 0,
+            mouse_dy: 0,
+            last_render: None,
+            dirty_frame: true,
+        };
+        // Boot-device keys are held down from shortly after power-on, as an
+        // operator would (F2 = 100 boots the floppy).
+        for &k in &cfg.boot_keys {
+            m.keys.push_back((1_500_000_000, k));
+            m.keys.push_back((60_000_000_000, k | KEY_UP));
+        }
+        Ok(m)
+    }
+
+    /// One IOP instruction plus the CP cycles and device time it covers.
+    #[inline]
+    pub fn step(&mut self) -> u32 {
+        let pcb = &self.iop.pcb;
+        self.io.dma_src = ((pcb.peek16(0xc2) as u32 & 0xf) << 16) | pcb.peek16(0xc0) as u32;
+        self.io.dma_dst = ((pcb.peek16(0xc6) as u32 & 0xf) << 16) | pcb.peek16(0xc4) as u32;
+        self.io.dma_count = pcb.peek16(0xc8);
+        let clocks = {
+            let mut bus = IopBus { io: &mut self.io, cp: &mut self.cp, cs: &mut self.cs };
+            self.iop.step(&mut bus)
+        };
+        if let Some(d) = self.io.dma_done.take() {
+            let pcb = &mut self.iop.pcb;
+            pcb.write16(0xc0, d.src as u16);
+            pcb.write16(0xc2, ((d.src >> 16) & 0xf) as u16);
+            pcb.write16(0xc4, d.dst as u16);
+            pcb.write16(0xc6, ((d.dst >> 16) & 0xf) as u16);
+            pcb.write16(0xc8, d.count);
+            pcb.timer_pulse(1, d.bytes);
+            if d.terminal {
+                pcb.write16(0x58, 0);
+            }
+        }
+        let io = &mut self.io;
+        io.pit.tick(clocks);
+        io.kbd.tick(clocks);
+        io.rdc.tick(clocks);
+        {
+            let mut m = EnetMem(&mut io.mem);
+            if io.enet.tick(clocks, &mut m) {
+                io.pic_slave.raise_irq(1);
+            }
+        }
+        io.retrace_accum += clocks;
+        if io.retrace_accum >= RETRACE_CLOCKS {
+            io.retrace_accum -= RETRACE_CLOCKS;
+            io.raise_retrace();
+            self.dirty_frame = true;
+        }
+        self.cp.advance_pit(clocks);
+        {
+            let mut mem = CpMemory { ram: &mut self.io.mem.dram };
+            self.cp.run_cycles(clocks, &self.cs, &mut mem);
+        }
+        if self.cp.mesa_int_edge {
+            self.cp.mesa_int_edge = false;
+            if !self.io.mesa_latch {
+                self.io.mesa_latch = true;
+                self.io.pic_slave.raise_irq(5);
+            }
+        }
+        self.now_ns += clocks as u64 * NS_PER_CLOCK;
+        clocks
+    }
+
+    /// Feed the keyboard UART: timed key events first, then mouse reports.
+    fn pump_input(&mut self) {
+        while let Some(&(at, code)) = self.keys.front() {
+            if at > self.now_ns {
+                break;
+            }
+            self.keys.pop_front();
+            self.io.kbd.push_rx(code);
+        }
+        if self.io.kbd.rx_backlog() == 0 && (self.mouse_dx != 0 || self.mouse_dy != 0) {
+            let dx = self.mouse_dx.clamp(-127, 127);
+            let dy = self.mouse_dy.clamp(-127, 127);
+            self.mouse_dx -= dx;
+            self.mouse_dy -= dy;
+            let sm = |d: i32| if d < 0 { 0x80 | (-d) as u8 } else { d as u8 };
+            self.io.kbd.push_rx(0xff);
+            self.io.kbd.push_rx(sm(dx));
+            self.io.kbd.push_rx(sm(dy));
+        }
+    }
+
+    pub fn render(&mut self) {
+        let io = &mut self.io;
+        io.display.render(&io.mem.dram, &mut io.fb);
+        self.dirty_frame = false;
+        self.last_render = Some(Instant::now());
+    }
+
+    fn key_code(k: Key) -> Option<u8> {
+        use Key::*;
+        Some(match k {
+            Q => 19, W => 20, E => 21, R => 22, T => 23, Y => 24, U => 25, I => 26, O => 27, P => 28,
+            A => 33, S => 34, D => 35, F => 36, G => 37, H => 38, J => 39, K => 40, L => 41,
+            Z => 47, X => 48, C => 49, V => 50, B => 51, N => 52, M => 53,
+            Num1 | Kp1 => 5, Num2 | Kp2 => 6, Num3 | Kp3 => 7, Num4 | Kp4 => 8, Num5 | Kp5 => 9,
+            Num6 | Kp6 => 10, Num7 | Kp7 => 11, Num8 | Kp8 => 12, Num9 | Kp9 => 13, Num0 | Kp0 => 14,
+            Minus => 15, Equals => 16, LBracket => 29, RBracket => 30, Semicolon => 42, Quote => 43,
+            Comma => 54, Period => 55, Slash => 56, Tab => 17, Return | KpEnter => 31, Space => 61,
+            LShift => 45, RShift => 57, CapsLock => 109, Backspace | Delete => 85,
+            Escape => 84, F12 => 86, PageUp => 87, Home => 88, PageDown => 89, End => 91,
+            Insert => 93, RMeta | LMeta => 94, LCtrl | RCtrl => 108,
+            F1 => 99, F2 => 100, F3 => 101, F4 => 102, F5 => 103, F6 => 104, F7 => 105,
+            F8 => 106, F9 => 107, F10 => 108,
+            _ => return None,
+        })
+    }
+}
+
+impl Machine for Daybreak {
+    fn name(&self) -> &'static str {
+        "Xerox 6085 (Daybreak)"
+    }
+
+    fn run_for(&mut self, ns: u64) {
+        self.debt += ns as i64;
+        while self.debt > 0 {
+            self.pump_input();
+            let c = self.step();
+            self.debt -= c as i64 * NS_PER_CLOCK as i64;
+        }
+        if self.dirty_frame && self.last_render.map(|t| t.elapsed().as_millis() >= 15).unwrap_or(true) {
+            self.render();
+        }
+    }
+
+    fn now_ns(&self) -> u64 {
+        self.now_ns
+    }
+
+    fn framebuffer(&self) -> &Framebuffer {
+        &self.io.fb
+    }
+
+    fn key(&mut self, key: Key, down: bool) {
+        if let Some(c) = Self::key_code(key) {
+            self.keys.push_back((0, if down { c } else { c | KEY_UP }));
+        }
+    }
+
+    fn mouse_move(&mut self, dx: i32, dy: i32) {
+        self.mouse_dx += dx;
+        self.mouse_dy += dy;
+    }
+
+    fn mouse_button(&mut self, b: MouseButton, down: bool) {
+        let c = match b {
+            MouseButton::Left => 1,
+            MouseButton::Right => 2,
+            MouseButton::Middle => 3,
+        };
+        self.keys.push_back((0, if down { c } else { c | KEY_UP }));
+    }
+
+    fn mp_code(&self) -> Option<u16> {
+        Some(self.io.led)
+    }
+
+    fn insert_floppy(&mut self, path: Option<&Path>) -> io::Result<()> {
+        let new = match path {
+            Some(p) => Some(FloppyImage::load(p)?),
+            None => None,
+        };
+        if let Some(mut old) = self.io.fdc.set_disk(new) {
+            old.save_if_modified()?;
+        }
+        Ok(())
+    }
+
+    fn shutdown(&mut self) {
+        if let Err(e) = self.io.rdc.drive.save() {
+            eprintln!("dunnock: saving rigid disk: {e}");
+        }
+        if let Some(mut d) = self.io.fdc.set_disk(None) {
+            let _ = d.save_if_modified();
+        }
+    }
+
+    fn status(&self) -> String {
+        format!(
+            "6085  LED {:04x}  CP {}M uinstr{}  IOP {:04x}:{:04x}  disk ops {}",
+            self.io.led,
+            self.cp.instructions / 1_000_000,
+            if self.cp.running() { "" } else { " (halted)" },
+            self.iop.sregs[crate::cpu::i80186::CS],
+            self.iop.ip,
+            self.io.rdc.ops
+        )
+    }
+
+    fn take_tty_output(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.io.diag_uart)
+    }
+
+    fn reset(&mut self) {
+        self.iop.reset();
+        self.cp.reset();
+        self.cp.reset_held = true;
+        self.io.pic_master.reset();
+        self.io.pic_slave.reset();
+        self.io.pic_options.reset();
+        self.io.pit.reset();
+        self.io.kbd.reset();
+        self.io.fdc.reset();
+        self.io.enet.reset();
+        self.io.mem.map = [0xff; 16];
+        self.io.prev_reset = 0;
+    }
+}

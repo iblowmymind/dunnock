@@ -25,6 +25,7 @@ usage: dunnock [options]
   --boot-floppy      boot from floppy (8010: AltBoot 2; 6085: hold F2 at power-on)
   --boot-key CODE    6085: keyboard scan code (decimal) held at power-on
   --fast             do not throttle to real time
+  --print-server     8010: emulate the LSEP print-server wakeups (Services print servers)
 
 headless / testing:
   --headless         no window
@@ -112,6 +113,7 @@ fn main() {
             "--boot-floppy" => boot_floppy = true,
             "--boot-key" => cfg.boot_keys.push(need(&mut i).parse().expect("--boot-key")),
             "--fast" => cfg.unthrottled = true,
+            "--print-server" => cfg.print_server = true,
             "--headless" => headless = true,
             "--seconds" => seconds = need(&mut i).parse().expect("--seconds"),
             "--screenshot" => shot = Some(need(&mut i).into()),

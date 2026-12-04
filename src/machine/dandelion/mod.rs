@@ -168,6 +168,7 @@ impl Dandelion {
             dev.fdc.insert(FloppyImage::load(fd)?);
         }
         let mut m = Dandelion { iop: I8085::new(), cp: DlionCp::new(), dev, iop_debt: 0, trace_from: std::env::var("DUNNOCK_TRACE_PORTS").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| (s * 1e9) as u64) };
+        m.cp.print_server = cfg.print_server;
         m.start_events();
         Ok(m)
     }
@@ -248,6 +249,7 @@ impl Dandelion {
             self.dev.trace_ports = true;
             self.dev.iop_pc = self.iop.pc();
         }
+        self.cp.trace_mp = self.dev.mp;
         let t = if self.run_dma() {
             4
         } else {

@@ -67,7 +67,7 @@ pub trait Machine {
 pub fn create(cfg: &crate::config::Config) -> std::io::Result<Box<dyn Machine>> {
     match cfg.model {
         Model::Dandelion => Ok(Box::new(dandelion::Dandelion::new(cfg)?)),
-        Model::Daybreak => Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "6085 not built yet")),
+        Model::Daybreak => Ok(Box::new(daybreak::Daybreak::new(cfg)?)),
         Model::Duke => duke::create(cfg),
     }
 }
