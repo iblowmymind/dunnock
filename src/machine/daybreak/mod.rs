@@ -464,6 +464,7 @@ pub struct Daybreak {
     /// DUNNOCK_PERF: per-emulated-second counters (next report time, doorbells, IOP interrupts).
     perf: Option<(u64, u64, u64, u64, u64)>,
     doorbells: u64,
+    perf_fdc: u64,
     iop_instructions: u64,
     /// Insert floppies write-protected.
     pub floppy_wp: bool,
@@ -599,6 +600,7 @@ impl Daybreak {
             dumped: false,
             perf: std::env::var_os("DUNNOCK_PERF").map(|_| (1_000_000_000, 0, 0, 0, 0)),
             doorbells: 0,
+            perf_fdc: 0,
             iop_instructions: 0,
             floppy_wp: cfg.floppy_write_protect,
             event_window: std::env::var("DUNNOCK_EVENT_WINDOW").ok().and_then(|v| {
@@ -794,9 +796,10 @@ impl Machine for Daybreak {
         if let Some((next, ops, bells, cp, iop)) = self.perf {
             if self.now_ns >= next {
                 eprintln!(
-                    "perf {:.0}s: rdc ops {} doorbells {} CP {}k uinstr IOP {}k instr  IOP cs:ip {:04x}:{:04x}",
+                    "perf {:.0}s: rdc ops {} floppy {} KB doorbells {} CP {}k uinstr IOP {}k instr  IOP cs:ip {:04x}:{:04x}",
                     self.now_ns as f64 / 1e9,
                     self.io.rdc.ops - ops,
+                    (self.io.fdc.bytes_moved - self.perf_fdc) / 1024,
                     self.doorbells - bells,
                     (self.cp.instructions - cp) / 1000,
                     (self.iop_instructions - iop) / 1000,
@@ -804,6 +807,7 @@ impl Machine for Daybreak {
                     self.iop.ip
                 );
                 self.perf = Some((next + 1_000_000_000, self.io.rdc.ops, self.doorbells, self.cp.instructions, self.iop_instructions));
+                self.perf_fdc = self.io.fdc.bytes_moved;
             }
         }
         while self.debt > 0 {

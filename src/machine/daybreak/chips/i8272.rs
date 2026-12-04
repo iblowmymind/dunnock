@@ -81,6 +81,8 @@ enum ExecKind {
 }
 
 pub struct I8272 {
+    /// Bytes transferred by Read/Write data commands (for performance reports).
+    pub bytes_moved: u64,
     phase: Phase,
     cmd: [u8; 9],
     cmd_len: usize,
@@ -163,6 +165,7 @@ impl I8272 {
     /// when it wants the post-reset drive senses.
     pub fn new() -> I8272 {
         I8272 {
+            bytes_moved: 0,
             phase: Phase::Command,
             cmd: [0; 9],
             cmd_len: 0,
@@ -491,6 +494,7 @@ impl I8272 {
         if let Some(dma) = dma {
             let sent = dma.disk_to_memory(&self.exec);
             let sent = if sent > 0 { sent } else { self.exec.len() };
+            self.bytes_moved += sent as u64;
             self.finish_read(sent);
         }
     }
@@ -565,6 +569,7 @@ impl I8272 {
         self.phase = Phase::Execution;
         if let Some(dma) = dma {
             let got = dma.memory_to_disk(&mut self.exec).min(total);
+            self.bytes_moved += got as u64;
             self.finish_to_disk(got);
         }
     }
