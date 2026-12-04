@@ -371,6 +371,25 @@ impl Default for Rdc {
 }
 
 impl Rdc {
+    /// Reset-control b8 (RDC') going low: the controller restarts; the
+    /// drive and the counters are kept.
+    pub fn reset(&mut self) {
+        let drive = std::mem::take(&mut self.drive);
+        let (ops, log) = (self.ops, self.log);
+        *self = Rdc::new();
+        self.drive = drive;
+        self.ops = ops;
+        self.log = log;
+    }
+
+    /// Reset-control b9 (DMA-FIFO') going low: the FIFO and any DMA waiting
+    /// on it are cleared.
+    pub fn reset_fifo(&mut self) {
+        self.wfifo.clear();
+        self.wpending = None;
+        self.data_dma_armed = false;
+    }
+
     pub fn new() -> Rdc {
         Rdc {
             drive: RigidDrive::default(),

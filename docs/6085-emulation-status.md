@@ -13,7 +13,7 @@ The [inventory](6085-inventory.md) checked against what `src/machine/daybreak/` 
 | 80186 IOP with PCB (timers, DMA ch0, iRMX interrupt controller) | done | `cpu/i80186.rs` |
 | 16 KB SRAM, 16 KB EPROM, IOP map registers E010–E01F | done | `memory.rs` |
 | System memory: 512 KB display block + 1 MB DCM + MEB rows | done | installed size follows the configuration's memory size (absent MEB rows read FF) |
-| Parity / memory status registers E020–E026 | missing | parity errors never occur; the registers read 0 |
+| Parity / memory status registers ED20–ED25 | done | parity mode per MCC, status register with fault page, PEINT' on master IR0, clear; words written in special (even) mode read back as parity errors on IOP reads (Mesa-side parity traps are not modelled); MCC #3 reads FF without an MEB |
 | Arbiter commands (F2/F4/F8), BlockSysMem | stub | accepted and ignored |
 
 ## IOP peripherals
@@ -31,7 +31,7 @@ The [inventory](6085-inventory.md) checked against what `src/machine/daybreak/` 
 | Host-address PROM / hex LED | 90–9E | done | host ID from the configuration |
 | ENet attention / ring-indicator latch | A0 | done / stub | |
 | Mesa CS register, Mesa interrupt latch | B0 | done | doorbell both ways |
-| Reset-control register | C0 | partial | keyboard UART, FDC and Mesa resets; 8274, 82586 and RDC reset bits ignored |
+| Reset-control register | C0 | done | active-low controller resets (the ROM releases each device by setting its bit): keyboard UART, FDC, Mesa, 8274 (b1), RDC (b8) and its DMA FIFO (b9); b0 (82586) stays 0 in normal operation and is not modelled |
 | EEPROM + diag LEDs | D0 | done | 93C46 image built from the system configuration (checksum = XNS checksum) |
 | Rigid disk controller (8X305 + AM2942 + FIFO) | 200–216 | done | DCB-level model; geometry per pack; ops 0–7; error codes 21/23/31/81; two-sector write FIFO (a disk write's DMA completes when the page fits); a failed label verify still delivers the data (Pilot's boot channel depends on it) |
 | 82586 Ethernet + SEEQ 8002 | A0, C0 | done | NetHub link |

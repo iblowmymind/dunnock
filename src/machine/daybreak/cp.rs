@@ -25,6 +25,8 @@ pub struct CpMemory<'a> {
     pub ram: &'a mut [u8],
     /// Installed bytes (see `IopMemory::top`).
     pub top: usize,
+    /// Parity state, so Mesa writes give words good or bad parity.
+    pub parity: &'a mut super::memory::Parity,
 }
 
 impl CpMemory<'_> {
@@ -46,6 +48,9 @@ impl CpMemory<'_> {
         }
         self.ram[b] = (v >> 8) as u8;
         self.ram[(b + 1) & mask] = v as u8;
+        if self.parity.active() {
+            self.parity.wrote(b);
+        }
     }
 }
 

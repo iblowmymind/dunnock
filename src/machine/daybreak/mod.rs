@@ -64,6 +64,8 @@ pub struct Io {
     host_prom: [u8; 8],
     pub led: u16,
     control_reg: u16,
+    /// Master IR0 (memory parity error) as last driven.
+    parity_irq: bool,
     reset_reg: u16,
     prev_reset: u8,
     cs_reg: u16,
@@ -95,6 +97,25 @@ pub struct Io {
 }
 
 impl Io {
+    /// A write to the reset-control register (C0/C1).  The controller resets
+    /// are active low: the boot ROM releases each device by setting its bit.
+    /// A bit going from 1 to 0 resets b1 the 8274, b8 the rigid disk
+    /// controller and b9 its DMA FIFO.  (b0, the 82586, stays 0 in normal
+    /// operation and is not modelled; b2-b6 are handled by the caller.)
+    fn reset_bits(&mut self, new: u16) {
+        let fell = self.reset_reg & !new;
+        self.reset_reg = new;
+        if fell & 0x0002 != 0 {
+            self.mpsc.reset();
+        }
+        if fell & 0x0100 != 0 {
+            self.rdc.reset();
+        }
+        if fell & 0x0200 != 0 {
+            self.rdc.reset_fifo();
+        }
+    }
+
     fn raise_retrace(&mut self) {
         self.pic_slave.raise_irq(0);
         self.retraces += 1;
@@ -283,6 +304,15 @@ impl IopBus<'_> {
                 0
             }
             0xa0 => 0,
+            // Memory status registers of MCC #1-#3 (MCC #3 only with an MEB).
+            0xed20..=0xed25 => {
+                let m = ((port - 0xed20) / 2) as usize;
+                if m == 2 && io.mem.top <= 1536 * 1024 {
+                    0xff
+                } else {
+                    io.mem.parity.status(m, port & 1 == 0)
+                }
+            }
             _ => 0,
         }
     }
@@ -294,6 +324,15 @@ impl IopBus<'_> {
         let io = &mut *self.io;
         if (0x8000..=0xdfff).contains(&port) {
             self.cs.write_lane(port, v);
+            return;
+        }
+        if (0xed20..=0xed25).contains(&port) {
+            let m = ((port - 0xed20) / 2) as usize;
+            if port & 1 == 0 {
+                self.io.mem.parity.even[m] = v & 1 != 0;
+            } else {
+                self.io.mem.parity.clear(m);
+            }
             return;
         }
         if port == 0xe000 {
@@ -359,7 +398,7 @@ impl IopBus<'_> {
                 io.enet.channel_attention(&mut m);
             }
             0xc0 => {
-                io.reset_reg = (io.reset_reg & 0xff00) | v as u16;
+                io.reset_bits((io.reset_reg & 0xff00) | v as u16);
                 if v & 0x08 != 0 {
                     io.kbd.reset();
                 }
@@ -371,7 +410,7 @@ impl IopBus<'_> {
                 }
                 io.prev_reset = v;
             }
-            0xc1 => io.reset_reg = (io.reset_reg & 0x00ff) | (v as u16) << 8,
+            0xc1 => io.reset_bits((io.reset_reg & 0x00ff) | (v as u16) << 8),
             0xb0 => {
                 io.cs_reg = (io.cs_reg & 0xff00) | v as u16;
                 self.cp.write_cs_reg(io.cs_reg);
@@ -540,6 +579,7 @@ impl Daybreak {
             host_prom,
             led: 0,
             control_reg: 0,
+            parity_irq: false,
             reset_reg: 0,
             prev_reset: 0,
             cs_reg: 0,
@@ -709,10 +749,17 @@ impl Daybreak {
             io.raise_retrace();
             self.dirty_frame = true;
         }
+        if io.mem.parity.active() || io.parity_irq {
+            let pe = io.mem.parity.interrupt();
+            if pe != io.parity_irq {
+                io.parity_irq = pe;
+                io.pic_master.set_irq_line(0, pe);
+            }
+        }
         io.sync_irqs(&self.iop.pcb);
         self.cp.advance_pit(clocks);
         {
-            let mut mem = CpMemory { top: self.io.mem.top, ram: &mut self.io.mem.dram };
+            let mut mem = CpMemory { top: self.io.mem.top, ram: &mut self.io.mem.dram, parity: &mut self.io.mem.parity };
             self.cp.run_cycles(clocks, &self.cs, &mut mem);
         }
         if let Some((start, len)) = self.event_window {

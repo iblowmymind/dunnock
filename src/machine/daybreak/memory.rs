@@ -20,12 +20,97 @@ pub struct IopMemory {
     /// the populated MEB rows); above it reads float high and writes are lost.
     pub top: usize,
     pub map: [u8; 16],
+    pub parity: Parity,
+}
+
+/// The memory controllers' parity logic (Daybreak Technical Reference 4.3).
+///
+/// Each MCC has a parity mode (odd = normal, even = "special", which writes
+/// bad parity so the diagnostics can test the checker) and a memory status
+/// register that logs the page of the first parity error and holds the
+/// PEINT' interrupt (IOP master IR0) until it is cleared.  MCC #1 and #2 are
+/// on the DCM (the 512 KB display block and the 1 MB above it), MCC #3 is
+/// the MEB.  Only IOP reads check parity here; a Mesa access to a bad word
+/// (a Mesa trap on the hardware) is not modelled.
+#[derive(Default)]
+pub struct Parity {
+    pub even: [bool; 3],
+    /// Byte index (even) of each word written with bad parity.
+    bad: std::collections::HashSet<usize>,
+    /// Interrupt pending, per MCC; the status register is frozen meanwhile.
+    pub peint: std::cell::Cell<[bool; 3]>,
+    fault: std::cell::Cell<[usize; 3]>,
+}
+
+impl Parity {
+    pub fn mcc(i: usize) -> usize {
+        if i < 512 * 1024 {
+            0
+        } else if i < 1536 * 1024 {
+            1
+        } else {
+            2
+        }
+    }
+
+    #[inline]
+    pub fn active(&self) -> bool {
+        !self.bad.is_empty() || self.even.iter().any(|&e| e)
+    }
+
+    /// A write to DRAM byte `i`: the word gets good or bad parity according
+    /// to its controller's mode.
+    pub fn wrote(&mut self, i: usize) {
+        let w = i & !1;
+        if self.even[Self::mcc(w)] {
+            self.bad.insert(w);
+        } else {
+            self.bad.remove(&w);
+        }
+    }
+
+    /// A checked read of DRAM byte `i`.
+    pub fn read(&self, i: usize) {
+        let w = i & !1;
+        if self.bad.contains(&w) {
+            let m = Self::mcc(w);
+            let mut pe = self.peint.get();
+            if !pe[m] {
+                pe[m] = true;
+                self.peint.set(pe);
+                let mut f = self.fault.get();
+                f[m] = w;
+                self.fault.set(f);
+            }
+        }
+    }
+
+    pub fn interrupt(&self) -> bool {
+        self.peint.get().iter().any(|&p| p)
+    }
+
+    /// Status register byte (ED20 high byte / ED21 low byte, and so on).
+    pub fn status(&self, m: usize, high: bool) -> u8 {
+        let f = self.fault.get()[m];
+        if high {
+            // PEINT' (0 = interrupt), ports A-C enabled (0), A21-A18.
+            (if self.peint.get()[m] { 0 } else { 0x80 }) | ((f >> 18) & 0xf) as u8
+        } else {
+            (f >> 10) as u8
+        }
+    }
+
+    pub fn clear(&mut self, m: usize) {
+        let mut pe = self.peint.get();
+        pe[m] = false;
+        self.peint.set(pe);
+    }
 }
 
 impl IopMemory {
     pub fn new(rom: Vec<u8>, dram_bytes: usize) -> IopMemory {
         let dram = vec![0; dram_bytes.next_power_of_two()];
-        IopMemory { rom, sram: vec![0; SRAM_SIZE], top: dram.len(), dram, map: [NIL_MAP; 16] }
+        IopMemory { rom, sram: vec![0; SRAM_SIZE], top: dram.len(), dram, map: [NIL_MAP; 16], parity: Parity::default() }
     }
 
     #[inline]
@@ -47,7 +132,12 @@ impl IopMemory {
             self.sram[a as usize]
         } else {
             match self.translate(a) {
-                Some(i) if i < self.top => self.dram[i],
+                Some(i) if i < self.top => {
+                    if self.parity.active() {
+                        self.parity.read(i);
+                    }
+                    self.dram[i]
+                }
                 _ => 0xff,
             }
         }
@@ -62,6 +152,9 @@ impl IopMemory {
         } else if let Some(i) = self.translate(a) {
             if i < self.top {
                 self.dram[i] = v;
+                if self.parity.active() {
+                    self.parity.wrote(i);
+                }
             }
         }
     }
@@ -91,6 +184,9 @@ impl IopMemory {
             let i = a as usize & (self.dram.len() - 1);
             if i < self.top {
                 self.dram[i] = v;
+                if self.parity.active() {
+                    self.parity.wrote(i);
+                }
             }
         }
     }
@@ -102,4 +198,35 @@ impl IopMemory {
 pub fn installed_bytes(memory_code: u16) -> usize {
     let rows = (memory_code.clamp(2, 12) as usize - 2) / 2;
     (1536 + rows * 512) * 1024
+}
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+
+    #[test]
+    fn special_mode_writes_bad_parity() {
+        let mut m = IopMemory::new(vec![0; EPROM_SIZE], 2 * 1024 * 1024);
+        m.map[8 + 1] = 0x01; // IOP 0x20000-0x3FFFF -> DRAM 0x20000 (MCC #1)
+        m.write8(0x20010, 1);
+        let _ = m.read8(0x20010);
+        assert!(!m.parity.interrupt());
+        m.parity.even[0] = true;
+        m.write8(0x20410, 0x55);
+        m.parity.even[0] = false;
+        assert!(!m.parity.interrupt());
+        let _ = m.read8(0x20411);
+        assert!(m.parity.interrupt());
+        let f = 0x20410usize;
+        assert_eq!(m.parity.status(0, true), ((f >> 18) & 0xf) as u8);
+        assert_eq!(m.parity.status(0, false), (f >> 10) as u8);
+        m.parity.clear(0);
+        assert!(!m.parity.interrupt());
+        assert_eq!(m.parity.status(0, true) & 0x80, 0x80);
+        // Rewriting the word in normal mode repairs it.
+        m.write8(0x20410, 0);
+        let _ = m.read8(0x20410);
+        assert!(!m.parity.interrupt());
+        assert!(!m.parity.active());
+    }
 }

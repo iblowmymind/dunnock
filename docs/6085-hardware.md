@@ -86,8 +86,8 @@ Clocks [S]: IOP 80186 CLK = 8 MHz system clock on backplane ("8MHzCLK" J?-029; D
   The FLYER's "640 Kb" is the user-visible figure of the base machine [S].
 * **6085-2**: DCM-2 carries 4.0 MB (DIAG-HB 4-65) [S]; layout unknown.
 * Parity: byte parity generated/checked by the MCC memory controller; IOP access -> parity error interrupt to IOP (master IR0), Mesa access -> Mesa trap (DBK-TR 4-10) [S].
-  Memory status registers (read) / parity-mode (write) at I/O **E020h** (MCC#1, DCM bank group), **E022h** (MCC#2), **E024h** (MCC#3, MEB); write to the odd address clears the parity interrupt
-  (DBK-TR Fig 4.5; the PDF text prints "ED20", which is OCR of "E020" because the Mesa-processor I/O page is E000-E7FF [I]).
+  Memory status registers (read) / parity-mode (write) at I/O **ED20h** (MCC#1, DCM), **ED22h** (MCC#2, DCM), **ED24h** (MCC#3, MEB); ED26 reserved for MCC#4. The even address's read is the high byte (b7 PEINT', b6-4 port A/B/C enable', b3-0 fault address A21-A18), the odd address's the low byte (A17-A10); a write to the even address sets the parity mode (b0: 0 odd = normal, 1 even = special, writes bad parity), a write to the odd address clears PEINT'. The register freezes on an error until read; parity is odd after reset
+  (DBK-TR 4.3, Fig 4.5/4.6, Table 4.3; the DCM decode table, DBK-TR DCM p. 2440 of the text, confirms ED00-ED1F CURS' and ED20-ED2F MEMS', and Pilot writes the cursor at ED00-ED1F, so the address is ED20, not E020).
 
 ## 4. IOP I/O space (80186 PCS decode)
 
