@@ -109,7 +109,13 @@ like a retryable error and the boot stopped at MP 0201.)
 
 **Open problem.**  Lisp then starts (MP 1188, display enabled) and stops at
 MP **9321**, "Unknown UFN: attempt to execute an unimplemented opcode ...
-often a microcode bug": a CP emulation gap still to be found.
+often a microcode bug": a CP emulation gap still to be found.  The opcode
+history (`DUNNOCK_OPHIST=60`) shows a `RETURN` (10h) followed by opcode 00
+at the return address: Lisp returns into a page of zeros.  At that point
+about 6,870 virtual pages are mapped and the rest of the 9,908-page sysout
+is vacant (map at real 40000h, vacant = 0060h), yet no page-fault disk I/O
+happens after Lisp starts, so the next thing to check is how a vacant
+page reaches the microcode's fault path on an instruction fetch.
 
 ## Smalltalk-80 DV6 (1186, Dec 1987)
 
