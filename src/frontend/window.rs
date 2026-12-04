@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 /// Start the window with `cfg`; returns when the window is closed.
 pub fn run(cfg: Config) {
+    console::catch_signals();
     let scale = cfg.display_scale.max(1) as f32;
     let (w, h) = match cfg.model {
         Model::Dandelion => (1088.0, 860.0),
@@ -191,9 +192,13 @@ impl App {
     }
 
     fn handle_console(&mut self, ctx: &egui::Context) {
+        if console::stop_requested() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         while let Ok(c) = self.cmds.try_recv() {
             match c {
                 console::Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                console::Command::EndOfInput => {}
                 console::Command::Reset => self.power_on(),
                 c => {
                     if let Some(m) = self.machine.as_mut() {

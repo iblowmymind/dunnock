@@ -52,8 +52,10 @@ headless / automation:
   --print-mp           log maintenance-panel code changes
 
 While running (window or headless), commands can be typed on stdin:
-  floppy PATH | eject | type TEXT | key NAME | mouse DX DY | click [BUTTON] |
+  floppy PATH | eject | type TEXT | key NAME | keydown NAME | keyup NAME |
+  mouse DX DY | click [BUTTON] | press [BUTTON] | release [BUTTON] |
   screenshot PATH | reset | status | quit
+Stdin closing (with --seconds 0), SIGINT and SIGTERM save the disks and exit.
 ";
 
 struct Script {
@@ -265,11 +267,23 @@ fn run_headless(
     let mut pending: std::collections::VecDeque<(Key, bool)> = Default::default();
     let mut si = 0;
     let cmds = dunnock::frontend::console::spawn_stdin();
-    let end = if seconds <= 0.0 { u64::MAX } else { end };
+    dunnock::frontend::console::catch_signals();
+    let until_quit = seconds <= 0.0;
+    let end = if until_quit { u64::MAX } else { end };
     'outer: while m.now_ns() < end {
+        if dunnock::frontend::console::stop_requested() {
+            eprintln!("dunnock: signal received; saving and exiting");
+            break;
+        }
         while let Ok(c) = cmds.try_recv() {
             match c {
                 dunnock::frontend::console::Command::Quit => break 'outer,
+                // With no time limit, stdin is the only way to stop the run:
+                // once it closes, save and exit rather than run forever.
+                dunnock::frontend::console::Command::EndOfInput if until_quit => {
+                    eprintln!("dunnock: end of input; saving and exiting");
+                    break 'outer;
+                }
                 dunnock::frontend::console::Command::Type(t) => script.push(Script { at: m.now_ns() as f64 / 1e9, action: Action::Type(t) }),
                 dunnock::frontend::console::Command::Key(k) => match Key::from_name(&k) {
                     Some(k) => script.push(Script { at: m.now_ns() as f64 / 1e9, action: Action::Key(k) }),
@@ -346,7 +360,8 @@ fn run_headless(
         }
     }
     let el = start.elapsed().as_secs_f64();
-    eprintln!("ran {:.1} emulated s in {:.1} s ({:.2}x)  {}", seconds, el, seconds / el, m.status());
+    let ran = m.now_ns() as f64 / 1e9;
+    eprintln!("ran {:.1} emulated s in {:.1} s ({:.2}x)  {}", ran, el, ran / el, m.status());
     if let Some(p) = shot {
         m.refresh_display();
         std::fs::write(&p, m.framebuffer().to_png()).expect("screenshot");

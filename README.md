@@ -154,9 +154,14 @@ running (headless or windowed), stdin accepts:
 floppy PATH      insert a floppy        eject            remove it
 type TEXT        type text (\n=Return)  key NAME         press a key
 mouse DX DY      move the mouse         click [BUTTON]   click a button
+press [BUTTON]   hold a button down     release [BUTTON] let it go
+keydown NAME     hold a key down        keyup NAME       let it go
 screenshot PATH  save the screen        reset            power-cycle
 status           show status            quit             save and exit
 ```
+
+With `--seconds 0`, the end of stdin saves the disks and exits, as do SIGINT
+and SIGTERM in any mode.
 
 On the 6085 a floppy change leaves the drive empty for three seconds, as an
 operator would, so the guest notices the change.

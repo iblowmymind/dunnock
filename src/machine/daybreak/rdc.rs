@@ -340,6 +340,9 @@ pub struct Rdc {
     dob: [u16; 34],
     buf: [u8; SECTOR_BYTES],
     data_dma_armed: bool,
+    /// The last read_sector put a sector's data in `buf` (it may still have
+    /// failed, on the label verify).
+    data_read: bool,
     data_dma_addr: u32,
     /// The 512-word FIFO between the DMA and the 8X305, as seen by a
     /// memory-to-disk transfer: up to two sectors.
@@ -383,6 +386,7 @@ impl Rdc {
             dob: [0; 34],
             buf: [0; SECTOR_BYTES],
             data_dma_armed: false,
+            data_read: false,
             data_dma_addr: 0,
             wfifo: std::collections::VecDeque::new(),
             wpending: None,
@@ -494,10 +498,10 @@ impl Rdc {
                 self.pump_writes(mem);
                 // A disk-to-memory DMA armed before Execute completes only
                 // now, when the first sector has come off the disk (and not
-                // at all if the operation failed).
+                // at all if no sector was read).
                 if self.data_dma_armed {
                     self.data_dma_armed = false;
-                    if self.status & 0x80 == 0 {
+                    if self.data_read {
                         for i in 0..SECTOR_BYTES {
                             mem.dma_write8(self.data_dma_addr + i as u32, self.buf[i]);
                         }
@@ -702,7 +706,7 @@ impl Rdc {
         self.step_label();
         let (c, h, s) = (self.xfer_cyl, self.xfer_head, self.xfer_sector);
         let e = self.read_sector(c, h, s, self.xfer_op == 2);
-        if !e {
+        if self.data_read {
             for i in 0..SECTOR_BYTES {
                 mem.dma_write8(addr + i as u32, self.buf[i]);
             }
@@ -726,8 +730,13 @@ impl Rdc {
         self.set_err(W_LAST_ERR, ERR_NOT_FOUND);
     }
 
-    /// Returns true on error.
+    /// Returns true on error.  A label that fails the verify still lets the
+    /// data through: the controller moves the sector into the FIFO before it
+    /// checks the verify result, and Pilot's boot channel relies on that (it
+    /// zeroes the boot-chain link in the label it expects, takes the
+    /// labelVerifyError, reads the real label and fixes up its copy).
     fn read_sector(&mut self, c: usize, h: usize, s: usize, verify_label: bool) -> bool {
+        self.data_read = false;
         if !self.drive.exists(c, h, s) {
             self.not_found();
             return true;
@@ -738,6 +747,10 @@ impl Rdc {
             self.buf.fill(0xe5);
             return true;
         }
+        let mut b = [0u8; SECTOR_BYTES];
+        self.drive.read_data(p, &mut b);
+        self.buf = b;
+        self.data_read = true;
         if verify_label {
             if self.drive.label(p) != &self.dob[W_LABEL..W_LABEL + LABEL_WORDS] {
                 self.set_err(W_LABEL_ERR, ERR_LABEL_VERIFY);
@@ -747,9 +760,6 @@ impl Rdc {
             let l: Vec<u16> = self.drive.label(p).to_vec();
             self.dob[W_LABEL..W_LABEL + LABEL_WORDS].copy_from_slice(&l);
         }
-        let mut b = [0u8; SECTOR_BYTES];
-        self.drive.read_data(p, &mut b);
-        self.buf = b;
         false
     }
 

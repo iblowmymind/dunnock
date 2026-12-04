@@ -7,6 +7,7 @@
 //! screenshot PATH  save the screen as PNG       reset           power-cycle
 //! mouse DX DY      move the mouse               click [BUTTON]  click left/middle/right
 //! press [BUTTON]   hold a button down           release [BUTTON] let it go
+//! keydown NAME     hold a key down              keyup NAME      let it go
 //! status           print machine status         quit            save disks and exit
 //! ```
 
@@ -22,6 +23,8 @@ pub enum Command {
     Eject,
     Type(String),
     Key(String),
+    /// Hold a key down (true) or let it go, for chords such as I+V.
+    KeyState(String, bool),
     Screenshot(String),
     Mouse(i32, i32),
     Click(crate::input::MouseButton),
@@ -30,6 +33,8 @@ pub enum Command {
     Reset,
     Status,
     Quit,
+    /// Standard input closed: no more commands can arrive.
+    EndOfInput,
 }
 
 pub fn parse(line: &str) -> Option<Command> {
@@ -43,6 +48,8 @@ pub fn parse(line: &str) -> Option<Command> {
         "eject" => Command::Eject,
         "type" => Command::Type(arg.replace("\\n", "\n")),
         "key" if !arg.is_empty() => Command::Key(arg.to_string()),
+        "keydown" if !arg.is_empty() => Command::KeyState(arg.to_string(), true),
+        "keyup" if !arg.is_empty() => Command::KeyState(arg.to_string(), false),
         "screenshot" | "shot" if !arg.is_empty() => Command::Screenshot(arg.to_string()),
         "mouse" => {
             let mut it = arg.split_whitespace().filter_map(|v| v.parse::<i32>().ok());
@@ -72,7 +79,7 @@ pub fn spawn_stdin() -> Receiver<Command> {
     thread::spawn(move || {
         let stdin = std::io::stdin();
         for line in stdin.lock().lines() {
-            let Ok(line) = line else { return };
+            let Ok(line) = line else { break };
             if line.trim().is_empty() {
                 continue;
             }
@@ -82,11 +89,40 @@ pub fn spawn_stdin() -> Receiver<Command> {
                         return;
                     }
                 }
-                None => eprintln!("commands: floppy PATH | eject | type TEXT | key NAME | mouse DX DY | click/press/release [left|middle|right] | screenshot PATH | reset | status | quit"),
+                None => eprintln!("commands: floppy PATH | eject | type TEXT | key NAME | keydown/keyup NAME | mouse DX DY | click/press/release [left|middle|right] | screenshot PATH | reset | status | quit"),
             }
         }
+        let _ = tx.send(Command::EndOfInput);
     });
     rx
+}
+
+static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// True once SIGINT or SIGTERM has arrived (see [`catch_signals`]).
+pub fn stop_requested() -> bool {
+    STOP.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Turn SIGINT and SIGTERM into a stop request, so that the run loop can
+/// save the disks and exit instead of dying with unsaved changes.
+pub fn catch_signals() {
+    #[cfg(unix)]
+    {
+        extern "C" fn on_signal(_: i32) {
+            STOP.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        extern "C" {
+            fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+        }
+        const SIGINT: i32 = 2;
+        const SIGTERM: i32 = 15;
+        // SAFETY: the handler only stores to an atomic.
+        unsafe {
+            signal(SIGINT, on_signal);
+            signal(SIGTERM, on_signal);
+        }
+    }
 }
 
 /// Apply a console command; returns false to quit.
@@ -134,6 +170,13 @@ pub fn apply(m: &mut dyn Machine, c: Command) -> bool {
             }
             None => eprintln!("unknown key {name}"),
         },
+        Command::KeyState(name, down) => match Key::from_name(&name) {
+            Some(k) => {
+                m.key(k, down);
+                m.run_for(KEY_GAP_NS);
+            }
+            None => eprintln!("unknown key {name}"),
+        },
         Command::Screenshot(p) => {
             m.refresh_display();
             if let Err(e) = std::fs::write(&p, m.framebuffer().to_png()) {
@@ -163,6 +206,7 @@ pub fn apply(m: &mut dyn Machine, c: Command) -> bool {
         Command::Reset => m.reset(),
         Command::Status => eprintln!("[{:8.1}s] {}", m.now_ns() as f64 / 1e9, m.status()),
         Command::Quit => return false,
+        Command::EndOfInput => {}
     }
     true
 }
