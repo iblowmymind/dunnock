@@ -86,6 +86,100 @@ const DEFAULT_WORDS: [u16; 62] = {
     w
 };
 
+/// How a configuration field's bits are interpreted.
+#[derive(Clone, Copy, Debug)]
+pub enum Kind {
+    /// One of a list of (value, config key, label).
+    Choice(&'static [(u16, &'static str, &'static str)]),
+    /// A flag; `true` when the bit is set (or clear, if `inverted`).
+    Flag { inverted: bool },
+    /// A number (shown and entered in decimal).
+    Number,
+}
+
+/// A field of the system configuration, as the System Configuration Utility
+/// presents it.
+#[derive(Clone, Copy, Debug)]
+pub struct Field {
+    /// Configuration-file key (in the `[6085]` section).
+    pub key: &'static str,
+    /// The utility's menu the field belongs to.
+    pub group: &'static str,
+    pub label: &'static str,
+    /// Word number (1-based), bit offset and width.
+    pub word: usize,
+    pub shift: u32,
+    pub width: u32,
+    pub kind: Kind,
+}
+
+impl Field {
+    pub fn mask(&self) -> u16 {
+        (((1u32 << self.width) - 1) << self.shift) as u16
+    }
+}
+
+const BOOT_DEVICES: &[(u16, &str, &str)] = &[(0, "none", "None"), (1, "rigid", "Rigid disk drive"), (2, "floppy", "Floppy disk drive"), (3, "ethernet", "Ethernet")];
+const BOOT_DIAGS: &[(u16, &str, &str)] = &[(0, "short", "Short"), (1, "long", "Long"), (2, "none", "No boot diagnostics")];
+const HW_VERSIONS: &[(u16, &str, &str)] = &[(1, "b0", "B0/B1"), (2, "b2", "B2")];
+const KEYBOARDS: &[(u16, &str, &str)] = &[(0, "none", "No keyboard"), (1, "us", "U.S."), (2, "european", "European"), (3, "japanese", "Japanese"), (4, "lear-siegler", "Lear-Siegler")];
+const FLOPPIES: &[(u16, &str, &str)] = &[(0, "none", "Not present"), (4, "360k", "360 KB"), (6, "1.2m", "1.2 MB"), (8, "tape", "Cartridge tape")];
+const MEMORY: &[(u16, &str, &str)] = &[(2, "1.1", "1.1 MB (standard)"), (4, "1.6", "1.6 MB"), (6, "2.1", "2.1 MB"), (8, "2.6", "2.6 MB"), (10, "3.2", "3.2 MB"), (12, "3.7", "3.7 MB")];
+const VM_SIZES: &[(u16, &str, &str)] = &[(1, "22", "22 bits = 8 MB"), (2, "23", "23 bits = 16 MB"), (3, "24", "24 bits = 32 MB")];
+const CS_SIZES: &[(u16, &str, &str)] = &[(1, "4k", "4K"), (2, "8k", "8K")];
+const OPTION_TYPES: &[(u16, &str, &str)] = &[(0, "none", "Not present"), (1, "lp", "LP option"), (2, "sp", "SP option")];
+
+macro_rules! f {
+    ($key:expr, $group:expr, $label:expr, $word:expr, $shift:expr, $width:expr, $kind:expr) => {
+        Field { key: $key, group: $group, label: $label, word: $word, shift: $shift, width: $width, kind: $kind }
+    };
+}
+
+/// Every field mapped from the System Configuration Utility (menu order).
+pub const FIELDS: &[Field] = &[
+    f!("boot_device", "Boot device", "Default boot device", 4, 0, 4, Kind::Choice(BOOT_DEVICES)),
+    f!("boot_icons", "Boot device", "Icons at boot", 4, 4, 1, Kind::Flag { inverted: true }),
+    f!("boot_rigid", "Boot device", "Rigid disk boot allowed", 4, 5, 1, Kind::Flag { inverted: false }),
+    f!("boot_floppy", "Boot device", "Floppy disk boot allowed", 4, 6, 1, Kind::Flag { inverted: false }),
+    f!("boot_ethernet", "Boot device", "Ethernet boot allowed", 4, 7, 1, Kind::Flag { inverted: false }),
+    f!("boot_rs232c", "Boot device", "RS232C boot allowed", 4, 8, 1, Kind::Flag { inverted: false }),
+    f!("boot_diagnostics", "Boot diagnostics", "Default boot diagnostics", 14, 8, 8, Kind::Choice(BOOT_DIAGS)),
+    f!("display_present", "Display", "Display present", 5, 8, 1, Kind::Flag { inverted: false }),
+    f!("display_color", "Display", "Colour display", 5, 1, 1, Kind::Flag { inverted: false }),
+    f!("display_bitmapped", "Display", "Bit-mapped display", 5, 7, 1, Kind::Flag { inverted: true }),
+    f!("display_large", "Display", "Large screen (B&W 19 inch, colour 15 inch)", 5, 2, 1, Kind::Flag { inverted: false }),
+    f!("floppy0", "Floppy and tape", "Drive zero", 22, 12, 4, Kind::Choice(FLOPPIES)),
+    f!("floppy1", "Floppy and tape", "Drive one", 22, 8, 4, Kind::Choice(FLOPPIES)),
+    f!("floppy2", "Floppy and tape", "Drive two", 22, 4, 4, Kind::Choice(FLOPPIES)),
+    f!("floppy3", "Floppy and tape", "Drive three", 22, 0, 4, Kind::Choice(FLOPPIES)),
+    f!("keyboard", "Keyboard", "Keyboard", 6, 8, 8, Kind::Choice(KEYBOARDS)),
+    f!("memory", "Memory", "Memory size", 13, 0, 8, Kind::Choice(MEMORY)),
+    f!("pc_board", "Option boards", "PC option board present", 17, 0, 1, Kind::Flag { inverted: false }),
+    f!("pc_hardware1", "Option boards", "PC option hardware 1 attributes", 18, 8, 8, Kind::Number),
+    f!("pc_hardware2", "Option boards", "PC option hardware 2 attributes", 18, 0, 8, Kind::Number),
+    f!("option1", "Option boards", "Universal option 1", 19, 11, 2, Kind::Choice(OPTION_TYPES)),
+    f!("option1_attributes", "Option boards", "Universal option 1 attributes", 19, 8, 3, Kind::Number),
+    f!("option1_interrupt", "Option boards", "Universal option 1 interrupt allocation", 19, 0, 8, Kind::Number),
+    f!("option2", "Option boards", "Universal option 2", 20, 11, 2, Kind::Choice(OPTION_TYPES)),
+    f!("option2_attributes", "Option boards", "Universal option 2 attributes", 20, 8, 3, Kind::Number),
+    f!("option2_interrupt", "Option boards", "Universal option 2 interrupt allocation", 20, 0, 8, Kind::Number),
+    f!("option3", "Option boards", "Universal option 3", 21, 11, 2, Kind::Choice(OPTION_TYPES)),
+    f!("option3_attributes", "Option boards", "Universal option 3 attributes", 21, 8, 3, Kind::Number),
+    f!("option3_interrupt", "Option boards", "Universal option 3 interrupt allocation", 21, 0, 8, Kind::Number),
+    f!("virtual_memory", "VM and control store", "Virtual memory size", 13, 8, 4, Kind::Choice(VM_SIZES)),
+    f!("control_store", "VM and control store", "Control store size", 13, 12, 4, Kind::Choice(CS_SIZES)),
+    f!("hardware_version", "Hardware version", "Hardware version number", 14, 0, 8, Kind::Choice(HW_VERSIONS)),
+];
+
+/// Words 37..62 hold the RAM bad page map (26 entries, 0 = unused).
+pub const BAD_PAGE_WORDS: std::ops::RangeInclusive<usize> = 37..=62;
+
+/// Words no mapped field covers; written to the configuration file as raw
+/// `wordN` keys when they differ from the default.
+fn unmapped(word: usize) -> bool {
+    !BAD_PAGE_WORDS.contains(&word) && !(word::DISK_HEADS_SECTORS..=word::DISK_CODE).contains(&word) && !FIELDS.iter().any(|f| f.word == word)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SysConfig {
     /// Words 1..62 (index 0 = word 1).
@@ -150,6 +244,81 @@ impl SysConfig {
         out
     }
 
+    /// A field's raw value.
+    pub fn field(&self, f: &Field) -> u16 {
+        (self.get(f.word) & f.mask()) >> f.shift
+    }
+
+    pub fn set_field(&mut self, f: &Field, v: u16) {
+        let w = (self.get(f.word) & !f.mask()) | ((v << f.shift) & f.mask());
+        self.put(f.word, w);
+    }
+
+    pub fn flag(&self, f: &Field) -> bool {
+        let on = self.field(f) != 0;
+        match f.kind {
+            Kind::Flag { inverted } => on != inverted,
+            _ => on,
+        }
+    }
+
+    pub fn set_flag(&mut self, f: &Field, on: bool) {
+        let inverted = matches!(f.kind, Kind::Flag { inverted: true });
+        self.set_field(f, (on != inverted) as u16);
+    }
+
+    /// A field's value as written in the configuration file.
+    pub fn field_text(&self, f: &Field) -> String {
+        let v = self.field(f);
+        match f.kind {
+            Kind::Choice(list) => list.iter().find(|c| c.0 == v).map(|c| c.1.to_string()).unwrap_or_else(|| v.to_string()),
+            Kind::Flag { .. } => self.flag(f).to_string(),
+            Kind::Number => v.to_string(),
+        }
+    }
+
+    /// Set a field from configuration-file text.
+    pub fn set_field_text(&mut self, f: &Field, text: &str) -> Result<(), String> {
+        let t = text.trim();
+        let bad = || format!("bad value '{t}' for 6085.{}", f.key);
+        match f.kind {
+            Kind::Choice(list) => {
+                let v = match list.iter().find(|c| c.1.eq_ignore_ascii_case(t)) {
+                    Some(c) => c.0,
+                    None => t.parse().map_err(|_| bad())?,
+                };
+                self.set_field(f, v);
+            }
+            Kind::Flag { .. } => {
+                let on = match t.to_ascii_lowercase().as_str() {
+                    "true" | "yes" | "on" | "1" | "present" => true,
+                    "false" | "no" | "off" | "0" | "absent" => false,
+                    _ => return Err(bad()),
+                };
+                self.set_flag(f, on);
+            }
+            Kind::Number => {
+                let v: u16 = t.parse().map_err(|_| bad())?;
+                if v > (f.mask() >> f.shift) {
+                    return Err(bad());
+                }
+                self.set_field(f, v);
+            }
+        }
+        Ok(())
+    }
+
+    /// The RAM bad page map (non-zero entries).
+    pub fn bad_pages(&self) -> Vec<u16> {
+        BAD_PAGE_WORDS.map(|w| self.get(w)).filter(|&v| v != 0).collect()
+    }
+
+    pub fn set_bad_pages(&mut self, pages: &[u16]) {
+        for (i, w) in BAD_PAGE_WORDS.enumerate() {
+            self.put(w, pages.get(i).copied().unwrap_or(0));
+        }
+    }
+
     // ---- Rigid disk ----
 
     pub fn disk_geometry(&self) -> (u16, u8, u8) {
@@ -204,6 +373,20 @@ impl SysConfig {
             "disk_precomp" => self.put(word::DISK_PRECOMP, num(v)?),
             "disk_rwc" => self.put(word::DISK_RWC, num(v)?),
             "disk_code" => self.put(word::DISK_CODE, num(v)?),
+            "bad_pages" => {
+                let mut pages = Vec::new();
+                for p in v.split(|c: char| c == ',' || c.is_whitespace()).filter(|p| !p.is_empty()) {
+                    pages.push(p.parse::<u16>().map_err(|_| format!("bad page number '{p}'"))?);
+                }
+                if pages.len() > 26 {
+                    return Err("at most 26 bad pages".into());
+                }
+                self.set_bad_pages(&pages);
+            }
+            k if FIELDS.iter().any(|f| f.key == k) => {
+                let f = FIELDS.iter().find(|f| f.key == k).unwrap();
+                self.set_field_text(f, v)?;
+            }
             k if k.starts_with("word") => {
                 let n: usize = k.trim_start_matches("word").trim_start_matches(['.', '_']).parse().map_err(|_| format!("bad key 6085.{k}"))?;
                 if !(1..=62).contains(&n) {
@@ -236,8 +419,13 @@ impl SysConfig {
                 base.words[word::DISK_HEADS_SECTORS - 1..=word::DISK_CODE - 1].copy_from_slice(&self.words[word::DISK_HEADS_SECTORS - 1..=word::DISK_CODE - 1]);
             }
         }
+        for f in FIELDS {
+            let _ = writeln!(s, "{} = {}", f.key, self.field_text(f));
+        }
+        let pages = self.bad_pages();
+        let _ = writeln!(s, "bad_pages = {}", pages.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(","));
         for n in 1..=62 {
-            if self.get(n) != base.get(n) {
+            if unmapped(n) && self.get(n) != base.get(n) {
                 let _ = writeln!(s, "word{n} = {:04x}", self.get(n));
             }
         }
@@ -262,6 +450,41 @@ mod tests {
             n += 1;
         }
         assert!(n >= 8);
+    }
+
+    #[test]
+    fn fields_round_trip_through_text() {
+        let mut c = SysConfig::default();
+        for (k, v) in [("boot_device", "floppy"), ("boot_icons", "false"), ("boot_floppy", "false"), ("boot_rs232c", "true"), ("display_color", "true"), ("display_bitmapped", "false"), ("display_large", "false")] {
+            c.set(k, v).unwrap();
+        }
+        // As the utility stored these choices.
+        assert_eq!(c.get(4), 0x01b2);
+        assert_eq!(c.get(5), 0x0183);
+        c.set("floppy0", "1.2m").unwrap();
+        c.set("floppy1", "tape").unwrap();
+        c.set("floppy2", "360k").unwrap();
+        assert_eq!(c.get(22), 0x6840);
+        c.set("memory", "1.6").unwrap();
+        c.set("virtual_memory", "24").unwrap();
+        c.set("control_store", "4k").unwrap();
+        assert_eq!(c.get(13), 0x1304);
+        c.set("option1", "lp").unwrap();
+        c.set("option1_attributes", "7").unwrap();
+        c.set("option1_interrupt", "3").unwrap();
+        c.set("option2", "sp").unwrap();
+        c.set("option2_attributes", "6").unwrap();
+        assert_eq!((c.get(19), c.get(20)), (0x0f03, 0x1600));
+        c.set("bad_pages", "5").unwrap();
+        assert_eq!(c.get(37), 5);
+        let mut text = String::new();
+        c.write(&mut text);
+        let mut d = SysConfig::default();
+        for line in text.lines() {
+            let (k, v) = line.split_once('=').unwrap();
+            d.set(k.trim(), v.trim()).unwrap();
+        }
+        assert_eq!(c, d);
     }
 
     #[test]

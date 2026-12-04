@@ -1,253 +1,944 @@
-//! SDL2 window front end.
-//!
-//! * Click in the window to capture the mouse (relative motion goes to the
-//!   guest); press Ctrl+Alt together to release it.
-//! * Ctrl+Alt+R resets, Ctrl+Alt+S saves a screenshot, Ctrl+Alt+Q quits.
-//! * The stdin console (see `console.rs`) is active too: `floppy PATH`, etc.
+//! The windowed front end (egui/eframe), modelled on Darkstar's: a System
+//! menu to start, stop and reset the machine, choose the alternate boot
+//! device, load floppies and rigid disks (or create new ones), open the
+//! configuration dialog and go full screen; a status bar with the
+//! maintenance-panel code, run state and speed; click the display to capture
+//! the mouse and keyboard, press Alt to release them.
 
-use super::console;
-use crate::config::Config;
+use crate::config::{BootDevice, Config, DateTime, NetInterface, TodMode};
+use crate::frontend::console;
 use crate::input::{Key, MouseButton};
-
-use sdl2::audio::{AudioCallback, AudioSpecDesired};
-use sdl2::event::Event;
-use sdl2::keyboard::{Mod, Scancode};
-use sdl2::mouse::MouseButton as SdlButton;
-use sdl2::pixels::PixelFormatEnum;
+use crate::machine::daybreak::sysconfig::{self, Kind, FIELDS};
+use crate::machine::{self, Machine, Model};
+use eframe::egui;
+use egui_file_dialog::FileDialog;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-struct Beep {
-    freq: Arc<AtomicU32>,
-    phase: f32,
-    rate: f32,
-}
-
-impl AudioCallback for Beep {
-    type Channel = f32;
-    fn callback(&mut self, out: &mut [f32]) {
-        let f = f32::from_bits(self.freq.load(Ordering::Relaxed));
-        for s in out.iter_mut() {
-            if f <= 0.0 {
-                *s = 0.0;
-                continue;
-            }
-            self.phase = (self.phase + f / self.rate) % 1.0;
-            *s = if self.phase < 0.5 { 0.12 } else { -0.12 };
-        }
+/// Start the window with `cfg`; returns when the window is closed.
+pub fn run(cfg: Config) {
+    let scale = cfg.display_scale.max(1) as f32;
+    let (w, h) = match cfg.model {
+        Model::Dandelion => (1088.0, 860.0),
+        _ => (1216.0, 925.0),
+    };
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Dunnock")
+            .with_inner_size([w * scale, h * scale + 52.0])
+            .with_min_inner_size([480.0, 360.0]),
+        ..Default::default()
+    };
+    if let Err(e) = eframe::run_native("Dunnock", options, Box::new(move |cc| Ok(Box::new(App::new(cc, cfg))))) {
+        eprintln!("dunnock: cannot open a window ({e}); use --headless");
+        std::process::exit(1);
     }
 }
 
-fn map_key(sc: Scancode) -> Option<Key> {
-    use Key::*;
-    use Scancode as S;
-    Some(match sc {
-        S::A => A, S::B => B, S::C => C, S::D => D, S::E => E, S::F => F, S::G => G, S::H => H,
-        S::I => I, S::J => J, S::K => K, S::L => L, S::M => M, S::N => N, S::O => O, S::P => P,
-        S::Q => Q, S::R => R, S::S => Key::S, S::T => T, S::U => U, S::V => V, S::W => W, S::X => X,
-        S::Y => Y, S::Z => Z,
-        S::Num0 => Num0, S::Num1 => Num1, S::Num2 => Num2, S::Num3 => Num3, S::Num4 => Num4,
-        S::Num5 => Num5, S::Num6 => Num6, S::Num7 => Num7, S::Num8 => Num8, S::Num9 => Num9,
-        S::Minus => Minus, S::Equals => Equals, S::LeftBracket => LBracket, S::RightBracket => RBracket,
-        S::Semicolon => Semicolon, S::Apostrophe => Quote, S::Grave => Backquote, S::Backslash => Backslash,
-        S::Comma => Comma, S::Period => Period, S::Slash => Slash, S::Space => Space,
-        S::Return => Return, S::Backspace => Backspace, S::Tab => Tab, S::Escape => Escape,
-        S::CapsLock => CapsLock, S::LShift => LShift, S::RShift => RShift, S::LCtrl => LCtrl,
-        S::RCtrl => RCtrl, S::LAlt => LAlt, S::RAlt => RAlt, S::LGui => LMeta, S::RGui => RMeta,
-        S::F1 => F1, S::F2 => F2, S::F3 => F3, S::F4 => F4, S::F5 => F5, S::F6 => F6,
-        S::F7 => F7, S::F8 => F8, S::F9 => F9, S::F10 => F10, S::F11 => F11, S::F12 => F12,
-        S::Up => Up, S::Down => Down, S::Left => Left, S::Right => Right, S::Home => Home,
-        S::End => End, S::PageUp => PageUp, S::PageDown => PageDown, S::Insert => Insert,
-        S::Delete => Delete, S::PrintScreen => PrintScreen, S::ScrollLock => ScrollLock,
-        S::Pause => Pause, S::NumLockClear => NumLock,
-        S::KpDivide => KpDivide, S::KpMultiply => KpMultiply, S::KpMinus => KpMinus, S::KpPlus => KpPlus,
-        S::KpEnter => KpEnter, S::KpPeriod => KpPeriod, S::Kp0 => Kp0, S::Kp1 => Kp1, S::Kp2 => Kp2,
-        S::Kp3 => Kp3, S::Kp4 => Kp4, S::Kp5 => Kp5, S::Kp6 => Kp6, S::Kp7 => Kp7, S::Kp8 => Kp8,
-        S::Kp9 => Kp9,
-        _ => return None,
-    })
+/// What a file dialog was opened for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pick {
+    Floppy,
+    RigidLoad,
+    RigidNew(&'static str),
+    RomDir,
+    Eeprom,
 }
 
-pub fn run(cfg: Config) {
-    let mut m = match crate::machine::create(&cfg) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("dunnock: {e}");
-            std::process::exit(1);
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    System,
+    Ethernet,
+    Display,
+    Time,
+    Daybreak,
+}
+
+struct App {
+    cfg: Config,
+    machine: Option<Box<dyn Machine>>,
+    running: bool,
+    error: Option<String>,
+    message: Option<(String, Instant)>,
+    tex: Option<egui::TextureHandle>,
+    phosphor: Vec<f32>,
+    last_frame_ns: u64,
+    last_tick: Instant,
+    speed: f64,
+    speed_window: (Instant, u64),
+    captured: bool,
+    mods: egui::Modifiers,
+    fullscreen: bool,
+    pending_resize: Option<egui::Vec2>,
+    dialog: FileDialog,
+    pick: Option<Pick>,
+    // Configuration dialog state: an edited copy of the configuration.
+    config_open: bool,
+    edit: Config,
+    tab: Tab,
+    host_id_text: String,
+    date_time_text: String,
+    date_text: String,
+    bad_pages_text: String,
+    // Confirmation for actions that power-cycle the machine.
+    confirm: Option<(String, Box<dyn FnOnce(&mut App)>)>,
+    about_open: bool,
+    cmds: std::sync::mpsc::Receiver<console::Command>,
+    beep: Arc<AtomicU32>,
+    _audio: Option<cpal::Stream>,
+}
+
+impl App {
+    fn new(cc: &eframe::CreationContext, cfg: Config) -> App {
+        cc.egui_ctx.set_visuals(egui::Visuals::light());
+        let beep = Arc::new(AtomicU32::new(0));
+        let audio = start_audio(beep.clone());
+        let mut app = App {
+            edit: cfg.clone(),
+            cfg,
+            machine: None,
+            running: false,
+            error: None,
+            message: None,
+            tex: None,
+            phosphor: Vec::new(),
+            last_frame_ns: u64::MAX,
+            last_tick: Instant::now(),
+            speed: 0.0,
+            speed_window: (Instant::now(), 0),
+            captured: false,
+            mods: egui::Modifiers::NONE,
+            fullscreen: false,
+            pending_resize: None,
+            dialog: FileDialog::new(),
+            pick: None,
+            config_open: false,
+            tab: Tab::System,
+            host_id_text: String::new(),
+            date_time_text: String::new(),
+            date_text: String::new(),
+            bad_pages_text: String::new(),
+            confirm: None,
+            about_open: false,
+            cmds: console::spawn_stdin(),
+            beep,
+            _audio: audio,
+        };
+        app.power_on();
+        if app.cfg.start && app.machine.is_some() {
+            app.running = true;
         }
-    };
-    let cfg = &cfg;
-    let sdl = sdl2::init().expect("SDL init");
-    let video = sdl.video().expect("SDL video");
-    let (mut w, mut h) = (m.framebuffer().width as u32, m.framebuffer().height as u32);
-    let window = video
-        .window(&format!("Dunnock — {}", m.name()), w, h)
-        .position_centered()
-        .resizable()
-        .build()
-        .expect("window");
-    let mut canvas = window.into_canvas().present_vsync().build().expect("canvas");
-    canvas.set_logical_size(w, h).ok();
-    let tc = canvas.texture_creator();
-    let mut tex = tc.create_texture_streaming(PixelFormatEnum::RGB888, w, h).expect("texture");
-    let mut pump = sdl.event_pump().expect("events");
-    let mouse = sdl.mouse();
+        app
+    }
 
-    let freq = Arc::new(AtomicU32::new(0));
-    let _audio = sdl.audio().ok().and_then(|a| {
-        let spec = AudioSpecDesired { freq: Some(44100), channels: Some(1), samples: Some(1024) };
-        let f = freq.clone();
-        let dev = a.open_playback(None, &spec, |s| Beep { freq: f, phase: 0.0, rate: s.freq as f32 }).ok()?;
-        dev.resume();
-        Some(dev)
-    });
+    /// (Re)create the machine from the configuration: a power cycle.
+    fn power_on(&mut self) {
+        if let Some(m) = self.machine.as_mut() {
+            m.shutdown();
+        }
+        self.machine = None;
+        self.last_frame_ns = u64::MAX;
+        match machine::create(&self.cfg) {
+            Ok(m) => {
+                self.machine = Some(m);
+                self.error = None;
+            }
+            Err(e) => {
+                self.running = false;
+                self.error = Some(e.to_string());
+            }
+        }
+        self.speed_window = (Instant::now(), 0);
+    }
 
-    let cmds = console::spawn_stdin();
-    let mut captured = false;
-    let mut last = Instant::now();
-    let mut last_title = Instant::now();
-    let mut last_frame = u64::MAX;
-    let mut held: Vec<(Key, bool)> = Vec::new();
-    let mut shot_n = 0;
-    'main: loop {
-        for ev in pump.poll_iter() {
-            match ev {
-                Event::Quit { .. } => break 'main,
-                Event::KeyDown { scancode: Some(sc), keymod, repeat, .. } => {
-                    let ctrl_alt = keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD) && keymod.intersects(Mod::LALTMOD | Mod::RALTMOD);
-                    if ctrl_alt {
-                        match sc {
-                            Scancode::Q => break 'main,
-                            Scancode::R => {
-                                m.reset();
-                                continue;
-                            }
-                            Scancode::S => {
-                                m.refresh_display();
-                                let p = format!("dunnock-{shot_n}.png");
-                                shot_n += 1;
-                                let _ = std::fs::write(&p, m.framebuffer().to_png());
-                                eprintln!("screenshot: {p}");
-                                continue;
-                            }
-                            Scancode::LCtrl | Scancode::RCtrl | Scancode::LAlt | Scancode::RAlt => {
-                                if captured {
-                                    captured = false;
-                                    mouse.set_relative_mouse_mode(false);
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    if !repeat {
-                        if let Some(k) = map_key(sc) {
-                            m.key(k, true);
-                            held.push((k, true));
-                        }
-                    }
-                }
-                Event::KeyUp { scancode: Some(sc), .. } => {
-                    if let Some(k) = map_key(sc) {
-                        m.key(k, false);
-                        held.retain(|(h, _)| *h != k);
+    fn note(&mut self, msg: impl Into<String>) {
+        self.message = Some((msg.into(), Instant::now()));
+    }
+
+    fn save_config(&mut self) {
+        if let Err(e) = self.cfg.save(None) {
+            self.note(format!("Could not save the configuration: {e}"));
+        }
+    }
+
+    /// Run the machine for the real time elapsed since the last frame (or as
+    /// much as fits in a frame when unthrottled).
+    fn tick(&mut self) {
+        let now = Instant::now();
+        let real = now.duration_since(self.last_tick).min(Duration::from_millis(100));
+        self.last_tick = now;
+        let Some(m) = self.machine.as_mut() else { return };
+        if !self.running {
+            return;
+        }
+        if self.cfg.throttle {
+            m.run_for(real.as_nanos() as u64);
+        } else {
+            let budget = Instant::now() + Duration::from_millis(15);
+            while Instant::now() < budget {
+                m.run_for(4_000_000);
+            }
+        }
+        let (t0, ns0) = self.speed_window;
+        let dt = t0.elapsed().as_secs_f64();
+        if dt >= 1.0 {
+            self.speed = (m.now_ns() - ns0) as f64 / 1e9 / dt;
+            self.speed_window = (Instant::now(), m.now_ns());
+        }
+        self.beep.store((m.beeper().unwrap_or(0.0) as f32).to_bits(), Ordering::Relaxed);
+    }
+
+    fn handle_console(&mut self, ctx: &egui::Context) {
+        while let Ok(c) = self.cmds.try_recv() {
+            match c {
+                console::Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                console::Command::Reset => self.power_on(),
+                c => {
+                    if let Some(m) = self.machine.as_mut() {
+                        console::apply(m.as_mut(), c);
                     }
                 }
-                Event::MouseButtonDown { mouse_btn, .. } => {
-                    if !captured {
-                        captured = true;
-                        mouse.set_relative_mouse_mode(true);
-                    } else if let Some(b) = map_button(mouse_btn) {
-                        m.mouse_button(b, true);
+            }
+        }
+    }
+
+    fn update_texture(&mut self, ctx: &egui::Context) {
+        let Some(m) = self.machine.as_mut() else { return };
+        let fb = m.framebuffer();
+        let n = fb.width * fb.height;
+        let mut rgba = Vec::with_capacity(n * 4);
+        if self.cfg.slow_phosphor {
+            if self.phosphor.len() != n {
+                self.phosphor = vec![0.0; n];
+            }
+            for (p, &px) in self.phosphor.iter_mut().zip(&fb.pixels) {
+                let v = (px & 0xff) as f32;
+                *p = if v >= *p { v } else { *p * 0.55 + v * 0.45 };
+                let b = *p as u8;
+                rgba.extend_from_slice(&[b, b, b, 255]);
+            }
+        } else {
+            for &px in &fb.pixels {
+                rgba.extend_from_slice(&[(px >> 16) as u8, (px >> 8) as u8, px as u8, 255]);
+            }
+        }
+        let img = egui::ColorImage::from_rgba_unmultiplied([fb.width, fb.height], &rgba);
+        match &mut self.tex {
+            Some(t) => t.set(img, egui::TextureOptions::NEAREST),
+            None => self.tex = Some(ctx.load_texture("screen", img, egui::TextureOptions::NEAREST)),
+        }
+    }
+
+    // ---- Input ----
+
+    fn set_capture(&mut self, ctx: &egui::Context, on: bool) {
+        self.captured = on;
+        ctx.send_viewport_cmd(egui::ViewportCommand::CursorGrab(if on { egui::CursorGrab::Confined } else { egui::CursorGrab::None }));
+        ctx.send_viewport_cmd(egui::ViewportCommand::CursorVisible(!on));
+    }
+
+    fn input(&mut self, ctx: &egui::Context) {
+        if self.config_open || self.confirm.is_some() || *self.dialog.state() == egui_file_dialog::DialogState::Open {
+            return;
+        }
+        let (events, mods) = ctx.input(|i| (i.events.clone(), i.modifiers));
+        let Some(m) = self.machine.as_mut() else { return };
+        // Modifier keys arrive only as modifier state.
+        let pairs = [(self.mods.shift, mods.shift, Key::LShift), (self.mods.ctrl, mods.ctrl, Key::LCtrl), (self.mods.mac_cmd, mods.mac_cmd, Key::LMeta)];
+        for (was, is, k) in pairs {
+            if was != is {
+                m.key(k, is);
+            }
+        }
+        let alt_released = self.mods.alt && !mods.alt;
+        self.mods = mods;
+        let mut release = false;
+        for e in events {
+            match e {
+                egui::Event::Key { key, physical_key, pressed, repeat, .. } => {
+                    if repeat {
+                        continue;
+                    }
+                    if let Some(k) = map_key(physical_key.unwrap_or(key)) {
+                        m.key(k, pressed);
                     }
                 }
-                Event::MouseButtonUp { mouse_btn, .. } => {
-                    if captured {
-                        if let Some(b) = map_button(mouse_btn) {
-                            m.mouse_button(b, false);
-                        }
-                    }
+                egui::Event::MouseMoved(d) if self.captured => {
+                    m.mouse_move(d.x.round() as i32, d.y.round() as i32);
                 }
-                Event::MouseMotion { xrel, yrel, .. } => {
-                    if captured && (xrel != 0 || yrel != 0) {
-                        m.mouse_move(xrel, yrel);
-                    }
-                }
-                Event::Window { win_event: sdl2::event::WindowEvent::FocusLost, .. } => {
-                    for (k, _) in held.drain(..) {
-                        m.key(k, false);
-                    }
-                    if captured {
-                        captured = false;
-                        mouse.set_relative_mouse_mode(false);
-                    }
+                egui::Event::PointerButton { button, pressed, .. } if self.captured => {
+                    let b = match button {
+                        egui::PointerButton::Primary => MouseButton::Left,
+                        egui::PointerButton::Secondary => MouseButton::Right,
+                        egui::PointerButton::Middle => MouseButton::Middle,
+                        _ => continue,
+                    };
+                    m.mouse_button(b, pressed);
                 }
                 _ => {}
             }
         }
-        while let Ok(c) = cmds.try_recv() {
-            if !console::apply(m.as_mut(), c) {
-                break 'main;
-            }
+        if alt_released && self.captured {
+            release = true;
         }
+        if release {
+            self.set_capture(ctx, false);
+        }
+    }
 
-        // Run the machine for the real time that elapsed (bounded).
-        let now = Instant::now();
-        let dt = now.duration_since(last).min(Duration::from_millis(50));
-        last = now;
-        if !cfg.throttle {
-            let t0 = Instant::now();
-            while t0.elapsed() < Duration::from_millis(14) {
-                m.run_for(5_000_000);
-            }
+    // ---- Menus ----
+
+    fn menu_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("System", |ui| {
+                let can_run = self.machine.is_some();
+                if ui.add_enabled(can_run, egui::Button::new(if self.running { "Stop" } else { "Start" })).clicked() {
+                    self.running = !self.running;
+                    self.last_tick = Instant::now();
+                    ui.close();
+                }
+                if ui.button("Reset").clicked() {
+                    self.power_on();
+                    ui.close();
+                }
+                ui.menu_button("Alternate Boot", |ui| {
+                    for b in BootDevice::ALL {
+                        if self.cfg.model != Model::Dandelion && b == BootDevice::AlternateEthernet {
+                            continue;
+                        }
+                        if ui.radio(self.cfg.boot == b, b.label()).clicked() {
+                            self.cfg.boot = b;
+                            self.save_config();
+                            self.note(format!("Alternate boot: {} (at the next reset)", b.label()));
+                            ui.close();
+                        }
+                    }
+                });
+                ui.separator();
+                ui.menu_button("Floppy Disk", |ui| {
+                    let label = self.cfg.floppy.as_ref().map(|p| file_name(p)).unwrap_or_else(|| "No floppy loaded".into());
+                    ui.label(egui::RichText::new(label).weak());
+                    if ui.button("Load...").clicked() {
+                        self.pick = Some(Pick::Floppy);
+                        self.dialog.pick_file();
+                        ui.close();
+                    }
+                    if ui.add_enabled(self.cfg.floppy.is_some(), egui::Button::new("Unload")).clicked() {
+                        if let Some(m) = self.machine.as_mut() {
+                            let _ = m.insert_floppy(None);
+                        }
+                        self.cfg.floppy = None;
+                        self.save_config();
+                        ui.close();
+                    }
+                    if ui.checkbox(&mut self.cfg.floppy_write_protect, "Write Protect").changed() {
+                        self.save_config();
+                        self.note("Write protection applies to the next floppy loaded");
+                    }
+                });
+                ui.menu_button("Hard Disk", |ui| {
+                    let label = self.cfg.hard_disk.as_ref().map(|p| file_name(p)).unwrap_or_else(|| "No hard drive loaded".into());
+                    ui.label(egui::RichText::new(label).weak());
+                    if ui.button("Load...").clicked() {
+                        self.pick = Some(Pick::RigidLoad);
+                        self.dialog.pick_file();
+                        ui.close();
+                    }
+                    ui.menu_button("New", |ui| {
+                        for (key, desc) in machine::disk_types(self.cfg.model) {
+                            if ui.button(desc).clicked() {
+                                self.pick = Some(Pick::RigidNew(key));
+                                self.dialog.save_file();
+                                ui.close();
+                            }
+                        }
+                    });
+                    if ui.add_enabled(self.cfg.hard_disk.is_some(), egui::Button::new("Unload")).clicked() {
+                        self.confirm("Unloading the rigid disk restarts the system.", |a| {
+                            a.cfg.hard_disk = None;
+                            a.save_config();
+                            a.power_on();
+                        });
+                        ui.close();
+                    }
+                });
+                ui.separator();
+                if ui.button("Configuration...").clicked() {
+                    self.open_config();
+                    ui.close();
+                }
+                if ui.checkbox(&mut self.fullscreen, "Full Screen").clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+                    ui.close();
+                }
+                if ui.button("Save Screenshot").clicked() {
+                    self.screenshot();
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Exit").clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+            ui.menu_button("Help", |ui| {
+                if ui.button("About...").clicked() {
+                    self.about_open = true;
+                    ui.close();
+                }
+            });
+        });
+    }
+
+    fn confirm(&mut self, msg: &str, f: impl FnOnce(&mut App) + 'static) {
+        if self.machine.is_some() && self.running {
+            self.confirm = Some((format!("{msg} Continue?"), Box::new(f)));
         } else {
-            m.run_for(dt.as_nanos() as u64);
+            f(self);
         }
-        freq.store((m.beeper().unwrap_or(0.0) as f32).to_bits(), Ordering::Relaxed);
+    }
 
-        let tty = m.take_tty_output();
-        if !tty.is_empty() {
-            print!("{}", String::from_utf8_lossy(&tty));
+    fn screenshot(&mut self) {
+        let Some(m) = self.machine.as_mut() else { return };
+        m.refresh_display();
+        let name = format!("dunnock-{}.png", DateTime::now().to_string().replace([' ', ':'], "-"));
+        match std::fs::write(&name, m.framebuffer().to_png()) {
+            Ok(()) => self.note(format!("Saved {name}")),
+            Err(e) => self.note(format!("Screenshot: {e}")),
         }
+    }
 
-        let fb = m.framebuffer();
-        if fb.frames != last_frame {
-            last_frame = fb.frames;
-            if fb.width as u32 != w || fb.height as u32 != h {
-                w = fb.width as u32;
-                h = fb.height as u32;
-                tex = tc.create_texture_streaming(PixelFormatEnum::RGB888, w, h).expect("texture");
-                canvas.set_logical_size(w, h).ok();
+    fn picked(&mut self, pick: Pick, path: PathBuf) {
+        match pick {
+            Pick::Floppy => {
+                let r = match self.machine.as_mut() {
+                    Some(m) => m.insert_floppy(Some(&path)),
+                    None => Ok(()),
+                };
+                match r {
+                    Ok(()) => {
+                        self.cfg.floppy = Some(path);
+                        self.save_config();
+                    }
+                    Err(e) => self.note(format!("Cannot load {}: {e}", path.display())),
+                }
             }
-            let _ = tex.with_lock(None, |buf, pitch| {
-                for y in 0..h as usize {
-                    let row = &fb.pixels[y * w as usize..(y + 1) * w as usize];
-                    let dst = &mut buf[y * pitch..y * pitch + w as usize * 4];
-                    for (i, p) in row.iter().enumerate() {
-                        dst[i * 4..i * 4 + 4].copy_from_slice(&p.to_le_bytes());
+            Pick::RigidLoad => self.confirm("Loading a rigid disk restarts the system.", move |a| {
+                a.cfg.hard_disk = Some(path);
+                if a.cfg.model != Model::Dandelion {
+                    a.cfg.daybreak.disk_auto = true;
+                }
+                a.save_config();
+                a.power_on();
+            }),
+            Pick::RigidNew(kind) => match machine::new_disk(self.cfg.model, kind, &path) {
+                Ok(desc) => {
+                    self.note(format!("Created {}: {desc}", file_name(&path)));
+                    self.confirm("Loading the new rigid disk restarts the system.", move |a| {
+                        a.cfg.hard_disk = Some(path);
+                        if a.cfg.model != Model::Dandelion {
+                            a.cfg.daybreak.disk_auto = true;
+                        }
+                        a.save_config();
+                        a.power_on();
+                    });
+                }
+                Err(e) => self.note(e),
+            },
+            Pick::RomDir => self.edit.rom_dir = path,
+            Pick::Eeprom => self.edit.eeprom = Some(path),
+        }
+    }
+
+    // ---- Configuration dialog ----
+
+    fn open_config(&mut self) {
+        self.edit = self.cfg.clone();
+        self.host_id_text = crate::config::format_host_id(self.edit.host_id);
+        self.date_time_text = self.edit.tod_date_time.to_string();
+        self.date_text = self.edit.tod_date.date_string();
+        self.bad_pages_text = self.edit.daybreak.bad_pages().iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ");
+        self.config_open = true;
+    }
+
+    fn config_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.config_open;
+        let mut done: Option<bool> = None;
+        egui::Window::new("System Configuration").open(&mut open).collapsible(false).resizable(true).default_width(560.0).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.tab, Tab::System, "System");
+                ui.selectable_value(&mut self.tab, Tab::Ethernet, "Ethernet");
+                ui.selectable_value(&mut self.tab, Tab::Display, "Display");
+                ui.selectable_value(&mut self.tab, Tab::Time, "Time");
+                if self.edit.model != Model::Dandelion {
+                    ui.selectable_value(&mut self.tab, Tab::Daybreak, "6085 Configuration");
+                }
+            });
+            ui.separator();
+            egui::ScrollArea::vertical().max_height(480.0).show(ui, |ui| match self.tab {
+                Tab::System => self.tab_system(ui),
+                Tab::Ethernet => self.tab_ethernet(ui),
+                Tab::Display => self.tab_display(ui),
+                Tab::Time => self.tab_time(ui),
+                Tab::Daybreak => self.tab_daybreak(ui),
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("OK").clicked() {
+                    done = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    done = Some(false);
+                }
+                if let Some(p) = &self.cfg.path {
+                    ui.label(egui::RichText::new(format!("Saved to {}", p.display())).weak().small());
+                }
+            });
+        });
+        if !open {
+            done = Some(false);
+        }
+        match done {
+            Some(true) => self.apply_config(),
+            Some(false) => self.config_open = false,
+            None => {}
+        }
+    }
+
+    fn apply_config(&mut self) {
+        let mut e = self.edit.clone();
+        match crate::config::parse_host_id(&self.host_id_text) {
+            Some(id) => e.host_id = id,
+            None => {
+                self.note("Invalid host ID");
+                return;
+            }
+        }
+        match (DateTime::parse(&self.date_time_text), DateTime::parse(&self.date_text)) {
+            (Some(dt), Some(d)) => {
+                e.tod_date_time = dt;
+                e.tod_date = d;
+            }
+            _ => {
+                self.note("Invalid date (use YYYY-MM-DD HH:MM:SS)");
+                return;
+            }
+        }
+        if e.model != Model::Dandelion {
+            if let Err(err) = e.daybreak.set("bad_pages", &self.bad_pages_text) {
+                self.note(err);
+                return;
+            }
+        }
+        let needs_restart = e.model != self.cfg.model
+            || e.memory_kw != self.cfg.memory_kw
+            || e.host_id != self.cfg.host_id
+            || e.daybreak != self.cfg.daybreak
+            || e.eeprom != self.cfg.eeprom
+            || e.rom_dir != self.cfg.rom_dir
+            || e.net_interface != self.cfg.net_interface
+            || e.nethub_host != self.cfg.nethub_host
+            || e.nethub_port != self.cfg.nethub_port
+            || e.tod_mode != self.cfg.tod_mode
+            || e.print_server != self.cfg.print_server;
+        let model_changed = e.model != self.cfg.model;
+        let scale_changed = e.display_scale != self.cfg.display_scale;
+        self.cfg = e;
+        self.config_open = false;
+        self.save_config();
+        if model_changed || self.machine.is_none() {
+            // A different system: build it now (stopped), as on a fresh start.
+            self.running = false;
+            self.power_on();
+        } else if needs_restart {
+            self.note("Changes take effect when the system is reset.");
+        }
+        if scale_changed && !self.fullscreen {
+            if let Some(m) = &self.machine {
+                let fb = m.framebuffer();
+                let s = self.cfg.display_scale as f32;
+                self.pending_resize = Some(egui::vec2(fb.width as f32 * s, fb.height as f32 * s + 52.0));
+            }
+        }
+    }
+
+    fn tab_system(&mut self, ui: &mut egui::Ui) {
+        egui::Grid::new("sys").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+            ui.label("System type:");
+            egui::ComboBox::from_id_salt("model").selected_text(self.edit.model.label()).show_ui(ui, |ui| {
+                for m in Model::ALL {
+                    ui.selectable_value(&mut self.edit.model, m, m.label());
+                }
+            });
+            ui.end_row();
+            if self.edit.model == Model::Dandelion {
+                ui.label("Memory size:");
+                egui::ComboBox::from_id_salt("mem").selected_text(format!("{}KW", self.edit.memory_kw)).show_ui(ui, |ui| {
+                    for kw in (128..=768).step_by(128) {
+                        ui.selectable_value(&mut self.edit.memory_kw, kw, format!("{kw}KW"));
+                    }
+                });
+                ui.end_row();
+            } else {
+                ui.label("Memory size:");
+                ui.label("set on the 6085 Configuration tab");
+                ui.end_row();
+            }
+            ui.label("Host ID (Ethernet address / serial):");
+            ui.text_edit_singleline(&mut self.host_id_text);
+            ui.end_row();
+            ui.label("");
+            ui.checkbox(&mut self.edit.throttle, "Throttle execution speed");
+            ui.end_row();
+            ui.label("");
+            ui.checkbox(&mut self.edit.start, "Start the system when Dunnock opens");
+            ui.end_row();
+            if self.edit.model == Model::Dandelion {
+                ui.label("");
+                ui.checkbox(&mut self.edit.print_server, "Print-server (LSEP) wakeups");
+                ui.end_row();
+            }
+            ui.label("ROM directory:");
+            ui.horizontal(|ui| {
+                ui.label(self.edit.rom_dir.display().to_string());
+                if ui.button("Browse...").clicked() {
+                    self.pick = Some(Pick::RomDir);
+                    self.dialog.pick_directory();
+                }
+            });
+            ui.end_row();
+        });
+    }
+
+    fn tab_ethernet(&mut self, ui: &mut egui::Ui) {
+        ui.label("Select the network interface to use with Dunnock:");
+        ui.radio_value(&mut self.edit.net_interface, NetInterface::None, "No network adapter");
+        ui.radio_value(&mut self.edit.net_interface, NetInterface::NetHub, "Network adapter to Dodo NetHub");
+        ui.add_enabled_ui(self.edit.net_interface == NetInterface::NetHub, |ui| {
+            egui::Grid::new("hub").num_columns(2).show(ui, |ui| {
+                ui.label("NetHub host:");
+                ui.text_edit_singleline(&mut self.edit.nethub_host);
+                ui.end_row();
+                ui.label("Port:");
+                ui.add(egui::DragValue::new(&mut self.edit.nethub_port).range(1..=65535));
+                ui.end_row();
+            });
+        });
+    }
+
+    fn tab_display(&mut self, ui: &mut egui::Ui) {
+        egui::Grid::new("disp").num_columns(2).show(ui, |ui| {
+            ui.label("Display scale:");
+            egui::ComboBox::from_id_salt("scale").selected_text(format!("{}x", self.edit.display_scale)).show_ui(ui, |ui| {
+                for s in 1..=4 {
+                    ui.selectable_value(&mut self.edit.display_scale, s, format!("{s}x"));
+                }
+            });
+            ui.end_row();
+        });
+        ui.checkbox(&mut self.edit.slow_phosphor, "Slow phosphor simulation");
+        ui.checkbox(&mut self.edit.fullscreen_stretch, "Stretch screen in full-screen mode");
+    }
+
+    fn tab_time(&mut self, ui: &mut egui::Ui) {
+        ui.label("At power up/reset, set the time-of-day clock to:");
+        for m in TodMode::ALL {
+            ui.radio_value(&mut self.edit.tod_mode, m, m.label());
+            match m {
+                TodMode::DateTime => {
+                    ui.add_enabled(self.edit.tod_mode == m, egui::TextEdit::singleline(&mut self.date_time_text).hint_text("YYYY-MM-DD HH:MM:SS"));
+                }
+                TodMode::Date => {
+                    ui.add_enabled(self.edit.tod_mode == m, egui::TextEdit::singleline(&mut self.date_text).hint_text("YYYY-MM-DD"));
+                }
+                _ => {}
+            }
+        }
+        if self.edit.model != Model::Dandelion {
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new("The 6085 has no battery clock: its software asks for the time or gets it from a time server.").weak());
+        }
+    }
+
+    fn tab_daybreak(&mut self, ui: &mut egui::Ui) {
+        ui.label(egui::RichText::new("The settings of the diagnostics' System Configuration Utility. Dunnock writes them to the configuration EEPROM at power-up.").weak());
+        ui.add_space(4.0);
+        // Rigid disk.
+        ui.heading("Rigid disk");
+        let sys = &mut self.edit.daybreak;
+        let current = if sys.disk_auto {
+            "Automatic (from the loaded disk)".to_string()
+        } else {
+            sys.drive_type().map(|d| d.label.to_string()).unwrap_or_else(|| {
+                let (c, h, s) = sys.disk_geometry();
+                format!("Custom: {c} cylinders, {h} heads, {s} sectors")
+            })
+        };
+        egui::ComboBox::from_id_salt("disk").width(360.0).selected_text(current).show_ui(ui, |ui| {
+            if ui.selectable_label(sys.disk_auto, "Automatic (from the loaded disk)").clicked() {
+                sys.disk_auto = true;
+            }
+            for d in sysconfig::DRIVE_TYPES {
+                let on = !sys.disk_auto && sys.drive_type() == Some(d);
+                if ui.selectable_label(on, format!("{}  ({} cyl, {} heads)", d.label, d.cylinders, d.heads)).clicked() {
+                    sys.set_drive_type(d);
+                    sys.disk_auto = false;
+                }
+            }
+        });
+        let mut group = "";
+        for f in FIELDS {
+            if f.group != group {
+                group = f.group;
+                ui.add_space(6.0);
+                ui.heading(group);
+            }
+            ui.horizontal(|ui| {
+                ui.label(format!("{}:", f.label));
+                match f.kind {
+                    Kind::Flag { .. } => {
+                        let mut on = sys.flag(f);
+                        if ui.checkbox(&mut on, "").changed() {
+                            sys.set_flag(f, on);
+                        }
+                    }
+                    Kind::Choice(list) => {
+                        let v = sys.field(f);
+                        let text = list.iter().find(|c| c.0 == v).map(|c| c.2.to_string()).unwrap_or_else(|| format!("({v})"));
+                        egui::ComboBox::from_id_salt(f.key).selected_text(text).show_ui(ui, |ui| {
+                            for c in list {
+                                if ui.selectable_label(v == c.0, c.2).clicked() {
+                                    sys.set_field(f, c.0);
+                                }
+                            }
+                        });
+                    }
+                    Kind::Number => {
+                        let mut v = sys.field(f);
+                        let max = f.mask() >> f.shift;
+                        if ui.add(egui::DragValue::new(&mut v).range(0..=max)).changed() {
+                            sys.set_field(f, v);
+                        }
                     }
                 }
             });
         }
-        canvas.clear();
-        let _ = canvas.copy(&tex, None, None);
-        canvas.present();
-
-        if last_title.elapsed() > Duration::from_millis(250) {
-            last_title = Instant::now();
-            let hint = if captured { "  [Ctrl+Alt releases mouse]" } else { "  [click to capture mouse]" };
-            let _ = canvas.window_mut().set_title(&format!("Dunnock — {}{}", m.status(), hint));
+        ui.add_space(6.0);
+        ui.heading("RAM bad pages");
+        ui.horizontal(|ui| {
+            ui.label("Bad page numbers (up to 26):");
+            ui.text_edit_singleline(&mut self.bad_pages_text);
+        });
+        ui.add_space(6.0);
+        ui.heading("EEPROM image");
+        ui.horizontal(|ui| {
+            let mut use_file = self.edit.eeprom.is_some();
+            ui.checkbox(&mut use_file, "Use an EEPROM image file instead:");
+            if !use_file {
+                self.edit.eeprom = None;
+            }
+            if let Some(p) = &self.edit.eeprom {
+                ui.label(file_name(p));
+            }
+            if ui.button("Browse...").clicked() {
+                self.pick = Some(Pick::Eeprom);
+                self.dialog.pick_file();
+            }
+        });
+        if ui.button("Restore manufacturing defaults").clicked() {
+            let auto = self.edit.daybreak.disk_auto;
+            self.edit.daybreak = sysconfig::SysConfig { disk_auto: auto, ..Default::default() };
+            self.bad_pages_text.clear();
         }
     }
-    m.shutdown();
 }
 
-fn map_button(b: SdlButton) -> Option<MouseButton> {
-    match b {
-        SdlButton::Left => Some(MouseButton::Left),
-        SdlButton::Middle => Some(MouseButton::Middle),
-        SdlButton::Right => Some(MouseButton::Right),
-        _ => None,
+impl eframe::App for App {
+    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = &root.ctx().clone();
+        self.handle_console(ctx);
+        self.input(ctx);
+        self.tick();
+        if let Some(size) = self.pending_resize.take() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        }
+
+        // File dialog.
+        self.dialog.update(ctx);
+        if let Some(path) = self.dialog.take_picked() {
+            if let Some(p) = self.pick.take() {
+                self.picked(p, path);
+            }
+        }
+
+        if !self.fullscreen {
+            egui::Panel::top("menu").show(root, |ui| self.menu_bar(ui, ctx));
+            egui::Panel::bottom("status").show(root, |ui| {
+                ui.horizontal(|ui| {
+                    let mp = self.machine.as_ref().and_then(|m| m.mp_code());
+                    let mp_text = match (mp, self.cfg.model) {
+                        (None, _) => "MP: ----".to_string(),
+                        (Some(v), Model::Dandelion) => format!("MP: {v:04}"),
+                        (Some(v), _) => format!("MP: {v:04x}"),
+                    };
+                    ui.monospace(mp_text);
+                    ui.separator();
+                    let state = if let Some(e) = &self.error {
+                        format!("Cannot start: {e}")
+                    } else if self.running {
+                        format!("System is running ({:.0}%).", self.speed * 100.0)
+                    } else {
+                        "System is stopped.".to_string()
+                    };
+                    ui.label(state);
+                    ui.separator();
+                    ui.label(if self.captured { "Mouse captured. Press Alt to release." } else { "Click on the display to capture the mouse." });
+                    if let Some((msg, t)) = &self.message {
+                        if t.elapsed() < Duration::from_secs(8) {
+                            ui.separator();
+                            ui.label(egui::RichText::new(msg).strong());
+                        }
+                    }
+                });
+            });
+        }
+
+        // The display.
+        let frame_ns = self.machine.as_ref().map(|m| m.now_ns() / 16_000_000).unwrap_or(0);
+        if frame_ns != self.last_frame_ns || self.tex.is_none() {
+            self.last_frame_ns = frame_ns;
+            if let Some(m) = self.machine.as_mut() {
+                m.refresh_display();
+            }
+            self.update_texture(ctx);
+        }
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(egui::Color32::from_gray(48))).show(root, |ui| {
+            let avail = ui.available_size();
+            if let Some(tex) = &self.tex {
+                let ts = tex.size_vec2();
+                let size = if self.fullscreen && self.cfg.fullscreen_stretch {
+                    avail
+                } else {
+                    let s = (avail.x / ts.x).min(avail.y / ts.y);
+                    let s = if self.fullscreen || s < 1.0 { s } else { s.floor().min(self.cfg.display_scale as f32).max(1.0) };
+                    ts * s
+                };
+                let resp = ui.centered_and_justified(|ui| ui.add(egui::Image::new((tex.id(), size)).sense(egui::Sense::click()))).inner;
+                if resp.clicked() && !self.captured && self.running {
+                    self.set_capture(ctx, true);
+                }
+            } else if let Some(e) = &self.error {
+                ui.centered_and_justified(|ui| ui.label(egui::RichText::new(e).color(egui::Color32::WHITE)));
+            }
+        });
+
+        if self.config_open {
+            self.config_window(ctx);
+        }
+        if let Some((msg, _)) = &self.confirm {
+            let msg = msg.clone();
+            let mut answer = None;
+            egui::Window::new("Dunnock").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                ui.label(msg);
+                ui.horizontal(|ui| {
+                    if ui.button("Yes").clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button("No").clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+            if let Some(a) = answer {
+                let (_, f) = self.confirm.take().unwrap();
+                if a {
+                    f(self);
+                }
+            }
+        }
+        if self.about_open {
+            egui::Window::new("About Dunnock").open(&mut self.about_open).collapsible(false).show(ctx, |ui| {
+                ui.heading("Dunnock");
+                ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+                ui.label("An emulator for the Xerox 8010 (Dandelion) and 6085 (Daybreak) workstations.");
+            });
+        }
+        if self.fullscreen && ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+            self.fullscreen = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
+
+        if self.running {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(m) = self.machine.as_mut() {
+            m.shutdown();
+        }
     }
 }
 
+fn file_name(p: &std::path::Path) -> String {
+    p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
+}
+
+/// Host key (by position, US layout) to Dunnock key.
+fn map_key(k: egui::Key) -> Option<Key> {
+    use egui::Key as E;
+    Some(match k {
+        E::A => Key::A, E::B => Key::B, E::C => Key::C, E::D => Key::D, E::E => Key::E, E::F => Key::F,
+        E::G => Key::G, E::H => Key::H, E::I => Key::I, E::J => Key::J, E::K => Key::K, E::L => Key::L,
+        E::M => Key::M, E::N => Key::N, E::O => Key::O, E::P => Key::P, E::Q => Key::Q, E::R => Key::R,
+        E::S => Key::S, E::T => Key::T, E::U => Key::U, E::V => Key::V, E::W => Key::W, E::X => Key::X,
+        E::Y => Key::Y, E::Z => Key::Z,
+        E::Num0 => Key::Num0, E::Num1 => Key::Num1, E::Num2 => Key::Num2, E::Num3 => Key::Num3, E::Num4 => Key::Num4,
+        E::Num5 => Key::Num5, E::Num6 => Key::Num6, E::Num7 => Key::Num7, E::Num8 => Key::Num8, E::Num9 => Key::Num9,
+        E::Minus => Key::Minus, E::Equals | E::Plus => Key::Equals, E::OpenBracket => Key::LBracket, E::CloseBracket => Key::RBracket,
+        E::Semicolon => Key::Semicolon, E::Quote => Key::Quote, E::Backtick => Key::Backquote, E::Backslash => Key::Backslash,
+        E::Comma => Key::Comma, E::Period => Key::Period, E::Slash => Key::Slash, E::Space => Key::Space,
+        E::Enter => Key::Return, E::Backspace => Key::Backspace, E::Tab => Key::Tab, E::Escape => Key::Escape,
+        E::F1 => Key::F1, E::F2 => Key::F2, E::F3 => Key::F3, E::F4 => Key::F4, E::F5 => Key::F5, E::F6 => Key::F6,
+        E::F7 => Key::F7, E::F8 => Key::F8, E::F9 => Key::F9, E::F10 => Key::F10, E::F11 => Key::F11, E::F12 => Key::F12,
+        E::ArrowUp => Key::Up, E::ArrowDown => Key::Down, E::ArrowLeft => Key::Left, E::ArrowRight => Key::Right,
+        E::Home => Key::Home, E::End => Key::End, E::PageUp => Key::PageUp, E::PageDown => Key::PageDown,
+        E::Insert => Key::Insert, E::Delete => Key::Delete,
+        _ => return None,
+    })
+}
+
+/// A square-wave beeper on the default audio output, if there is one.
+fn start_audio(freq: Arc<AtomicU32>) -> Option<cpal::Stream> {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    let host = cpal::default_host();
+    let dev = host.default_output_device()?;
+    let cfg = dev.default_output_config().ok()?;
+    let rate = cfg.sample_rate() as f32;
+    let channels = cfg.channels() as usize;
+    let mut phase = 0.0f32;
+    let stream = dev
+        .build_output_stream(
+            cfg.into(),
+            move |data: &mut [f32], _| {
+                let f = f32::from_bits(freq.load(Ordering::Relaxed));
+                for frame in data.chunks_mut(channels) {
+                    let v = if f > 0.0 {
+                        phase = (phase + f / rate) % 1.0;
+                        if phase < 0.5 { 0.15 } else { -0.15 }
+                    } else {
+                        0.0
+                    };
+                    frame.iter_mut().for_each(|s| *s = v);
+                }
+            },
+            |_| {},
+            None,
+        )
+        .ok()?;
+    stream.play().ok()?;
+    Some(stream)
+}

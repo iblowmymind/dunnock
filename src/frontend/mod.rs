@@ -1,4 +1,4 @@
-//! Front ends: a window (minifb) and a line-oriented control console that
+//! Front ends: a window (egui) and a line-oriented control console that
 //! works with or without a window.
 
 pub mod console;
