@@ -220,6 +220,7 @@ pub struct Rdc {
     xfer_l6: u16,
     xfer_index: u32,
     pub ops: u64,
+    pub log: bool,
 }
 
 impl Default for Rdc {
@@ -257,6 +258,7 @@ impl Rdc {
             xfer_l6: 0,
             xfer_index: 0,
             ops: 0,
+            log: std::env::var("DUNNOCK_RDC_LOG").is_ok(),
         }
     }
 
@@ -473,6 +475,9 @@ impl Rdc {
             self.dob[17] = ((ns << 8) | (track % HEADS)) as u16;
         }
         self.status = if error { 0xc2 } else { 0x42 };
+        if self.log {
+            eprintln!("RDC op={op} chs={cyl}/{head}/{sector} n={want} -> {}  dob={:04x?}", if error { "ERR" } else { "ok" }, &self.dob[..]);
+        }
     }
 
     fn start_stream(&mut self, op: u16, cyl: usize, head: usize, sector: usize, sectors: usize) {

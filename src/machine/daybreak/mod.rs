@@ -111,9 +111,12 @@ impl Io {
             self.pic_slave.lower_irq(2);
         }
         self.prev_rdc_dma = d;
+        // The cascade and internal-controller inputs behave as levels.
+        let lv = |p: &mut I8259, line: u8, high: bool| if high { p.raise_irq(line) } else { p.lower_irq(line) };
         self.pic_master.set_irq_line(3, self.kbd.rx_ready());
-        self.pic_master.set_irq_line(5, self.pic_slave.has_pending().is_some());
-        self.pic_master.set_irq_line(6, pcb.slave_int_pending());
+        let sp = self.pic_slave.has_pending().is_some();
+        lv(&mut self.pic_master, 5, sp);
+        lv(&mut self.pic_master, 6, pcb.slave_int_pending());
     }
 
     fn host_prom_read(&self, port: u16) -> u8 {
@@ -418,6 +421,11 @@ pub struct Daybreak {
     last_render: Option<Instant>,
     dirty_frame: bool,
     trace_from: Option<u64>,
+    /// A floppy waiting to be inserted (disk changes leave the drive empty briefly).
+    pending_floppy: Option<(u64, FloppyImage)>,
+    last_cursor: [u16; 16],
+    watch_pcs: Vec<u32>,
+    dumped: bool,
 }
 
 impl Daybreak {
@@ -502,6 +510,10 @@ impl Daybreak {
             mouse_dy: 0,
             last_render: None,
             dirty_frame: true,
+            pending_floppy: None,
+            last_cursor: [0; 16],
+            dumped: false,
+            watch_pcs: std::env::var("DUNNOCK_WATCH_PC").map(|v| v.split(',').filter_map(|x| u32::from_str_radix(x, 16).ok()).collect()).unwrap_or_default(),
             trace_from: std::env::var("DUNNOCK_TRACE_IO").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| (s * 1e9) as u64),
         };
         // Boot-device keys are held down from shortly after power-on, as an
@@ -516,6 +528,14 @@ impl Daybreak {
     /// One IOP instruction plus the CP cycles and device time it covers.
     #[inline]
     pub fn step(&mut self) -> u32 {
+        if !self.watch_pcs.is_empty() {
+            let pc = self.iop.pc();
+            if self.watch_pcs.contains(&pc) {
+                let sp = ((self.iop.sregs[2] as u32) << 4) + self.iop.regs[4] as u32;
+                let st: Vec<String> = (0..6).map(|i| format!("{:04x}", self.io.mem.read8(sp + 2 * i) as u16 | (self.io.mem.read8(sp + 2 * i + 1) as u16) << 8)).collect();
+                eprintln!("[{:.4}s] PC {pc:05x} AX={:04x} BX={:04x} CX={:04x} DX={:04x} DI={:04x} stack {}", self.now_ns as f64 / 1e9, self.iop.regs[0], self.iop.regs[3], self.iop.regs[1], self.iop.regs[2], self.iop.regs[7], st.join(" "));
+            }
+        }
         if let Some(t) = self.trace_from {
             if self.now_ns >= t {
                 self.io.trace_io = true;
@@ -630,6 +650,24 @@ impl Machine for Daybreak {
 
     fn run_for(&mut self, ns: u64) {
         self.debt += ns as i64;
+        if let Ok(spec) = std::env::var("DUNNOCK_DUMP_MEM") {
+            // "SECONDS:PATH" -- dump IOP SRAM and DRAM once.
+            if let Some((t, p)) = spec.split_once(':') {
+                let t: f64 = t.parse().unwrap_or(0.0);
+                if !self.dumped && self.now_ns as f64 / 1e9 >= t {
+                    self.dumped = true;
+                    let _ = std::fs::write(format!("{p}.sram"), &self.io.mem.sram);
+                    let _ = std::fs::write(format!("{p}.dram"), &self.io.mem.dram);
+                    eprintln!("dumped memory at {:.3}s", self.now_ns as f64 / 1e9);
+                }
+            }
+        }
+        if let Some((at, _)) = &self.pending_floppy {
+            if self.now_ns >= *at {
+                let (_, img) = self.pending_floppy.take().unwrap();
+                self.io.fdc.set_disk(Some(img));
+            }
+        }
         while self.debt > 0 {
             self.pump_input();
             let c = self.step();
@@ -681,9 +719,11 @@ impl Machine for Daybreak {
             Some(p) => Some(FloppyImage::load(p)?),
             None => None,
         };
-        if let Some(mut old) = self.io.fdc.set_disk(new) {
+        // Eject now; the new disk goes in three seconds later, as an operator would.
+        if let Some(mut old) = self.io.fdc.set_disk(None) {
             old.save_if_modified()?;
         }
+        self.pending_floppy = new.map(|img| (self.now_ns + 3_000_000_000, img));
         Ok(())
     }
 
@@ -698,18 +738,36 @@ impl Machine for Daybreak {
 
     fn status(&self) -> String {
         format!(
-            "6085  LED {:04x}  CP {}M uinstr{}  IOP {:04x}:{:04x}  disk ops {}",
+            "6085  MP {:04x}  DCtl {:02x}  CP {}M uinstr{}  IOP {:04x}:{:04x}  disk ops {}  PIC m irr/isr/imr {:02x}/{:02x}/{:02x} s {:02x}/{:02x}/{:02x}",
             self.io.led,
+            self.io.display.control(),
             self.cp.instructions / 1_000_000,
             if self.cp.running() { "" } else { " (halted)" },
             self.iop.sregs[crate::cpu::i80186::CS],
             self.iop.ip,
-            self.io.rdc.ops
+            self.io.rdc.ops,
+            self.io.pic_master.irr(), self.io.pic_master.isr(), self.io.pic_master.imr(),
+            self.io.pic_slave.irr(), self.io.pic_slave.isr(), self.io.pic_slave.imr()
         )
     }
 
     fn take_tty_output(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.io.diag_uart)
+        let mut v = std::mem::take(&mut self.io.diag_uart);
+        if std::env::var("DUNNOCK_SHOW_CURSOR").is_ok() {
+            let rows = self.io.display.cursor_rows();
+            if rows != self.last_cursor {
+                self.last_cursor = rows;
+                let mut t = format!("[{:.3}s] cursor sprite:\n", self.now_ns as f64 / 1e9);
+                for r in rows {
+                    for b in 0..16 {
+                        t.push(if r & (0x8000 >> b) != 0 { '#' } else { '.' });
+                    }
+                    t.push('\n');
+                }
+                v.extend_from_slice(t.as_bytes());
+            }
+        }
+        v
     }
 
     fn reset(&mut self) {

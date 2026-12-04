@@ -34,6 +34,7 @@ headless / testing:
   --shot-every S     also write PATH.<n>.png every S emulated seconds
   --type TEXT@T      type TEXT at emulated time T seconds (repeatable; \\n = Return)
   --key NAME@T       press and release key NAME at time T (repeatable)
+  --swap PATH@T      change the floppy at time T (repeatable)
   --print-mp         log maintenance-panel code changes
 ";
 
@@ -45,6 +46,7 @@ struct Script {
 enum Action {
     Type(String),
     Key(Key),
+    Floppy(String),
 }
 
 fn parse_at(s: &str) -> Option<(String, f64)> {
@@ -123,6 +125,10 @@ fn main() {
                 let (t, at) = parse_at(&need(&mut i)).expect("--type TEXT@SECONDS");
                 script.push(Script { at, action: Action::Type(t.replace("\\n", "\n")) });
             }
+            "--swap" => {
+                let (p, at) = parse_at(&need(&mut i)).expect("--swap PATH@SECONDS");
+                script.push(Script { at, action: Action::Floppy(p) });
+            }
             "--key" => {
                 let (k, at) = parse_at(&need(&mut i)).expect("--key NAME@SECONDS");
                 let key = Key::from_name(&k).unwrap_or_else(|| panic!("unknown key {k}"));
@@ -178,13 +184,41 @@ fn run_headless(
     let mut shot_n = 0;
     let mut pending: std::collections::VecDeque<(Key, bool)> = Default::default();
     let mut si = 0;
-    while m.now_ns() < end {
+    let cmds = dunnock::frontend::console::spawn_stdin();
+    let end = if seconds <= 0.0 { u64::MAX } else { end };
+    'outer: while m.now_ns() < end {
+        while let Ok(c) = cmds.try_recv() {
+            match c {
+                dunnock::frontend::console::Command::Quit => break 'outer,
+                dunnock::frontend::console::Command::Type(t) => script.push(Script { at: m.now_ns() as f64 / 1e9, action: Action::Type(t) }),
+                dunnock::frontend::console::Command::Key(k) => match Key::from_name(&k) {
+                    Some(k) => script.push(Script { at: m.now_ns() as f64 / 1e9, action: Action::Key(k) }),
+                    None => eprintln!("unknown key {k}"),
+                },
+                dunnock::frontend::console::Command::Screenshot(p) => {
+                    m.refresh_display();
+                    if let Err(e) = std::fs::write(&p, m.framebuffer().to_png()) {
+                        eprintln!("screenshot: {e}");
+                    }
+                    eprintln!("[{:.1}s] screenshot {p}  {}", m.now_ns() as f64 / 1e9, m.status());
+                }
+                other => {
+                    dunnock::frontend::console::apply(m, other);
+                }
+            }
+            script.sort_by(|a, b| a.at.partial_cmp(&b.at).unwrap());
+        }
         let t = m.now_ns();
         while si < script.len() && (script[si].at * 1e9) as u64 <= t {
             match &script[si].action {
                 Action::Key(k) => {
                     pending.push_back((*k, true));
                     pending.push_back((*k, false));
+                }
+                Action::Floppy(p) => {
+                    if let Err(e) = m.insert_floppy(Some(std::path::Path::new(p))) {
+                        eprintln!("floppy {p}: {e}");
+                    }
                 }
                 Action::Type(s) => {
                     for c in s.chars() {
@@ -213,7 +247,7 @@ fn run_headless(
         if print_mp {
             let mp = m.mp_code();
             if mp != last_mp {
-                println!("[{:9.3}s] MP {}", m.now_ns() as f64 / 1e9, mp.map(|v| format!("{v:04}")).unwrap_or("----".into()));
+                println!("[{:9.3}s] MP {}", m.now_ns() as f64 / 1e9, mp.map(|v| if m.name().contains("6085") { format!("{v:04x}") } else { format!("{v:04}") }).unwrap_or("----".into()));
                 last_mp = mp;
             }
         }

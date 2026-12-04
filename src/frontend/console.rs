@@ -8,6 +8,8 @@
 //! status           print machine status         quit            save disks and exit
 //! ```
 
+use crate::input::Key;
+use crate::machine::Machine;
 use std::io::BufRead;
 use std::sync::mpsc::{channel, Receiver};
 use std::thread;
@@ -64,4 +66,54 @@ pub fn spawn_stdin() -> Receiver<Command> {
         }
     });
     rx
+}
+
+/// Apply a console command; returns false to quit.
+pub fn apply(m: &mut dyn Machine, c: Command) -> bool {
+    match c {
+        Command::Floppy(p) => {
+            if let Err(e) = m.insert_floppy(Some(std::path::Path::new(&p))) {
+                eprintln!("floppy: {e}");
+            }
+        }
+        Command::Eject => {
+            let _ = m.insert_floppy(None);
+        }
+        Command::Type(t) => {
+            for ch in t.chars() {
+                if let Some((k, shift)) = Key::from_char(ch) {
+                    if shift {
+                        m.key(Key::LShift, true);
+                        m.run_for(20_000_000);
+                    }
+                    m.key(k, true);
+                    m.run_for(30_000_000);
+                    m.key(k, false);
+                    m.run_for(20_000_000);
+                    if shift {
+                        m.key(Key::LShift, false);
+                        m.run_for(20_000_000);
+                    }
+                }
+            }
+        }
+        Command::Key(name) => match Key::from_name(&name) {
+            Some(k) => {
+                m.key(k, true);
+                m.run_for(50_000_000);
+                m.key(k, false);
+            }
+            None => eprintln!("unknown key {name}"),
+        },
+        Command::Screenshot(p) => {
+            m.refresh_display();
+            if let Err(e) = std::fs::write(&p, m.framebuffer().to_png()) {
+                eprintln!("screenshot: {e}");
+            }
+        }
+        Command::Reset => m.reset(),
+        Command::Status => eprintln!("{}", m.status()),
+        Command::Quit => return false,
+    }
+    true
 }

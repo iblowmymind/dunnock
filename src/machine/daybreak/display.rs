@@ -81,6 +81,10 @@ impl Display {
         }
     }
 
+    pub fn control(&self) -> u8 {
+        self.reg[R_CONTROL]
+    }
+
     pub fn video_enabled(&self) -> bool {
         self.reg[R_CONTROL] & 0x02 != 0
     }
@@ -166,7 +170,10 @@ impl Display {
             }
         }
         // Hardware cursor, combined through the mix function.
-        let mix = self.mix();
+        let mut mix = self.mix();
+        if std::env::var("DUNNOCK_FORCE_MIX").is_ok() {
+            mix = 0xc;
+        }
         let mixpix = |v: u8, c: u8| (mix >> ((v << 1) | c)) & 1;
         let (cx, cy) = self.cursor_pos();
         let rows = self.cursor_rows();

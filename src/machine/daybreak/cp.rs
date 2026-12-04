@@ -224,6 +224,9 @@ impl DaybreakCp {
     /// IOP write of the control/status register (port 0xB0): b9 = run (Halt'),
     /// b8 = ring the IOP->CP doorbell.
     pub fn write_cs_reg(&mut self, v: u16) {
+        if std::env::var("DUNNOCK_CP_EVENTS").is_ok() && (v & 0x0200 != 0) != self.run {
+            eprintln!("CP run bit -> {}  (instr {})", v & 0x0200 != 0, self.instructions);
+        }
         self.run = v & 0x0200 != 0;
         if v & 0x0100 != 0 {
             self.mint = true;
@@ -232,6 +235,9 @@ impl DaybreakCp {
 
     /// The IOP's reset line for the Mesa processor.
     pub fn set_reset(&mut self, asserted: bool) {
+        if std::env::var("DUNNOCK_CP_EVENTS").is_ok() {
+            eprintln!("CP reset line {}  (instr {})", if asserted { "ASSERTED" } else { "released" }, self.instructions);
+        }
         if asserted && !self.reset_held {
             self.reset();
         }
