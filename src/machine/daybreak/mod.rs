@@ -905,6 +905,11 @@ impl Machine for Daybreak {
 
     fn run_for(&mut self, ns: u64) {
         self.debt += ns as i64;
+        // Rigid-disk sectors are written through as they are written; a
+        // changed floppy is written back at most a second later.
+        if let Some(d) = self.io.fdc.disk.as_mut() {
+            d.flush_due();
+        }
         if let Ok(spec) = std::env::var("DUNNOCK_DUMP_MEM") {
             // "SECONDS:PATH" -- dump IOP SRAM and DRAM once.
             if let Some((t, p)) = spec.split_once(':') {

@@ -316,6 +316,8 @@ impl Machine for Dandelion {
         while self.iop_debt > 0 {
             self.iop_debt -= self.step() as i64;
         }
+        self.dev.disk.drive.flush_due();
+        self.dev.fdc.flush_due();
     }
 
     fn now_ns(&self) -> u64 {

@@ -100,6 +100,9 @@ pub struct FloppyImage {
     pub tracks: Vec<[Option<Track>; 2]>,
     pub write_protected: bool,
     pub modified: bool,
+    /// When the image was last written back while running.
+    last_flush: Option<std::time::Instant>,
+    flush_failed: bool,
 }
 
 impl FloppyImage {
@@ -110,6 +113,8 @@ impl FloppyImage {
             tracks: (0..cylinders).map(|_| [None, None]).collect(),
             write_protected: false,
             modified: false,
+            last_flush: None,
+            flush_failed: false,
         }
     }
 
@@ -165,6 +170,24 @@ impl FloppyImage {
         fs::rename(&tmp, &self.path)?;
         self.modified = false;
         Ok(())
+    }
+
+    /// Write the image back if it changed and a second has passed since the
+    /// last write-back; called from the run loop, so a crash loses at most
+    /// the last second's floppy writes.
+    pub fn flush_due(&mut self) {
+        if !self.modified || self.write_protected || self.flush_failed {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if self.last_flush.is_some_and(|t| now.duration_since(t) < std::time::Duration::from_secs(1)) {
+            return;
+        }
+        self.last_flush = Some(now);
+        if let Err(e) = self.save_if_modified() {
+            eprintln!("floppy {}: write-back failed ({e}); it will be saved on eject or exit", self.path.display());
+            self.flush_failed = true;
+        }
     }
 
     pub fn to_imd(&self) -> Vec<u8> {

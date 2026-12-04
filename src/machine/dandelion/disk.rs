@@ -6,13 +6,21 @@
 //! every cylinder, 5325 words per track, each word stored as 3 little-endian
 //! bytes: data in the low 16 bits, flags (0x1 = address mark, 0x2 = CRC) in the
 //! top byte.
+//!
+//! Changed tracks are written back to the image file while the machine runs
+//! (at most a quarter second after the change), not only at exit, so a crash
+//! loses at most the last moment's writes.
 
 use super::cp::T_DISK;
 use super::Ev;
 use crate::sched::Scheduler;
 use std::fs;
-use std::io;
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// How long changed tracks may stay only in memory.
+const FLUSH_EVERY: Duration = Duration::from_millis(250);
 
 pub const WORDS_PER_TRACK: usize = 5325;
 /// Time for one word to pass under the head (27 CP cycles, ~3.6 us).
@@ -59,6 +67,14 @@ pub struct Sa1000Drive {
     direction_in: bool,
     dest_cylinder: usize,
     pub dirty: bool,
+    /// Tracks changed since the last flush (flag per track, and their list).
+    track_dirty: Vec<bool>,
+    dirty_list: Vec<usize>,
+    /// The file holds this pack in full, so tracks can be written in place.
+    in_place: bool,
+    file: Option<fs::File>,
+    last_flush: Instant,
+    flush_failed: bool,
 }
 
 impl Default for Sa1000Drive {
@@ -88,7 +104,21 @@ impl Sa1000Drive {
             direction_in: false,
             dest_cylinder: 0,
             dirty: false,
+            track_dirty: vec![false; c * h],
+            dirty_list: Vec::new(),
+            in_place: false,
+            file: None,
+            last_flush: Instant::now(),
+            flush_failed: false,
         }
+    }
+
+    fn new_tracks(&mut self, in_place: bool) {
+        self.track_dirty = vec![false; self.cylinders * self.heads];
+        self.dirty_list.clear();
+        self.in_place = in_place;
+        self.file = None;
+        self.flush_failed = false;
     }
 
     pub fn reset(&mut self) {
@@ -109,6 +139,7 @@ impl Sa1000Drive {
         self.tracks = vec![0; c * h * WORDS_PER_TRACK];
         self.path = Some(path.to_path_buf());
         self.dirty = true;
+        self.new_tracks(false);
     }
 
     /// Install a pack's track words (cylinder-major, then head).
@@ -121,6 +152,7 @@ impl Sa1000Drive {
         self.tracks = tracks;
         self.path = Some(path.to_path_buf());
         self.dirty = true;
+        self.new_tracks(false);
     }
 
     /// The words of one track.
@@ -156,6 +188,7 @@ impl Sa1000Drive {
         self.tracks = tracks;
         self.path = Some(path.to_path_buf());
         self.dirty = false;
+        self.new_tracks(true);
         Ok(())
     }
 
@@ -169,11 +202,59 @@ impl Sa1000Drive {
         for &w in &self.tracks {
             out.extend_from_slice(&[w as u8, (w >> 8) as u8, (w >> 16) as u8]);
         }
+        self.file = None;
         let tmp = path.with_extension("tmp-save");
         fs::write(&tmp, out)?;
         fs::rename(&tmp, &path)?;
         self.dirty = false;
+        for t in self.dirty_list.drain(..) {
+            self.track_dirty[t] = false;
+        }
+        self.in_place = true;
         Ok(())
+    }
+
+    /// Write the changed tracks to the image file (the whole pack the first
+    /// time, for a new one).
+    pub fn flush(&mut self) -> io::Result<()> {
+        if !self.dirty || self.kind == DriveType::None {
+            return Ok(());
+        }
+        let Some(path) = self.path.clone() else { return Ok(()) };
+        if !self.in_place {
+            return self.save();
+        }
+        if self.file.is_none() {
+            self.file = Some(fs::OpenOptions::new().write(true).open(&path)?);
+        }
+        let f = self.file.as_mut().unwrap();
+        let mut buf = Vec::with_capacity(WORDS_PER_TRACK * 3);
+        for &t in &self.dirty_list {
+            buf.clear();
+            for &w in &self.tracks[t * WORDS_PER_TRACK..(t + 1) * WORDS_PER_TRACK] {
+                buf.extend_from_slice(&[w as u8, (w >> 8) as u8, (w >> 16) as u8]);
+            }
+            f.seek(SeekFrom::Start(1 + (t * WORDS_PER_TRACK * 3) as u64))?;
+            f.write_all(&buf)?;
+        }
+        for t in self.dirty_list.drain(..) {
+            self.track_dirty[t] = false;
+        }
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// Flush if tracks have waited long enough; called from the run loop.
+    pub fn flush_due(&mut self) {
+        if !self.dirty || self.flush_failed || self.last_flush.elapsed() < FLUSH_EVERY {
+            return;
+        }
+        self.last_flush = Instant::now();
+        if let Err(e) = self.flush() {
+            eprintln!("rigid disk: writing to the pack failed ({e}); it will be saved at exit");
+            self.flush_failed = true;
+            self.file = None;
+        }
     }
 
     pub fn ready(&self) -> bool {
@@ -205,6 +286,11 @@ impl Sa1000Drive {
         let i = self.idx();
         self.tracks[i] = w;
         self.dirty = true;
+        let t = i / WORDS_PER_TRACK;
+        if !self.track_dirty[t] {
+            self.track_dirty[t] = true;
+            self.dirty_list.push(t);
+        }
     }
 
     /// Advance one word; returns true if a buffered seek should start now.
@@ -600,5 +686,30 @@ impl ShugartController {
         if wk {
             *wake |= 1 << T_DISK;
         }
+    }
+}
+
+#[cfg(test)]
+mod write_back_tests {
+    use super::*;
+
+    #[test]
+    fn changed_tracks_reach_the_file_before_exit() {
+        let p = std::env::temp_dir().join(format!("dunnock-sa1000-{}.dsk", std::process::id()));
+        let _ = fs::remove_file(&p);
+        let mut d = Sa1000Drive::new();
+        d.new_pack(DriveType::Sa1004, &p);
+        d.flush().unwrap(); // a new pack is written whole
+        d.cylinder = 3;
+        d.head = 1;
+        d.word_index = 100;
+        d.write(0x1_2345);
+        assert!(d.dirty);
+        d.flush().unwrap();
+        assert!(!d.dirty);
+        let mut e = Sa1000Drive::new();
+        e.load(&p).unwrap();
+        assert_eq!(e.track_words(3, 1)[100], 0x1_2345);
+        let _ = fs::remove_file(&p);
     }
 }

@@ -16,10 +16,15 @@
 //! raw images (geometry from their size) and Doovke-style packs (raw image
 //! plus `.labels` / `.formatted` side files) are read too; the latter are
 //! written back in their own format.
+//!
+//! Writes go through to the pack file as they happen (each sector's data,
+//! label and formatted bit at their place in the file), so a crash loses
+//! nothing; a pack in an older layout is first rewritten once in the
+//! current one.
 
 use super::memory::IopMemory;
 use std::fs;
-use std::io;
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 pub const SECTOR_BYTES: usize = 512;
@@ -83,6 +88,25 @@ pub struct RigidDrive {
     pub path: Option<PathBuf>,
     sidecars: bool,
     pub dirty: bool,
+    /// The file already has the current layout, so sectors can be written in place.
+    in_place: bool,
+    writer: Option<Writer>,
+    /// Writing through failed once; fall back to saving at exit.
+    write_through_failed: bool,
+}
+
+/// Open handles for writing sectors in place.
+struct Writer {
+    main: fs::File,
+    labels: Option<fs::File>,
+    bits: Option<fs::File>,
+    labels_off: u64,
+    bits_off: u64,
+}
+
+fn put(f: &mut fs::File, off: u64, b: &[u8]) -> io::Result<()> {
+    f.seek(SeekFrom::Start(off))?;
+    f.write_all(b)
 }
 
 impl Default for RigidDrive {
@@ -103,6 +127,9 @@ impl RigidDrive {
             path: None,
             sidecars: false,
             dirty: false,
+            in_place: false,
+            writer: None,
+            write_through_failed: false,
         }
     }
 
@@ -190,6 +217,7 @@ impl RigidDrive {
         let trailer_len = total * LABEL_WORDS * 2 + total.div_ceil(8);
         match trailer_at {
             Some(mut p) if d.len() >= p + trailer_len => {
+                drive.in_place = &d[nbytes..nbytes + 16] == TRAILER_V3;
                 for i in 0..total * LABEL_WORDS {
                     drive.labels[i] = u16::from_be_bytes([d[p], d[p + 1]]);
                     p += 2;
@@ -252,11 +280,98 @@ impl RigidDrive {
             out.extend_from_slice(&labels);
             out.extend_from_slice(&bits);
         }
+        self.writer = None;
         let tmp = path.with_extension("tmp-save");
         fs::write(&tmp, out)?;
         fs::rename(&tmp, &path)?;
         self.dirty = false;
+        self.in_place = true;
         Ok(())
+    }
+
+    /// Open the pack for in-place writes, rewriting it in the current layout
+    /// first if needed.  False if there is no file or it cannot be written.
+    fn writer(&mut self) -> Option<&mut Writer> {
+        if self.write_through_failed || self.path.is_none() {
+            return None;
+        }
+        if self.writer.is_none() {
+            let r = (|| -> io::Result<Writer> {
+                if !self.in_place {
+                    self.dirty = true;
+                    self.save()?;
+                }
+                let path = self.path.clone().unwrap();
+                let open = |p: &Path| fs::OpenOptions::new().write(true).open(p);
+                let total = self.geom.total_sectors() as u64;
+                Ok(if self.sidecars {
+                    Writer {
+                        main: open(&path)?,
+                        labels: Some(open(&side(&path, "labels"))?),
+                        bits: Some(open(&side(&path, "formatted"))?),
+                        labels_off: 0,
+                        bits_off: 0,
+                    }
+                } else {
+                    let labels_off = self.geom.data_bytes() as u64 + 16 + 6;
+                    Writer {
+                        main: open(&path)?,
+                        labels: None,
+                        bits: None,
+                        labels_off,
+                        bits_off: labels_off + total * LABEL_WORDS as u64 * 2,
+                    }
+                })
+            })();
+            match r {
+                Ok(w) => self.writer = Some(w),
+                Err(e) => {
+                    eprintln!("rigid disk: cannot write through to the pack ({e}); it will be saved at exit");
+                    self.write_through_failed = true;
+                    return None;
+                }
+            }
+        }
+        self.writer.as_mut()
+    }
+
+    /// Write sector `p` (data, label, formatted bit) to the pack file.
+    fn persist(&mut self, p: usize) {
+        let data = self.data[p * SECTOR_BYTES..(p + 1) * SECTOR_BYTES].to_vec();
+        let mut label = Vec::with_capacity(LABEL_WORDS * 2);
+        for w in &self.labels[p * LABEL_WORDS..(p + 1) * LABEL_WORDS] {
+            label.extend_from_slice(&w.to_be_bytes());
+        }
+        let base = p & !7;
+        let mut bits = 0u8;
+        for s in base..(base + 8).min(self.formatted.len()) {
+            if self.formatted[s] {
+                bits |= 1 << (s - base);
+            }
+        }
+        let Some(w) = self.writer() else {
+            self.dirty = true;
+            return;
+        };
+        let r = (|| -> io::Result<()> {
+            put(&mut w.main, (p * SECTOR_BYTES) as u64, &data)?;
+            let lo = w.labels_off + (p * LABEL_WORDS * 2) as u64;
+            put(w.labels.as_mut().unwrap_or(&mut w.main), lo, &label)?;
+            let bo = w.bits_off + (p >> 3) as u64;
+            match w.bits.as_mut() {
+                Some(f) => put(f, bo, &[bits]),
+                None => put(&mut w.main, bo, &[bits]),
+            }
+        })();
+        match r {
+            Ok(()) => {}
+            Err(e) => {
+                eprintln!("rigid disk: write-through failed ({e}); the pack will be saved at exit");
+                self.writer = None;
+                self.write_through_failed = true;
+                self.dirty = true;
+            }
+        }
     }
 
     #[inline]
@@ -286,7 +401,7 @@ impl RigidDrive {
             self.labels[p * LABEL_WORDS..(p + 1) * LABEL_WORDS].copy_from_slice(&l[..LABEL_WORDS]);
         }
         self.formatted[p] = true;
-        self.dirty = true;
+        self.persist(p);
     }
     pub fn format(&mut self, p: usize) {
         if p >= self.formatted.len() {
@@ -295,7 +410,7 @@ impl RigidDrive {
         self.data[p * SECTOR_BYTES..(p + 1) * SECTOR_BYTES].fill(0);
         self.labels[p * LABEL_WORDS..(p + 1) * LABEL_WORDS].fill(0);
         self.formatted[p] = true;
-        self.dirty = true;
+        self.persist(p);
     }
 }
 
@@ -860,5 +975,53 @@ impl Rdc {
         }
         self.dob[W_CUR_CYL] = bswap(cyl as u16);
         self.dob[W_STATUS] = if cyl != 0 { 0x0400 } else { 0 };
+    }
+}
+
+#[cfg(test)]
+mod write_through_tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("dunnock-rdc-{}-{name}", std::process::id()));
+        let _ = fs::remove_file(&p);
+        p
+    }
+
+    const SMALL: Geometry = Geometry { cylinders: 4, heads: 2, sectors: 16 };
+
+    #[test]
+    fn sector_writes_reach_the_file_at_once() {
+        let p = tmp("v3.rd");
+        let mut d = RigidDrive::factory_formatted(SMALL, Some(7), &p);
+        d.save().unwrap();
+        let data = [0x5au8; SECTOR_BYTES];
+        let label = [1u16, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        d.write(37, &data, Some(&label));
+        assert!(!d.dirty, "nothing left to save at exit");
+        // Read the file as another process would, without save().
+        let e = RigidDrive::load_existing(&p).unwrap();
+        let mut buf = [0u8; SECTOR_BYTES];
+        e.read_data(37, &mut buf);
+        assert_eq!(buf, data);
+        assert_eq!(e.label(37), &label);
+        assert!(e.is_formatted(37));
+        assert_eq!(e.code, Some(7));
+        let _ = fs::remove_file(&p);
+    }
+
+    #[test]
+    fn an_older_layout_is_upgraded_on_first_write() {
+        let p = tmp("raw.rd");
+        // A bare raw image of the Micropolis 1325's size.
+        fs::write(&p, vec![0u8; Geometry::M1325.data_bytes()]).unwrap();
+        let mut d = RigidDrive::load_existing(&p).unwrap();
+        d.write(3, &[0xa5; SECTOR_BYTES], Some(&[9; LABEL_WORDS]));
+        let e = RigidDrive::load_existing(&p).unwrap();
+        let mut buf = [0u8; SECTOR_BYTES];
+        e.read_data(3, &mut buf);
+        assert_eq!(buf, [0xa5; SECTOR_BYTES]);
+        assert_eq!(e.label(3), &[9; LABEL_WORDS]);
+        let _ = fs::remove_file(&p);
     }
 }

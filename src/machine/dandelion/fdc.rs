@@ -142,6 +142,13 @@ impl Fdc {
         self.drive.disk_change = true;
     }
 
+    /// Write a changed floppy back to its file from time to time.
+    pub fn flush_due(&mut self) {
+        if let Some(d) = self.drive.disk.as_mut() {
+            d.flush_due();
+        }
+    }
+
     pub fn eject(&mut self) {
         if let Some(mut d) = self.drive.disk.take() {
             if let Err(e) = d.save_if_modified() {

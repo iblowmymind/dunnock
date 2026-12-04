@@ -214,6 +214,11 @@ Backspace Back Space, Delete DEL, Tab the → (tab) key.
   side files) are read as well.
 * Floppies: ImageDisk `.imd` and `.dmk` (written back as `.imd`).
 
+Disk changes are written to the image files while the emulator runs, not
+only at exit: 6085 rigid-disk sectors as they are written, 8010 tracks
+within a quarter second, floppies within a second.  A crash of the
+emulator (or the host) loses at most those last moments.
+
 ## ROMs
 
 The `roms/` directory holds the firmware: `roms/8010/` the IOP PROMs
