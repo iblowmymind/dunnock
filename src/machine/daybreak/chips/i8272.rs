@@ -80,9 +80,22 @@ enum ExecKind {
     Format,
 }
 
+/// The track at (c, h) as the controller sees it at the selected data rate:
+/// a high-density track (more than 6 KB of data, i.e. 15 x 512-byte
+/// sectors) reads only at 500 kb/s and a double-density one only at
+/// 250 kb/s; at the wrong rate no address mark is found.
+fn rated(disk: &FloppyImage, c: usize, h: usize, high_rate: bool) -> Option<&Track> {
+    let t = disk.track(c, h)?;
+    let bytes: usize = t.sectors.iter().map(|s| s.data.len()).sum();
+    ((bytes > 6144) == high_rate).then_some(t)
+}
+
 pub struct I8272 {
     /// Bytes transferred by Read/Write data commands (for performance reports).
     pub bytes_moved: u64,
+    /// Data rate selected by the IOP control register (b3 = 0): 500 kb/s for
+    /// high-density (1.2 MB) media; otherwise 250 kb/s for 360 KB media.
+    pub high_rate: bool,
     phase: Phase,
     cmd: [u8; 9],
     cmd_len: usize,
@@ -165,6 +178,7 @@ impl I8272 {
     /// when it wants the post-reset drive senses.
     pub fn new() -> I8272 {
         I8272 {
+            high_rate: false,
             bytes_moved: 0,
             phase: Phase::Command,
             cmd: [0; 9],
@@ -436,7 +450,7 @@ impl I8272 {
         let n = self
             .disk
             .as_ref()
-            .and_then(|d| d.track(self.present_cyl as usize, head as usize))
+            .and_then(|d| rated(d, self.present_cyl as usize, head as usize, self.high_rate))
             .map(|t| t.sectors.first().map_or(2, |s| size_code(s.data.len())));
         self.st0 = (if n.is_some() { 0 } else { 0x40 }) | (head << 2) | unit;
         self.result = [
@@ -475,7 +489,7 @@ impl I8272 {
         self.latch_rw(unit, head);
         let (c, r, eot) = (self.pend_c as usize, self.pend_r, self.pend_eot);
         let Some(disk) = self.disk.as_ref() else { return };
-        let Some(track) = disk.track(c, head as usize) else {
+        let Some(track) = rated(disk, c, head as usize, self.high_rate) else {
             return self.abnormal(0x01); // missing address mark
         };
         self.exec.clear();
@@ -485,7 +499,7 @@ impl I8272 {
             }
         }
         if self.pend_mt {
-            if let Some(other) = disk.track(c, (head ^ 1) as usize) {
+            if let Some(other) = rated(disk, c, (head ^ 1) as usize, self.high_rate) {
                 for rr in sector_range(1, eot) {
                     if let Some(i) = other.find(rr as u8) {
                         self.exec.extend_from_slice(&other.sectors[i].data);
@@ -551,7 +565,7 @@ impl I8272 {
         }
         let Some(disk) = self.disk.as_ref() else { return };
         let c = self.pend_c as usize;
-        let Some(track) = disk.track(c, head as usize) else {
+        let Some(track) = rated(disk, c, head as usize, self.high_rate) else {
             return self.abnormal(0x01);
         };
         // Size the buffer to the sectors that exist.
@@ -560,7 +574,7 @@ impl I8272 {
             .map(|i| track.sectors[i].data.len())
             .sum();
         if self.pend_mt {
-            if let Some(other) = disk.track(c, (head ^ 1) as usize) {
+            if let Some(other) = rated(disk, c, (head ^ 1) as usize, self.high_rate) {
                 total += sector_range(1, self.pend_eot)
                     .filter_map(|rr| other.find(rr as u8))
                     .map(|i| other.sectors[i].data.len())
@@ -844,6 +858,30 @@ mod tests {
         }
         assert!(f.interrupt());
         assert_eq!(results(&mut f), vec![0x00, 0, 0, 3, 0, 1, 2]);
+    }
+
+    #[test]
+    fn data_rate_must_match_the_media() {
+        let mut f = I8272::new();
+        let mut d = disk();
+        d.set_track(2, 0, Track::formatted(Mode::Mfm500, 2, 0, 15, 512, 0x5a));
+        f.set_disk(Some(d));
+        cmd(&mut f, &[0x0F, 0x00, 2], None);
+        cmd(&mut f, &[0x08], None);
+        results(&mut f);
+        // 1.2 MB track at 250 kb/s: no address mark.
+        cmd(&mut f, &[0x4A, 0x00], None);
+        assert_eq!(results(&mut f)[1], 0x01);
+        // At 500 kb/s it reads.
+        f.high_rate = true;
+        cmd(&mut f, &[0x4A, 0x00], None);
+        assert_eq!(results(&mut f), vec![0x00, 0, 0, 2, 0, 1, 2]);
+        // And a 360 KB track does not.
+        cmd(&mut f, &[0x0F, 0x00, 4], None);
+        cmd(&mut f, &[0x08], None);
+        results(&mut f);
+        cmd(&mut f, &[0x4A, 0x00], None);
+        assert_eq!(results(&mut f)[1], 0x01);
     }
 
     #[test]

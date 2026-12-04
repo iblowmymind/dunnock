@@ -25,7 +25,7 @@ The [inventory](6085-inventory.md) checked against what `src/machine/daybreak/` 
 | 8251A keyboard/mouse UART | 30/32 | done | 9600 bps paced input, mouse reports coalesced |
 | Keyboard reset/loopback (reset reg b5/b14), MP LCD on TxD | – | partial | loopback modelled for the ROM self-test; the LCD protocol isn't parsed (the 6085 shows MP codes on screen and on the LED register) |
 | 8274 MPSC (RS232C DTE/DCE) | 40–46 | stub | register model; transmitted bytes are kept (`DUNNOCK_RS232_LOG` prints them); no host serial link yet |
-| 8272A FDC + 9229 separator, 80186 DMA0/timer1 TC | 50–54 | done | 360 KB (9-sector) disks; 1.2 MB (15-sector, 500 kb/s) images load but the data rate/speed bits aren't checked |
+| 8272A FDC + 9229 separator, 80186 DMA0/timer1 TC | 50–54 | done | 360 KB (9-sector) and 1.2 MB (15-sector) disks; the control register's data-rate bit (b3: 1 = 250 kb/s) must match the media's density, otherwise no address mark is found |
 | 8255A debugger port | 70–76 | stub | registers only (writes to port A also feed the Doovke-style debug log) |
 | Input port / control register | 80 | done | EEPROM DO, speaker enable, floppy motor/select |
 | Host-address PROM / hex LED | 90–9E | done | host ID from the configuration |

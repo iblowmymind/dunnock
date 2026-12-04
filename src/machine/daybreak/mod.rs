@@ -391,7 +391,11 @@ impl IopBus<'_> {
             0x72 | 0x74 | 0x76 => io.ppi[((port - 0x70) / 2) as usize] = v,
             0x90 => io.led = (io.led & 0xff00) | v as u16,
             0x91 => io.led = (io.led & 0x00ff) | (v as u16) << 8,
-            0x80 => io.control_reg = (io.control_reg & 0xff00) | v as u16,
+            0x80 => {
+                io.control_reg = (io.control_reg & 0xff00) | v as u16;
+                // b3: floppy data rate, 1 = 250 kb/s, 0 = 500 kb/s.
+                io.fdc.high_rate = v & 0x08 == 0;
+            }
             0x81 => io.control_reg = (io.control_reg & 0x00ff) | (v as u16) << 8,
             0xa0 | 0xa1 => {
                 let mut m = EnetMem(&mut io.mem);
