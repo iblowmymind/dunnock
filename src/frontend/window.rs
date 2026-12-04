@@ -178,8 +178,6 @@ struct App {
     edit: Config,
     tab: Tab,
     host_id_text: String,
-    date_time_text: String,
-    date_text: String,
     bad_pages_text: String,
     // Confirmation for actions that power-cycle the machine.
     confirm: Option<(String, Box<dyn FnOnce(&mut App)>)>,
@@ -237,8 +235,6 @@ impl App {
             config_open: false,
             tab: Tab::System,
             host_id_text: String::new(),
-            date_time_text: String::new(),
-            date_text: String::new(),
             bad_pages_text: String::new(),
             confirm: None,
             about_open: false,
@@ -629,8 +625,6 @@ impl App {
     fn open_config(&mut self) {
         self.edit = self.cfg.clone();
         self.host_id_text = crate::config::format_host_id(self.edit.host_id);
-        self.date_time_text = self.edit.tod_date_time.to_string();
-        self.date_text = self.edit.tod_date.date_string();
         self.bad_pages_text = self.edit.daybreak.bad_pages().iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ");
         self.config_open = true;
     }
@@ -688,16 +682,6 @@ impl App {
                 return;
             }
         }
-        match (DateTime::parse(&self.date_time_text), DateTime::parse(&self.date_text)) {
-            (Some(dt), Some(d)) => {
-                e.tod_date_time = dt;
-                e.tod_date = d;
-            }
-            _ => {
-                self.note("Invalid date (use YYYY-MM-DD HH:MM:SS)");
-                return;
-            }
-        }
         if e.model != Model::Dandelion {
             if let Err(err) = e.daybreak.set("bad_pages", &self.bad_pages_text) {
                 self.note(err);
@@ -715,6 +699,8 @@ impl App {
             || e.nethub_port != self.cfg.nethub_port
             || e.rs232 != self.cfg.rs232
             || e.tod_mode != self.cfg.tod_mode
+            || e.tod_offset != self.cfg.tod_offset
+            || e.tod_date_time != self.cfg.tod_date_time
             || e.print_server != self.cfg.print_server
             || e.fast_disks != self.cfg.fast_disks;
         let model_changed = e.model != self.cfg.model;
@@ -830,20 +816,84 @@ impl App {
         ui.checkbox(&mut self.edit.fullscreen_stretch, "Stretch screen in full-screen mode");
     }
 
+    /// The Time tab, as VSEmu's Clock group: host local time, host time
+    /// shifted by a signed offset, or a fixed date, with a preview of where
+    /// the clock starts.
     fn tab_time(&mut self, ui: &mut egui::Ui) {
         ui.label("At power up/reset, set the time-of-day clock to:");
+        let before = self.edit.tod_mode;
         for m in TodMode::ALL {
             ui.radio_value(&mut self.edit.tod_mode, m, m.label());
-            match m {
-                TodMode::DateTime => {
-                    ui.add_enabled(self.edit.tod_mode == m, egui::TextEdit::singleline(&mut self.date_time_text).hint_text("YYYY-MM-DD HH:MM:SS"));
-                }
-                TodMode::Date => {
-                    ui.add_enabled(self.edit.tod_mode == m, egui::TextEdit::singleline(&mut self.date_text).hint_text("YYYY-MM-DD"));
-                }
-                _ => {}
-            }
         }
+        if self.edit.tod_mode != before && self.edit.tod_mode == TodMode::Fixed {
+            // Start the fixed fields at where the clock would have started.
+            let at = DateTime::from_unix(self.edit.tod_start_unix());
+            self.edit.tod_date_time = DateTime { year: at.year.clamp(1901, 2036), ..at };
+        }
+        ui.add_space(4.0);
+        match self.edit.tod_mode {
+            TodMode::Offset => {
+                let o = &mut self.edit.tod_offset;
+                let signed = |ui: &mut egui::Ui, v: &mut i64| {
+                    ui.add(
+                        egui::DragValue::new(v)
+                            .speed(0.1)
+                            .custom_formatter(|n, _| format!("{:+}", n as i64))
+                            .custom_parser(|s| s.trim().parse::<i64>().ok().map(|n| n as f64)),
+                    );
+                };
+                egui::Grid::new("tod-offset").num_columns(6).show(ui, |ui| {
+                    ui.label("Years");
+                    signed(ui, &mut o.years);
+                    ui.label("Months");
+                    signed(ui, &mut o.months);
+                    ui.label("Days");
+                    signed(ui, &mut o.days);
+                    ui.end_row();
+                    ui.label("Hours");
+                    signed(ui, &mut o.hours);
+                    ui.label("Minutes");
+                    signed(ui, &mut o.minutes);
+                    ui.label("Seconds");
+                    signed(ui, &mut o.seconds);
+                    ui.end_row();
+                });
+            }
+            TodMode::Fixed => {
+                let d = &mut self.edit.tod_date_time;
+                egui::Grid::new("tod-fixed").num_columns(6).show(ui, |ui| {
+                    ui.label("Year");
+                    ui.add(egui::DragValue::new(&mut d.year).range(1901..=2036).speed(0.1));
+                    ui.label("Month");
+                    ui.add(egui::DragValue::new(&mut d.month).range(1..=12).speed(0.1));
+                    ui.label("Day");
+                    let days = DateTime::days_in_month(d.year, d.month);
+                    ui.add(egui::DragValue::new(&mut d.day).range(1..=days).speed(0.1));
+                    ui.end_row();
+                    ui.label("Hour");
+                    ui.add(egui::DragValue::new(&mut d.hour).range(0..=23).speed(0.1));
+                    ui.label("Minute");
+                    ui.add(egui::DragValue::new(&mut d.minute).range(0..=59).speed(0.1));
+                    ui.label("Second");
+                    ui.add(egui::DragValue::new(&mut d.second).range(0..=59).speed(0.1));
+                    ui.end_row();
+                });
+                d.day = d.day.min(DateTime::days_in_month(d.year, d.month));
+            }
+            TodMode::Host => {}
+        }
+        let start = self.edit.tod_start_unix();
+        let weekday = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][start.div_euclid(86_400).rem_euclid(7) as usize];
+        ui.horizontal(|ui| {
+            ui.label(format!("Guest clock starts at {weekday} {}", DateTime::from_unix(start)));
+            if self.edit.tod_mode == TodMode::Offset && ui.add_enabled(!self.edit.tod_offset.is_zero(), egui::Button::new("Reset")).clicked() {
+                self.edit.tod_offset = Default::default();
+            }
+        });
+        if !(1901..=2036).contains(&DateTime::from_unix(start).year) {
+            ui.label(egui::RichText::new("Out of range: the Xerox clock holds 1901 to 2036.").color(egui::Color32::from_rgb(220, 170, 90)));
+        }
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
         if self.edit.model != Model::Dandelion {
             ui.add_space(6.0);
             ui.label(egui::RichText::new("The 6085 has no battery clock: its software asks for the time or gets it from a time server.").weak());

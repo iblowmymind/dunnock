@@ -24,7 +24,8 @@ Configuration dialog edits; the options below override it for this run.
   --memory KW          8010 memory in kilowords (128..768)
   --host-id ID         Ethernet host address, e.g. 00:00:aa:01:23:45
   --net SPEC           none | nethub:HOST:PORT
-  --tod MODE           host | host-y2k | unset | YYYY-MM-DD[ HH:MM:SS]
+  --tod TIME           host | OFFSET (e.g. -28y, +1d-3h; y mo d h m s) |
+                       YYYY-MM-DD[ HH:MM:SS] (fixed)
   --boot DEVICE        default | rigid | floppy | ethernet | rigid-diagnostics |
                        floppy-diagnostics | ethernet-diagnostics | alternate-ethernet |
                        trident1..3-diagnostics | head-cleaning (8010)
@@ -153,16 +154,17 @@ fn main() {
                 let v = need(&mut i);
                 if let Some(m) = TodMode::from_key(&v) {
                     cfg.tod_mode = m;
-                } else if let Some(d) = DateTime::parse(&v) {
-                    if v.trim().len() > 10 {
-                        cfg.tod_mode = TodMode::DateTime;
-                        cfg.tod_date_time = d;
-                    } else {
-                        cfg.tod_mode = TodMode::Date;
-                        cfg.tod_date = d;
+                    if matches!(v.to_ascii_lowercase().as_str(), "host-y2k" | "y2k") {
+                        cfg.tod_offset = dunnock::config::ClockOffset::Y2K;
                     }
+                } else if let Some(d) = DateTime::parse(&v) {
+                    cfg.tod_mode = TodMode::Fixed;
+                    cfg.tod_date_time = d;
+                } else if let Some(o) = dunnock::config::ClockOffset::parse(&v) {
+                    cfg.tod_mode = TodMode::Offset;
+                    cfg.tod_offset = o;
                 } else {
-                    die(format!("--tod: bad mode or date {v}"));
+                    die(format!("--tod: bad mode, date or offset {v}"));
                 }
             }
             "--boot" => {

@@ -20,52 +20,165 @@ use crate::machine::Model;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-/// How the time-of-day clock is set at power-up.
+/// How the time-of-day clock is set at power-up (as in VSEmu): the host's
+/// local time, that time shifted by an offset, or a fixed date and time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TodMode {
-    /// The host's current time.
-    HostTime,
-    /// The host's current time moved back 28 years, which keeps the weekday
-    /// and leap-year cycle but avoids the guests' Y2K trouble.
-    HostTimeY2k,
-    /// A fixed date and time (`Config::tod_date_time`).
-    DateTime,
-    /// A fixed date (`Config::tod_date`) with the host's time of day.
-    Date,
-    /// Leave the clock unset, as after a power loss; the guest asks for the time.
-    Unset,
+    Host,
+    /// Host local time moved by `Config::tod_offset`.
+    Offset,
+    /// `Config::tod_date_time`.
+    Fixed,
 }
 
 impl TodMode {
-    pub const ALL: [TodMode; 5] = [TodMode::HostTime, TodMode::HostTimeY2k, TodMode::DateTime, TodMode::Date, TodMode::Unset];
+    pub const ALL: [TodMode; 3] = [TodMode::Host, TodMode::Offset, TodMode::Fixed];
 
     pub fn key(self) -> &'static str {
         match self {
-            TodMode::HostTime => "host",
-            TodMode::HostTimeY2k => "host-y2k",
-            TodMode::DateTime => "date-time",
-            TodMode::Date => "date",
-            TodMode::Unset => "unset",
+            TodMode::Host => "host",
+            TodMode::Offset => "offset",
+            TodMode::Fixed => "fixed",
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            TodMode::HostTime => "Current time/date",
-            TodMode::HostTimeY2k => "Current time/date with Y2K compensation (-28 years)",
-            TodMode::DateTime => "Specified date/time",
-            TodMode::Date => "Specified date only (current time of day)",
-            TodMode::Unset => "Leave unset (the system asks for the time)",
+            TodMode::Host => "Host local time",
+            TodMode::Offset => "Offset from host local time",
+            TodMode::Fixed => "Fixed date and time",
         }
     }
 
+    /// A mode key; older names are accepted (`host-y2k` is an offset of
+    /// -28 years, see `ClockOffset::Y2K`).
     pub fn from_key(s: &str) -> Option<TodMode> {
         TodMode::ALL.into_iter().find(|m| m.key().eq_ignore_ascii_case(s)).or(match s.to_ascii_lowercase().as_str() {
-            "y2k" => Some(TodMode::HostTimeY2k),
-            "nochange" | "none" => Some(TodMode::Unset),
+            "host-y2k" | "y2k" => Some(TodMode::Offset),
+            "date-time" | "date" => Some(TodMode::Fixed),
+            "unset" | "nochange" | "none" => Some(TodMode::Host),
             _ => None,
         })
     }
+}
+
+/// A signed calendar offset: years and months move the date by calendar
+/// (a day past the month's end becomes its last day), the rest by time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClockOffset {
+    pub years: i64,
+    pub months: i64,
+    pub days: i64,
+    pub hours: i64,
+    pub minutes: i64,
+    pub seconds: i64,
+}
+
+impl ClockOffset {
+    /// 28 years back: the same weekdays and leap years, before 2000 (what
+    /// Darkstar calls Y2K compensation).
+    pub const Y2K: ClockOffset = ClockOffset { years: -28, months: 0, days: 0, hours: 0, minutes: 0, seconds: 0 };
+
+    pub fn is_zero(&self) -> bool {
+        *self == ClockOffset::default()
+    }
+
+    pub fn apply(&self, unix: i64) -> i64 {
+        let d = DateTime::from_unix(unix);
+        let m = d.year as i64 * 12 + d.month as i64 - 1 + self.years * 12 + self.months;
+        let (year, month) = (m.div_euclid(12).clamp(1, 9999) as i32, m.rem_euclid(12) as u32 + 1);
+        let day = d.day.min(DateTime::days_in_month(year, month));
+        let moved = DateTime { year, month, day, ..d }.unix_seconds();
+        moved + self.days * 86_400 + self.hours * 3600 + self.minutes * 60 + self.seconds
+    }
+
+    /// "-28y", "+1d -3h", "2mo"...: signed numbers with units y, mo, d, h, m, s.
+    pub fn parse(s: &str) -> Option<ClockOffset> {
+        let mut o = ClockOffset::default();
+        let t: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+        let b = t.as_bytes();
+        let mut i = 0;
+        if b.is_empty() {
+            return None;
+        }
+        while i < b.len() {
+            let start = i;
+            if b[i] == b'+' || b[i] == b'-' {
+                i += 1;
+            }
+            while i < b.len() && b[i].is_ascii_digit() {
+                i += 1;
+            }
+            let n: i64 = t[start..i].parse().ok()?;
+            let u = i;
+            while i < b.len() && b[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            match &t[u..i] {
+                "y" => o.years += n,
+                "mo" => o.months += n,
+                "d" => o.days += n,
+                "h" => o.hours += n,
+                "m" => o.minutes += n,
+                "s" => o.seconds += n,
+                _ => return None,
+            }
+        }
+        Some(o)
+    }
+}
+
+impl std::fmt::Display for ClockOffset {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        if self.is_zero() {
+            return write!(f, "0s");
+        }
+        let mut first = true;
+        for (n, u) in [(self.years, "y"), (self.months, "mo"), (self.days, "d"), (self.hours, "h"), (self.minutes, "m"), (self.seconds, "s")] {
+            if n != 0 {
+                if !first {
+                    write!(f, " ")?;
+                }
+                write!(f, "{n:+}{u}")?;
+                first = false;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The host's offset from UTC in seconds (0 where it cannot be found).
+pub fn host_utc_offset() -> i64 {
+    #[cfg(unix)]
+    {
+        #[repr(C)]
+        struct Tm {
+            sec: i32,
+            min: i32,
+            hour: i32,
+            mday: i32,
+            mon: i32,
+            year: i32,
+            wday: i32,
+            yday: i32,
+            isdst: i32,
+            gmtoff: std::os::raw::c_long,
+            zone: *const std::os::raw::c_char,
+        }
+        extern "C" {
+            fn time(t: *mut i64) -> i64;
+            fn localtime_r(t: *const i64, out: *mut Tm) -> *mut Tm;
+        }
+        // SAFETY: localtime_r fills the caller's struct and keeps no reference.
+        unsafe {
+            let now = time(std::ptr::null_mut());
+            let mut tm: Tm = std::mem::zeroed();
+            if !localtime_r(&now, &mut tm).is_null() {
+                return tm.gmtoff as i64;
+            }
+        }
+    }
+    0
 }
 
 /// Where the machine boots from.  On the 8010 this is the AltBoot sequence
@@ -229,12 +342,11 @@ impl DateTime {
         DateTime { year, month, day, hour: r / 3600, minute: r / 60 % 60, second: r % 60 }
     }
 
-    /// The host's local time (UTC offset from the TZ environment is not
-    /// consulted; Dunnock uses the host's UTC time).
+    /// The host's local time.
     pub fn now() -> DateTime {
         use std::time::{SystemTime, UNIX_EPOCH};
         let s = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        Self::from_unix(s as i64)
+        Self::from_unix(s as i64 + host_utc_offset())
     }
 
     pub fn valid(&self) -> bool {
@@ -329,8 +441,8 @@ pub struct Config {
 
     // [time]
     pub tod_mode: TodMode,
+    pub tod_offset: ClockOffset,
     pub tod_date_time: DateTime,
-    pub tod_date: DateTime,
 
     // [display]
     pub display_scale: u32,
@@ -374,9 +486,9 @@ impl Default for Config {
             nethub_host: "localhost".into(),
             nethub_port: 3333,
             rs232: "none".to_string(),
-            tod_mode: TodMode::HostTimeY2k,
+            tod_mode: TodMode::Offset,
+            tod_offset: ClockOffset::Y2K,
             tod_date_time: DateTime::new(1979, 12, 10, 0, 0, 0),
-            tod_date: DateTime::new(1955, 11, 5, 0, 0, 0),
             display_scale: 1,
             fullscreen_stretch: false,
             slow_phosphor: false,
@@ -514,9 +626,19 @@ impl Config {
                 crate::serial::Link::check(v).map_err(|e| format!("{section}.{key}: {e}"))?;
                 self.rs232 = v.to_string();
             }
-            ("time", "mode") => self.tod_mode = TodMode::from_key(v).ok_or_else(bad)?,
-            ("time", "date_time") => self.tod_date_time = DateTime::parse(v).ok_or_else(bad)?,
-            ("time", "date") => self.tod_date = DateTime::parse(v).ok_or_else(bad)?,
+            ("time", "mode") => {
+                self.tod_mode = TodMode::from_key(v).ok_or_else(bad)?;
+                if matches!(v.to_ascii_lowercase().as_str(), "host-y2k" | "y2k") {
+                    self.tod_offset = ClockOffset::Y2K;
+                }
+            }
+            ("time", "offset") => self.tod_offset = ClockOffset::parse(v).ok_or_else(bad)?,
+            ("time", "date_time") | ("time", "fixed") => self.tod_date_time = DateTime::parse(v).ok_or_else(bad)?,
+            // Older files: the date of the "date" mode.
+            ("time", "date") => {
+                let d = DateTime::parse(v).ok_or_else(bad)?;
+                self.tod_date_time = DateTime { year: d.year, month: d.month, day: d.day, ..self.tod_date_time };
+            }
             ("display", "scale") => {
                 let s: u32 = v.trim_end_matches('x').parse().map_err(|_| bad())?;
                 self.display_scale = s.clamp(1, 4);
@@ -562,8 +684,8 @@ impl Config {
         let _ = writeln!(s, "rs232 = {}", self.rs232);
         let _ = writeln!(s, "\n[time]");
         let _ = writeln!(s, "mode = {}", self.tod_mode.key());
+        let _ = writeln!(s, "offset = {}", self.tod_offset);
         let _ = writeln!(s, "date_time = {}", self.tod_date_time);
-        let _ = writeln!(s, "date = {}", self.tod_date.date_string());
         let _ = writeln!(s, "\n[display]");
         let _ = writeln!(s, "scale = {}", self.display_scale);
         let _ = writeln!(s, "fullscreen_stretch = {}", self.fullscreen_stretch);
@@ -594,20 +716,19 @@ impl Config {
 
     /// Seconds since the Xerox epoch (1901-01-01) for the TOD clock at
     /// power-up, or None to leave it unset.
+    /// Where the guest's clock starts, in Unix seconds of local time.
+    pub fn tod_start_unix(&self) -> i64 {
+        let now = DateTime::now().unix_seconds();
+        match self.tod_mode {
+            TodMode::Host => now,
+            TodMode::Offset => self.tod_offset.apply(now),
+            TodMode::Fixed => self.tod_date_time.unix_seconds(),
+        }
+    }
+
+    /// The time-of-day clock's power-up value, in Xerox time.
     pub fn tod_seconds(&self) -> Option<u32> {
-        let now = DateTime::now();
-        let unix = match self.tod_mode {
-            TodMode::HostTime => now.unix_seconds(),
-            // 28 years = 10227 days keeps the day of the week and the leap-year cycle.
-            TodMode::HostTimeY2k => now.unix_seconds() - 10_227 * 86_400,
-            TodMode::DateTime => self.tod_date_time.unix_seconds(),
-            TodMode::Date => {
-                let d = self.tod_date;
-                DateTime { hour: now.hour, minute: now.minute, second: now.second, ..d }.unix_seconds()
-            }
-            TodMode::Unset => return None,
-        };
-        Some((unix + XEROX_EPOCH_OFFSET).clamp(0, u32::MAX as i64) as u32)
+        Some((self.tod_start_unix() + XEROX_EPOCH_OFFSET).clamp(0, u32::MAX as i64) as u32)
     }
 
     pub fn host_mac(&self) -> [u8; 6] {
@@ -643,6 +764,21 @@ mod tests {
     }
 
     #[test]
+    fn clock_offsets() {
+        let o = ClockOffset::parse("-28y +1mo -1d 2h").unwrap();
+        assert_eq!(o, ClockOffset { years: -28, months: 1, days: -1, hours: 2, minutes: 0, seconds: 0 });
+        assert_eq!(ClockOffset::parse(&o.to_string()), Some(o));
+        // 2024-01-31 + 1 month = 2024-02-29 (the month's last day).
+        let t = DateTime::new(2024, 1, 31, 12, 0, 0).unix_seconds();
+        let one_month = ClockOffset { months: 1, ..Default::default() };
+        assert_eq!(DateTime::from_unix(one_month.apply(t)), DateTime::new(2024, 2, 29, 12, 0, 0));
+        // 28 years back keeps the weekday.
+        let back = ClockOffset::Y2K.apply(t);
+        assert_eq!(back.div_euclid(86_400).rem_euclid(7), t.div_euclid(86_400).rem_euclid(7));
+        assert_eq!(ClockOffset::parse("3x"), None);
+    }
+
+    #[test]
     fn config_round_trips() {
         let mut c = Config::default();
         c.model = Model::Daybreak;
@@ -650,7 +786,8 @@ mod tests {
         c.net_interface = NetInterface::NetHub;
         c.nethub_host = "hub".into();
         c.nethub_port = 4000;
-        c.tod_mode = TodMode::DateTime;
+        c.tod_mode = TodMode::Fixed;
+        c.tod_offset = ClockOffset { days: 3, hours: -2, ..ClockOffset::Y2K };
         c.hard_disk = Some("vp.img".into());
         let dir = std::env::temp_dir().join(format!("dunnock-cfg-{}", std::process::id()));
         let f = dir.join("t.cfg");

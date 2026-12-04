@@ -113,7 +113,9 @@ throttle = true
 rigid = vp.rd
 floppy = install1.imd
 [time]
-mode = host-y2k              # host, host-y2k, date-time, date, unset
+mode = offset                # host (host local time), offset, fixed
+offset = -28y                # signed y mo d h m s; -28y keeps weekdays (Y2K)
+date_time = 1987-12-04 10:00:00   # used by mode = fixed
 [serial]
 rs232 = listen:2323          # 6085 RS232C port A: none, listen:PORT, connect:HOST:PORT, file:PATH
 [6085]
@@ -159,7 +161,7 @@ Xerox list.
 
 * `-config FILE`, `-rompath DIR`, `-start` (as Darkstar)
 * `--type 8010|6085|6085-II`, `--hd PATH`, `--floppy PATH`, `--memory KW`,
-  `--host-id ID`, `--net none|nethub:HOST:PORT`, `--tod MODE|DATE`,
+  `--host-id ID`, `--net none|nethub:HOST:PORT`, `--tod host|OFFSET|DATE`,
   `--boot DEVICE`, `--disk-type T`, `--fast`
 * `--set SECTION.KEY=VALUE` (any configuration key), `--save-config`,
   `--print-config`, `--list-disk-types`, `--new-disk TYPE PATH`
