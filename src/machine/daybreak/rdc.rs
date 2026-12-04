@@ -308,6 +308,12 @@ fn side(path: &Path, ext: &str) -> PathBuf {
 
 const ERR_NONE: u16 = 0x00;
 const ERR_LABEL_VERIFY: u16 = 0x23;
+
+enum Chain {
+    Next,
+    Jump((usize, usize, usize)),
+    End,
+}
 const ERR_NOT_FOUND: u16 = 0x81;
 const ERR_LABEL_AM: u16 = 0x21;
 const ERR_DATA_AM: u16 = 0x31;
@@ -318,6 +324,8 @@ const W_LAST_ERR: usize = 13;
 const W_CUR_CYL: usize = 14;
 const W_STATUS: usize = 20;
 const W_LABEL: usize = 23;
+/// First label word of the boot-chain link (words 8-9).
+const LINK_WORD: usize = 8;
 /// Clocks between accepting a command or DMA and asserting its interrupt (~50 us).
 const IRQ_DELAY: i32 = 400;
 
@@ -616,8 +624,14 @@ impl Rdc {
             2 | 6 => {
                 error = self.read_sector(cyl, head, sector, op == 2);
                 if !error && want > 1 {
-                    let (c, h, s) = self.drive.geom.next((cyl, head, sector));
-                    self.start_stream(op, c, h, s, want - 1, 1);
+                    let next = match self.chain() {
+                        Chain::Next => Some(self.drive.geom.next((cyl, head, sector))),
+                        Chain::Jump(at) => Some(at),
+                        Chain::End => None,
+                    };
+                    if let Some((c, h, s)) = next {
+                        self.start_stream(op, c, h, s, want - 1, 1);
+                    }
                 }
             }
             // Writes take their data from the FIFO as the DMA delivers it.
@@ -699,8 +713,45 @@ impl Rdc {
             return;
         }
         self.xfer_remaining -= 1;
+        if matches!(self.xfer_op, 2 | 6) {
+            match self.chain() {
+                Chain::Next => {}
+                Chain::Jump((jc, jh, js)) => {
+                    self.xfer_cyl = jc;
+                    self.xfer_head = jh;
+                    self.xfer_sector = js;
+                }
+                Chain::End => self.xfer_remaining = 0,
+            }
+        }
         if self.xfer_remaining <= 0 {
             self.finish_transfer();
+        }
+    }
+
+    /// Where a multi-sector read goes after the sector whose label the DOB
+    /// now holds, by that label's boot-chain link (words 8-9): zero = the
+    /// next sector, FFFF FFFF = the end of a boot file (the run ends, with
+    /// success, there), anything else = the disk address the file continues
+    /// at (cylinder; head, sector).  Free pages carry FFFF links too and are
+    /// not chained.
+    fn chain(&self) -> Chain {
+        let l = &self.dob[W_LABEL..W_LABEL + LABEL_WORDS];
+        if l[..5].iter().all(|&w| w == 0xffff) {
+            return Chain::Next;
+        }
+        match (l[LINK_WORD], l[LINK_WORD + 1]) {
+            (0, 0) => Chain::Next,
+            (0xffff, 0xffff) => Chain::End,
+            (c, hs) => {
+                let (c, hs) = (bswap(c) as usize, bswap(hs));
+                let at = (c, (hs >> 8) as usize, (hs & 0xff) as usize);
+                if self.drive.exists(at.0, at.1, at.2) {
+                    Chain::Jump(at)
+                } else {
+                    Chain::End
+                }
+            }
         }
     }
 
@@ -771,10 +822,19 @@ impl Rdc {
         self.buf = b;
         self.data_read = true;
         if verify_label {
-            if self.drive.label(p) != &self.dob[W_LABEL..W_LABEL + LABEL_WORDS] {
+            // The verify covers the file ID, page number, flags and type
+            // (words 0-7); the boot-chain link (words 8-9) is read back
+            // instead, so the boot loader can follow the chain.  The 6085
+            // boot ROM depends on this: it reads a boot file in runs with
+            // the link zero in the label it expects, and the file's last
+            // page carries the end-of-chain link FFFF FFFF; a full compare
+            // fails there on every retry and the boot stops at MP 0201.
+            let l: [u16; LABEL_WORDS] = self.drive.label(p).try_into().unwrap();
+            if l[..LINK_WORD] != self.dob[W_LABEL..W_LABEL + LINK_WORD] {
                 self.set_err(W_LABEL_ERR, ERR_LABEL_VERIFY);
                 return true;
             }
+            self.dob[W_LABEL + LINK_WORD..W_LABEL + LABEL_WORDS].copy_from_slice(&l[LINK_WORD..]);
         } else {
             let l: Vec<u16> = self.drive.label(p).to_vec();
             self.dob[W_LABEL..W_LABEL + LABEL_WORDS].copy_from_slice(&l);

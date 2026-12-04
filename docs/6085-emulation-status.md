@@ -33,7 +33,7 @@ The [inventory](6085-inventory.md) checked against what `src/machine/daybreak/` 
 | Mesa CS register, Mesa interrupt latch | B0 | done | doorbell both ways |
 | Reset-control register | C0 | done | active-low controller resets (the ROM releases each device by setting its bit): keyboard UART, FDC, Mesa, 8274 (b1), RDC (b8) and its DMA FIFO (b9); b0 (82586) stays 0 in normal operation and is not modelled |
 | EEPROM + diag LEDs | D0 | done | 93C46 image built from the system configuration (checksum = XNS checksum) |
-| Rigid disk controller (8X305 + AM2942 + FIFO) | 200–216 | done | DCB-level model; geometry per pack; ops 0–7; error codes 21/23/31/81; two-sector write FIFO (a disk write's DMA completes when the page fits); a failed label verify still delivers the data (Pilot's boot channel depends on it) |
+| Rigid disk controller (8X305 + AM2942 + FIFO) | 200–216 | done | DCB-level model; geometry per pack; ops 0–7; error codes 21/23/31/81; two-sector write FIFO (a disk write's DMA completes when the page fits); a failed label verify still delivers the data (Pilot's boot channel depends on it); the verify compares label words 0–7 and reads the boot-chain link (words 8–9) back, and a multi-sector read follows the chain (stops after an FFFF FFFF end link, jumps at any other non-zero link) — inferred from the boot ROM, which reads boot files in runs with a zero link in the label it expects |
 | 82586 Ethernet + SEEQ 8002 | A0, C0 | done | NetHub link |
 | Speaker (80186 timer 0, control b14) | – | done | tone from timer 0's max counts |
 | Expansion channel / option boards (PCO, LPO, SPO) | 100–1FF, XIntrReq0–7 | missing | the configuration fields exist; no board is emulated |

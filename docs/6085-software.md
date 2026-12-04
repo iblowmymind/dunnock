@@ -87,7 +87,25 @@ leaves it); `--disk-type` or `[6085] disk_type` picks its drive type.
    type.
 6. Insert Lisp Sysout #1 (009_001), click **Sysin!**, and confirm each
    prompt with the left button.  Each floppy holds 684 pages; insert #2–#15
-   as asked.
+   as asked.  The tool reports `lisp.sysout[9576..9907]... copied` at the
+   end (VMem Size = 9908).
+7. Boot the installer again and choose option **19** (Install Lisp
+   Microcode Only) with System Files #1 (010_002): "Lisp microcode installed
+   on LispFiles".  Without it the physical volume has no microcode and germ
+   for the Lisp volume and a rigid boot stops at MP **0201**.
+8. Boot from the rigid disk (or option **18**).
+
+**Open problem (step 8).**  The boot ROM loads the Lisp microcode (MP 0199)
+and then reads the Lisp volume's virtual-memory file (file 0101, 49,770
+pages from disk page 4477) in 100-page runs, its "germ" boot entry pointing
+at that file's page 1.  It reads the whole file and then asks for file page
+49,770, one past the last page (whose label carries the end-of-chain link
+FFFF FFFF), retries that read and gives up with MP 0201.  The Lisp
+microcode never starts.  Either the file is one page short (it was created
+by the System Tool's "Creating VM file" on Dunnock) or the controller
+signals the end of a boot file in a way not yet modelled.  The disk from
+step 7 is enough to reproduce it in 40 emulated seconds with
+`DUNNOCK_RDC_LOG=1`.
 
 Pressing the right button at the "Insert floppy ... else click right button
 to exit" prompt of the System Tool ends in MP 0935 (Pilot calls the
