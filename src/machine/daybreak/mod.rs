@@ -85,6 +85,12 @@ pub struct Io {
     pub trace_io: bool,
     /// DUNNOCK_KBD_LOG: log keyboard UART traffic.
     pub kbd_log: bool,
+    /// DUNNOCK_FDC_LOG: log floppy controller commands.
+    pub fdc_log: bool,
+    /// Inside DUNNOCK_EVENT_WINDOW.
+    pub event_log: bool,
+    /// Emulated time in seconds, for logs.
+    pub now_s: f64,
     pub trace_pc: u32,
 }
 
@@ -262,6 +268,11 @@ impl IopBus<'_> {
                 0
             }
             0xb0 => {
+                if io.event_log && io.pic_slave.irr_bits() & 0x20 != 0 {
+                    eprintln!("{:14.6}s  IN B0 clears a pending (unserviced) doorbell", io.now_s);
+                } else if io.event_log {
+                    eprintln!("{:14.6}s  IN B0", io.now_s);
+                }
                 io.mesa_latch = false;
                 io.pic_slave.lower_irq(5);
                 self.cp.mesa_int_request = false;
@@ -320,8 +331,13 @@ impl IopBus<'_> {
             }
             0x32 => io.kbd.write_control(v),
             0x52 => {
+                let before = io.fdc.command_count;
                 let mut port = FdcDmaPort { mem: &mut io.mem, src: io.dma_src, dst: io.dma_dst, count: io.dma_count, done: &mut io.dma_done };
                 io.fdc.write_data(v, Some(&mut port));
+                if io.fdc_log && io.fdc.command_count != before {
+                    let (c, r) = io.fdc.last_command();
+                    eprintln!("{:12.6}s FDC cmd {:02x?} -> {:02x?}  dma count {:04x}", io.now_s, c, r, io.dma_count);
+                }
             }
             0x40 | 0x42 | 0x44 | 0x46 => {
                 io.mpsc.write(port, v);
@@ -539,6 +555,9 @@ impl Daybreak {
             diag_uart: Vec::new(),
             trace_io: false,
             kbd_log: std::env::var_os("DUNNOCK_KBD_LOG").is_some(),
+            fdc_log: std::env::var_os("DUNNOCK_FDC_LOG").is_some(),
+            event_log: false,
+            now_s: 0.0,
             trace_pc: 0,
         };
         // The rigid disk: a new pack takes the configured drive type.
@@ -714,6 +733,12 @@ impl Daybreak {
             }
         }
         self.now_ns += clocks as u64 * NS_PER_CLOCK;
+        if let Some((start, len)) = self.event_window {
+            self.io.event_log = self.now_ns >= start && self.now_ns < start + len;
+        }
+        if self.io.fdc_log || self.io.event_log {
+            self.io.now_s = self.now_ns as f64 / 1e9;
+        }
         clocks
     }
 

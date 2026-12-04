@@ -195,6 +195,11 @@ impl I8259 {
     }
 
     /// Deassert a request line (clears IRR).
+    /// The interrupt request register.
+    pub fn irr_bits(&self) -> u8 {
+        self.irr
+    }
+
     pub fn lower_irq(&mut self, line: u8) {
         self.irr &= !(1 << (line & 7));
     }

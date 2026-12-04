@@ -6,6 +6,7 @@
 //! type TEXT        type text (\n = Return)      key NAME        press+release a key
 //! screenshot PATH  save the screen as PNG       reset           power-cycle
 //! mouse DX DY      move the mouse               click [BUTTON]  click left/middle/right
+//! press [BUTTON]   hold a button down           release [BUTTON] let it go
 //! status           print machine status         quit            save disks and exit
 //! ```
 
@@ -24,6 +25,8 @@ pub enum Command {
     Screenshot(String),
     Mouse(i32, i32),
     Click(crate::input::MouseButton),
+    /// Press (true) or release a mouse button and leave it.
+    Button(crate::input::MouseButton, bool),
     Reset,
     Status,
     Quit,
@@ -45,11 +48,17 @@ pub fn parse(line: &str) -> Option<Command> {
             let mut it = arg.split_whitespace().filter_map(|v| v.parse::<i32>().ok());
             Command::Mouse(it.next()?, it.next()?)
         }
-        "click" => Command::Click(match arg {
-            "middle" => crate::input::MouseButton::Middle,
-            "right" => crate::input::MouseButton::Right,
-            _ => crate::input::MouseButton::Left,
-        }),
+        "click" | "press" | "release" => {
+            let b = match arg {
+                "middle" => crate::input::MouseButton::Middle,
+                "right" => crate::input::MouseButton::Right,
+                _ => crate::input::MouseButton::Left,
+            };
+            match cmd {
+                "click" => Command::Click(b),
+                c => Command::Button(b, c == "press"),
+            }
+        }
         "reset" => Command::Reset,
         "status" => Command::Status,
         "quit" | "exit" => Command::Quit,
@@ -73,7 +82,7 @@ pub fn spawn_stdin() -> Receiver<Command> {
                         return;
                     }
                 }
-                None => eprintln!("commands: floppy PATH | eject | type TEXT | key NAME | mouse DX DY | click [left|middle|right] | screenshot PATH | reset | status | quit"),
+                None => eprintln!("commands: floppy PATH | eject | type TEXT | key NAME | mouse DX DY | click/press/release [left|middle|right] | screenshot PATH | reset | status | quit"),
             }
         }
     });
@@ -145,6 +154,10 @@ pub fn apply(m: &mut dyn Machine, c: Command) -> bool {
             m.mouse_button(b, true);
             m.run_for(100_000_000);
             m.mouse_button(b, false);
+            m.run_for(50_000_000);
+        }
+        Command::Button(b, down) => {
+            m.mouse_button(b, down);
             m.run_for(50_000_000);
         }
         Command::Reset => m.reset(),

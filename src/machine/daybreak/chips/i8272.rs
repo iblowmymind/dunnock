@@ -219,6 +219,11 @@ impl I8272 {
     }
 
     /// The INT pin (slave 8259 IR4; raise on its rising edge).
+    /// The last command's bytes and its result bytes (for logging).
+    pub fn last_command(&self) -> (&[u8], &[u8]) {
+        (&self.cmd[..self.cmd_len.min(9)], &self.result[..self.res_len.min(7)])
+    }
+
     pub fn interrupt(&self) -> bool {
         self.int
     }
