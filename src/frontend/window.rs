@@ -789,9 +789,9 @@ impl App {
                 ui.end_row();
             });
         });
-        if self.edit.model != Model::Dandelion {
+        {
             ui.separator();
-            ui.label("RS232C port A (6085):");
+            ui.label(if self.edit.model == Model::Dandelion { "RS232C port (communications option):" } else { "RS232C port A:" });
             ui.horizontal(|ui| {
                 ui.text_edit_singleline(&mut self.edit.rs232);
                 if crate::serial::Link::check(&self.edit.rs232).is_err() {

@@ -31,6 +31,14 @@ pub struct Devices {
     pub tod: TodClock,
     pub beeper: Beeper,
     pub tty: Usart,
+    /// The RS232C/RS366 communications option: a Z80A-SIO/2 (the 8274
+    /// model is register-compatible) at IOP ports 98-9B, and its host link.
+    pub sio: crate::machine::daybreak::chips::i8274::I8274,
+    pub rs232: crate::serial::Link,
+    pub rs232_next: u64,
+    /// The option is fitted (only when a host link is configured; without
+    /// it the ports read 0, as on an 8010 without the option).
+    pub sio_fitted: bool,
     pub mp: u16,
     pub mp_blank: bool,
     pub alt_boot: i32,
@@ -63,6 +71,10 @@ impl Devices {
             tod,
             beeper: Beeper::default(),
             tty: Usart::default(),
+            sio: Default::default(),
+            rs232: crate::serial::Link::None,
+            rs232_next: 0,
+            sio_fitted: false,
             mp: 0,
             mp_blank: true,
             alt_boot: -1,
@@ -124,12 +136,59 @@ impl Devices {
                 !((self.fdc.interrupt as u8) << 7
                     | (self.kbd.ready() as u8) << 6
                     | (self.tty.tx_request() as u8) << 5
-                    | (self.tty.rx_request() as u8) << 4)
+                    | (self.tty.rx_request() as u8) << 4
+                    | (self.sio_interrupt() as u8) << 2)
             }
             0xea => !self.kbd.data(),
             0xed => self.mouse.x as u8,
             0xee => self.mouse.y as u8,
             _ => 0,
+        }
+    }
+
+    /// SIO port: 98/99 channel A/B data, 9A/9B channel A/B control.
+    fn sio_port(port: u8) -> u16 {
+        [0x40, 0x42, 0x44, 0x46][(port - 0x98) as usize]
+    }
+
+    pub fn sio_read(&mut self, port: u8) -> u8 {
+        if !self.sio_fitted {
+            return 0;
+        }
+        self.sio.read(Self::sio_port(port))
+    }
+
+    pub fn sio_write(&mut self, port: u8, v: u8) {
+        if self.sio_fitted {
+            self.sio.write(Self::sio_port(port), v)
+        }
+    }
+
+    /// The SIO's interrupt line (RST6.5, E9 bit 2).
+    pub fn sio_interrupt(&self) -> bool {
+        self.sio_fitted && self.sio.interrupt()
+    }
+
+    /// Exchange characters with the host link, about one per millisecond
+    /// (a 9600-baud line); RS232C is the SIO's channel A.
+    pub fn poll_rs232(&mut self) {
+        if !self.sio_fitted {
+            return;
+        }
+        let now = self.sched.now();
+        if now < self.rs232_next {
+            return;
+        }
+        self.rs232_next = now + 1_000_000;
+        let out = std::mem::take(&mut self.sio.a.output);
+        if matches!(self.rs232, crate::serial::Link::None) {
+            return;
+        }
+        self.rs232.send(&out);
+        if self.sio.rx_pending(false) == 0 {
+            if let Some(&b) = self.rs232.receive(1).first() {
+                self.sio.receive(false, b);
+            }
         }
     }
 
@@ -184,5 +243,30 @@ impl Devices {
             }
         }
         self.last_clock = flags;
+    }
+}
+
+#[cfg(test)]
+mod sio_tests {
+    use super::*;
+
+    fn devices() -> Devices {
+        Devices::new(Memory::new(128), vec![0; 0x2000], 0, Ethernet::new(crate::net::open_link("none", [0; 6])), TodClock::new(None))
+    }
+
+    #[test]
+    fn rs232_option_is_fitted_only_with_a_link() {
+        let mut d = devices();
+        d.sio_write(0x9a, 0x18);
+        assert_eq!(d.sio_read(0x9a), 0, "no option: the ports read 0");
+        d.sio_fitted = true;
+        d.sio_write(0x9a, 0x18); // channel A reset
+        d.sio_write(0x9a, 0x05);
+        d.sio_write(0x9a, 0x68); // Tx enable, 8 bits
+        d.sio_write(0x98, b'X');
+        assert_eq!(d.sio.a.output, b"X");
+        d.sio.receive(false, 0x41);
+        assert_eq!(d.sio_read(0x9a) & 1, 1, "Rx character available");
+        assert_eq!(d.sio_read(0x98), 0x41);
     }
 }

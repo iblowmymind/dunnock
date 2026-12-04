@@ -79,6 +79,7 @@ impl IopBus<'_> {
             0x84..=0x87 => d.fdc.read_port(port, d.dma.tc()),
             0xe8 => d.fdc.read_port(port, d.dma.tc()),
             0x88 | 0x89 => d.tty.read(port),
+            0x98..=0x9b => d.sio_read(port),
             0xa8 => d.dma.read_status(),
             0xd0 | 0xe9 | 0xea | 0xed | 0xee | 0xef => d.misc_read(port),
             0xeb | 0xec | 0xf8..=0xff => self.cp.iop_port_read(port, &mut d.wake),
@@ -94,6 +95,7 @@ impl IopBus<'_> {
         match port {
             0x84..=0x87 | 0xe8 => d.fdc.write_port(port, v, &mut d.sched),
             0x88 | 0x89 => d.tty.write(port, v),
+            0x98..=0x9b => d.sio_write(port, v),
             0xa0..=0xa8 => d.dma.write_port(port, v),
             0x8d | 0x8f | 0xd0 | 0xe9 | 0xea | 0xed | 0xef => d.misc_write(port, v),
             0xeb | 0xec | 0xee | 0xf8..=0xfd | 0xfe | 0xff => self.cp.iop_port_write(port, v, &mut d.wake),
@@ -157,6 +159,11 @@ impl Dandelion {
             ethernet::Ethernet::new(link),
             iopdev::TodClock::new(cfg.tod_seconds()),
         );
+        dev.rs232 = crate::serial::Link::open(&cfg.rs232).unwrap_or_else(|e| {
+            eprintln!("dunnock: {e}; RS232C not connected");
+            crate::serial::Link::None
+        });
+        dev.sio_fitted = !matches!(dev.rs232, crate::serial::Link::None);
         dev.alt_boot = cfg.boot.alt_boot_count();
         dev.alt_boot_counter = dev.alt_boot;
         if let Some(hd) = &cfg.hard_disk {
@@ -276,8 +283,10 @@ impl Dandelion {
             self.cp.step(&mut self.dev);
         }
         // RST5.5 is wired to CPAttn (OR the mouse-halt switch, not modelled);
-        // RST6.5 to the RS232C option, which is not fitted.
+        // RST6.5 to the RS232C option's SIO.
         self.iop.set_rst55(self.cp.chan.cp_attn);
+        self.dev.poll_rs232();
+        self.iop.set_rst65(self.dev.sio_interrupt());
         cycles as u64 * CP_CYCLE_NS
     }
 

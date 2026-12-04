@@ -117,7 +117,7 @@ mode = offset                # host (host local time), offset, fixed
 offset = -28y                # signed y mo d h m s; -28y keeps weekdays (Y2K)
 date_time = 1987-12-04 10:00:00   # used by mode = fixed
 [serial]
-rs232 = listen:2323          # 6085 RS232C port A: none, listen:PORT, connect:HOST:PORT, file:PATH
+rs232 = listen:2323          # RS232C (6085 port A; 8010 comm option): none, listen:PORT, connect:HOST:PORT, file:PATH
 [6085]
 disk_type = auto             # or a key from --list-disk-types
 memory = 3.7                 # 1.1 1.6 2.1 2.6 3.2 3.7 (MB)
