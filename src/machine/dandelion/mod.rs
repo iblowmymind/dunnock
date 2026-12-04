@@ -79,6 +79,7 @@ impl IopBus<'_> {
             0x84..=0x87 => d.fdc.read_port(port, d.dma.tc()),
             0xe8 => d.fdc.read_port(port, d.dma.tc()),
             0x88 | 0x89 => d.tty.read(port),
+            0x90..=0x92 => d.lsep_read(port),
             0x98..=0x9b => d.sio_read(port),
             0xa8 => d.dma.read_status(),
             0xd0 | 0xe9 | 0xea | 0xed | 0xee | 0xef => d.misc_read(port),
@@ -95,6 +96,7 @@ impl IopBus<'_> {
         match port {
             0x84..=0x87 | 0xe8 => d.fdc.write_port(port, v, &mut d.sched),
             0x88 | 0x89 => d.tty.write(port, v),
+            0x90..=0x97 => d.lsep_write(port, v),
             0x98..=0x9b => d.sio_write(port, v),
             0xa0..=0xa8 => d.dma.write_port(port, v),
             0x8d | 0x8f | 0xd0 | 0xe9 | 0xea | 0xed | 0xef => d.misc_write(port, v),

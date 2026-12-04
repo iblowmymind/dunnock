@@ -248,31 +248,40 @@ pub struct Usart {
     pub tx: Vec<u8>,
     rx_enable: bool,
     tx_enable: bool,
+    /// DSR: something is connected at the far end.
+    pub dsr: bool,
 }
 
 impl Default for Usart {
     fn default() -> Self {
-        Usart { mode_expected: true, rx: VecDeque::new(), tx: Vec::new(), rx_enable: false, tx_enable: false }
+        Usart { mode_expected: true, rx: VecDeque::new(), tx: Vec::new(), rx_enable: false, tx_enable: false, dsr: true }
     }
 }
 
 impl Usart {
+    /// A USART with nothing connected (DSR low).
+    pub fn unconnected() -> Usart {
+        Usart { dsr: false, ..Usart::default() }
+    }
+
     pub fn tx_request(&self) -> bool {
         self.tx_enable
     }
     pub fn rx_request(&self) -> bool {
         self.rx_enable && !self.rx.is_empty()
     }
+    /// Even ports are the data register, odd ones command/status (the
+    /// printer USART at 88/89, the LSEP one at 90/91).
     pub fn read(&mut self, port: u8) -> u8 {
-        if port == 0x88 {
+        if port & 1 == 0 {
             self.rx.pop_front().unwrap_or(0)
         } else {
             // TxRDY | TxEMPTY | DSR, RxRDY when data waits.
-            0x01 | 0x04 | 0x80 | if !self.rx.is_empty() { 0x02 } else { 0 }
+            0x01 | 0x04 | if self.dsr { 0x80 } else { 0 } | if !self.rx.is_empty() { 0x02 } else { 0 }
         }
     }
     pub fn write(&mut self, port: u8, v: u8) {
-        if port == 0x88 {
+        if port & 1 == 0 {
             self.tx.push(v);
         } else if self.mode_expected {
             // A mode byte; in synchronous mode sync characters would follow, which we ignore.

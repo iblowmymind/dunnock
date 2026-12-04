@@ -39,6 +39,11 @@ pub struct Devices {
     /// The option is fitted (only when a host link is configured; without
     /// it the ports read 0, as on an 8010 without the option).
     pub sio_fitted: bool,
+    /// The LSEP's command/status UART (ports 90-92).  No printer engine is
+    /// attached: DSR stays low and nothing answers; what the software sends
+    /// is logged with DUNNOCK_LSEP_LOG.
+    pub lsep: Usart,
+    pub lsep_log: bool,
     pub mp: u16,
     pub mp_blank: bool,
     pub alt_boot: i32,
@@ -75,6 +80,8 @@ impl Devices {
             rs232: crate::serial::Link::None,
             rs232_next: 0,
             sio_fitted: false,
+            lsep: Usart::unconnected(),
+            lsep_log: std::env::var_os("DUNNOCK_LSEP_LOG").is_some(),
             mp: 0,
             mp_blank: true,
             alt_boot: -1,
@@ -137,12 +144,32 @@ impl Devices {
                     | (self.kbd.ready() as u8) << 6
                     | (self.tty.tx_request() as u8) << 5
                     | (self.tty.rx_request() as u8) << 4
-                    | (self.sio_interrupt() as u8) << 2)
+                    | (self.sio_interrupt() as u8) << 2
+                    | (self.lsep.rx_request() as u8) << 1
+                    | self.lsep.tx_request() as u8)
             }
             0xea => !self.kbd.data(),
             0xed => self.mouse.x as u8,
             0xee => self.mouse.y as u8,
             _ => 0,
+        }
+    }
+
+    pub fn lsep_read(&mut self, port: u8) -> u8 {
+        // 92 repeats the status register.
+        self.lsep.read(if port == 0x92 { 0x91 } else { port })
+    }
+
+    pub fn lsep_write(&mut self, port: u8, v: u8) {
+        if port > 0x91 {
+            return; // 94-97: the LSEP baud/timer counters
+        }
+        self.lsep.write(port, v);
+        if port == 0x90 {
+            if self.lsep_log {
+                eprintln!("LSEP UART <- {v:02x}");
+            }
+            self.lsep.tx.clear();
         }
     }
 
