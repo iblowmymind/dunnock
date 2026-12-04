@@ -165,3 +165,23 @@ Mirror: `https://www.mirrorservice.org/sites/www.bitsavers.org/pdf/xerox/` (tree
 * Scanned with no text: `Xerox_6085_Flyer_Apr85.pdf` (read as images; specs incorporated), `sampleInterface.pdf` (handwritten sketch, 1 page, unreadable).
 * Fuji Xerox rigid disk list (FX 26MB MR533, FX 51MB MR535, FX 26MB M2225D, FX 51MB M2227D, FX 86MB M2243T, FX 54MB MK134FA, FX 54MB MR335, FX 86MB MR548): a full-text search of every converted document finds **none** of these names and no Fuji list; only the menu item "Set FUJI Xerox Rigid Disks" (Diagnostics Handbook 4-70, 5-58). The 6085 US/RX "Mod 5/6" and "80MB Mod 2-4" entries likewise have no geometry anywhere.
 * ViewPoint/GlobalView volumes (VP 1.x, 2.0, programming, training; GlobalView 3.x and the PC/X/Windows products) contain no hardware tables beyond: min 1.1 MB for network install (VP 1.1 release doc), 23-bit VM for LPO (VP 1.1 local laser printing), >=40 MB disk for VP/GlobalView 3.x on 6085/6085-2 (610E22380). The ViewPoint Programmers Manuals mention Mesa/Smalltalk/Lisp only generically; the only Lisp/Smalltalk statement in the 6085 set is Dove System Requirements 1079-1082 (Dove supports Mesa, Lisp or Smalltalk software "structured similarly"; non-Mesa ports out of scope) and the 1186 appendix of the Diagnostics Handbook.
+
+## 6085-II
+
+Documents and media used for [6085-II.md](6085-II.md) (6085-2, codename "Duke"). Base `https://www.mirrorservice.org/sites/www.bitsavers.org/`.
+
+| Path | Used for |
+|---|---|
+| `pdf/xerox/6085/service/6085_FE_training.pdf` | slides 7-8 hardware/software/diagnostic differences, slide 33-34 "Duke"/"Bounty"/`MesaDuke12k.db` |
+| `pdf/xerox/6085/service/700P02610_6085_PCS_Diagnostics_Handbook_Mar90.pdf` | IOP-2/DCM-2/MPB-2/PCX, 4.0 MB, 16K CS, Pilot 150 labelless, diag 3.0, 100/190 MB tables |
+| `pdf/xerox/6085/photos/6085-2/{cards2,cards_1,pn}.jpg` | part numbers 140K24340 (IOP-2), 140K24580 (DCM-2), 140K24590 (MPB-2) |
+| `pdf/xerox/6085/dove/Dove_System_Requirements_Oct84.pdf`, `Dove_IOP_Technical_Ref_Feb85.pdf` | 4.0 MB feasibility; "IOP-2" there is a slot name, not the 6085-2 board |
+| `pdf/xerox/6085/firmware/6085_IOP_Firmware.zip` (listing) | ROM sets V0/V1/V2; no IOP-2-labelled image |
+| `pdf/xerox/globalView/610E22380_*6085_Series*.pdf`, `610E22310_*Release_Notes*`, `613P01231/613P01232_*Release_Notes*` | 6085-2 installer menus, requirements, "6085 model 2" floppy tables |
+| `bits/Xerox/6085/Viewpoint_2.x_[VELA]/6085_Diagnostic_Update_199106.pdf` | 100/190 MB drive announcement (Jun 1991), diag package 2.0.2/3.0 packing list |
+| `bits/Xerox/6085/Viewpoint_2.x_[VELA]/Viewpoint_2.0_Part_Numbers.txt` | part numbers (model 1 diag/VP 2.0) |
+| `bits/Xerox/6085/VP_3.x/6085-2_XWS_3.2.zip` (IMD floppies, strings only) | Duke file names, `*.Dukescript`, `DukeHardware`, control-store check, disk partition notes |
+| `bits/Xerox/6085/VP_3.x/BWSDove.boot_4.5.2.1_...zip` (strings), `vp3.x_masters/2021112{7,8}.txt` | model-1 comparison, 6085-2 floppy catalogue |
+| `bits/Xerox/1186/` (directory + .txt catalogue listing only) | no 6085-2-specific files |
+| darkstar-doovke `D/IOP/DoveDiskController.cs`, `dove_build_kit/tools/tracerom/HANDOFF.md` (local scratchpad) | third-party notes on Duke 15.2 and `DiskHeadLabeledDukeA` |
+| https://en.wikipedia.org/wiki/Xerox_Daybreak ; https://digibarn.com/collections/systems/xerox6085/ | secondary: "4 MB for Xerox 6085-2" |
