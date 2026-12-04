@@ -63,6 +63,10 @@ impl Micropolis {
         *self = Micropolis::new();
         self.path = Some(path.to_path_buf());
         if !path.exists() {
+            // A new drive comes from the factory low-level formatted: every
+            // sector has its header, with zero data and an empty label.  (A
+            // never-formatted pack would make every read fail.)
+            self.formatted.iter_mut().for_each(|f| *f = true);
             self.dirty = true;
             return Ok(());
         }
