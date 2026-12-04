@@ -1,0 +1,384 @@
+//! Dandelion Ethernet controller (the 10 Mb/s option card driven by the
+//! Ethernet microcode task through EOData/EIData/EOCtl/EICtl/EStatus).
+
+use super::cp::T_ETHER;
+use super::Ev;
+use crate::net::{Crc32, PacketLink};
+use crate::sched::{EventId, Scheduler};
+use std::collections::VecDeque;
+
+const DEFER_NS: u64 = 51_200;
+const TX_WORD_NS: u64 = 1200;
+const IPG_NS: u64 = 9600;
+const RX_WORD_NS: u64 = 1600;
+const RX_LOOPBACK_NS: u64 = 25_600;
+pub const RX_POLL_NS: u64 = 51_200;
+/// The CRC residue Darkstar's loopback diagnostics were tuned against.
+const GOOD_CRC: u32 = 0x2144_df1c;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RxState {
+    Preamble,
+    Data,
+}
+
+pub struct Ethernet {
+    pub link: Box<dyn PacketLink>,
+    turn_off_n: bool,
+    rx_even_len: bool,
+    rx_good_crc: bool,
+    rx_overrun_n: bool,
+    rx_good_align: bool,
+    tx_underrun: bool,
+    tx_collision_n: bool,
+    rx_mode_n: bool,
+    enable_tx: bool,
+    last_word: bool,
+    enable_rcv: bool,
+    local_loop: bool,
+    loop_back: bool,
+    defer: bool,
+    tick_elapsed: bool,
+    out_attn: bool,
+    in_attn: bool,
+    last_rword: bool,
+    tx_running: bool,
+    rx_running: bool,
+    even_len: bool,
+    out_data: u16,
+    out_latched: bool,
+    fifo: VecDeque<u16>,
+    fifo_head: u16,
+    input: VecDeque<u16>,
+    output: Vec<u16>,
+    rx_state: RxState,
+    crc: Crc32,
+    defer_ev: EventId,
+    tx_ev: EventId,
+    rx_ev: EventId,
+}
+
+impl Ethernet {
+    pub fn new(link: Box<dyn PacketLink>) -> Ethernet {
+        let mut e = Ethernet {
+            link,
+            turn_off_n: false,
+            rx_even_len: false,
+            rx_good_crc: false,
+            rx_overrun_n: true,
+            rx_good_align: false,
+            tx_underrun: false,
+            tx_collision_n: true,
+            rx_mode_n: true,
+            enable_tx: false,
+            last_word: false,
+            enable_rcv: false,
+            local_loop: false,
+            loop_back: false,
+            defer: false,
+            tick_elapsed: false,
+            out_attn: false,
+            in_attn: false,
+            last_rword: false,
+            tx_running: false,
+            rx_running: false,
+            even_len: false,
+            out_data: 0,
+            out_latched: false,
+            fifo: VecDeque::with_capacity(16),
+            fifo_head: 0,
+            input: VecDeque::new(),
+            output: Vec::new(),
+            rx_state: RxState::Preamble,
+            crc: Crc32::default(),
+            defer_ev: EventId::NONE,
+            tx_ev: EventId::NONE,
+            rx_ev: EventId::NONE,
+        };
+        e.reset();
+        e
+    }
+
+    pub fn reset(&mut self) {
+        self.turn_off_n = false;
+        self.rx_even_len = false;
+        self.rx_good_crc = false;
+        self.rx_overrun_n = true;
+        self.tx_underrun = false;
+        self.tx_collision_n = true;
+        self.rx_mode_n = true;
+        self.enable_tx = false;
+        self.last_word = false;
+        self.enable_rcv = false;
+        self.local_loop = false;
+        self.loop_back = false;
+        self.defer = false;
+        self.tick_elapsed = false;
+        self.out_attn = false;
+        self.in_attn = false;
+        self.last_rword = false;
+        self.tx_running = false;
+        self.even_len = false;
+        self.out_data = 0;
+        self.out_latched = false;
+        self.fifo.clear();
+        self.fifo_head = 0;
+        self.input.clear();
+        self.crc.reset();
+    }
+
+    pub fn ether_disp(&self) -> u16 {
+        if self.turn_off_n && (self.out_attn || self.in_attn) {
+            1
+        } else {
+            0
+        }
+    }
+
+    pub fn estatus(&self) -> u16 {
+        !((self.turn_off_n as u16)
+            | (self.rx_even_len as u16) << 1
+            | (self.rx_good_crc as u16) << 2
+            | (self.rx_overrun_n as u16) << 3
+            | (self.rx_good_align as u16) << 4
+            | (!self.tx_underrun as u16) << 5
+            | (self.tx_collision_n as u16) << 6
+            | (self.rx_mode_n as u16) << 7
+            | (self.enable_tx as u16) << 8
+            | (self.last_word as u16) << 9
+            | (self.enable_rcv as u16) << 10
+            | (self.local_loop as u16) << 11
+            | (self.loop_back as u16) << 12)
+    }
+
+    pub fn eoctl(&mut self, v: u16, sched: &mut Scheduler<Ev>, wake: &mut u8) {
+        self.enable_tx = v & 1 != 0;
+        self.last_word = v & 2 != 0;
+        self.defer = v & 4 != 0;
+        self.out_attn = false;
+        self.tx_underrun = false;
+        self.tx_collision_n = true;
+        self.tick_elapsed = false;
+        sched.cancel(self.defer_ev);
+        if self.defer {
+            self.defer_ev = sched.schedule(DEFER_NS, Ev::EtherDefer);
+        } else if self.enable_tx && !self.tx_running && !self.last_word {
+            self.crc.reset();
+            self.start_tx(sched);
+        }
+        if !self.enable_tx {
+            self.fifo.clear();
+            self.fifo_head = 0;
+            sched.cancel(self.tx_ev);
+            self.tx_running = false;
+        }
+        self.update_wakeup(wake);
+    }
+
+    pub fn eictl(&mut self, v: u16, sched: &mut Scheduler<Ev>, wake: &mut u8) {
+        let _ = sched;
+        self.enable_rcv = v & 1 != 0;
+        self.turn_off_n = v & 2 == 0;
+        self.local_loop = v & 4 != 0;
+        self.loop_back = v & 8 != 0;
+        if !self.enable_rcv {
+            self.rx_mode_n = true;
+            self.rx_state = RxState::Preamble;
+            self.in_attn = false;
+            self.last_rword = false;
+            self.rx_good_crc = true;
+            self.rx_good_align = true;
+            self.rx_overrun_n = true;
+            self.rx_even_len = true;
+            if !self.loop_back {
+                self.fifo.clear();
+                self.fifo_head = 0;
+            }
+            self.input.clear();
+            self.crc.reset();
+        }
+        self.update_wakeup(wake);
+    }
+
+    pub fn eodata(&mut self, v: u16) {
+        self.out_data = v;
+        self.out_latched = true;
+    }
+
+    pub fn estrobe(&mut self, cycle: u8, sched: &mut Scheduler<Ev>, wake: &mut u8) {
+        if (cycle == 1 || cycle == 3) && !self.last_word {
+            if !self.out_latched {
+                self.out_attn = false;
+            }
+            if self.fifo.len() < 16 {
+                self.fifo.push_back(self.out_data);
+                self.out_latched = false;
+                self.out_attn = false;
+                self.update_wakeup(wake);
+            } else {
+                self.fifo.pop_front();
+                self.fifo.push_back(self.out_data);
+            }
+        } else if cycle == 2 {
+            self.input.clear();
+            self.fifo.clear();
+            self.fifo_head = 0;
+            self.in_attn = false;
+            self.last_rword = false;
+            self.rx_mode_n = true;
+            sched.cancel(self.rx_ev);
+            self.rx_running = false;
+            self.update_wakeup(wake);
+        }
+    }
+
+    pub fn eidata(&mut self, cycle: u8, _sched: &mut Scheduler<Ev>, wake: &mut u8) -> u16 {
+        let mut value = 0;
+        if !self.fifo.is_empty() {
+            if cycle == 2 {
+                self.fifo_head = self.fifo.pop_front().unwrap();
+            }
+            value = self.fifo_head;
+        }
+        if self.fifo.is_empty() && (self.last_rword || self.loop_back || self.local_loop) {
+            self.rx_running = false;
+            self.last_rword = false;
+            self.in_attn = true;
+            self.rx_mode_n = false;
+            self.rx_good_crc = if self.loop_back || self.local_loop { self.crc.value() == GOOD_CRC } else { true };
+            self.rx_even_len = if self.loop_back || self.local_loop { true } else { self.even_len };
+        }
+        self.update_wakeup(wake);
+        value
+    }
+
+    fn start_tx(&mut self, sched: &mut Scheduler<Ev>) {
+        if !self.tx_running {
+            sched.cancel(self.tx_ev);
+            self.tx_ev = sched.schedule(IPG_NS, Ev::EtherTx);
+            self.output.clear();
+            self.tx_running = true;
+        }
+    }
+
+    pub fn defer_done(&mut self, sched: &mut Scheduler<Ev>, wake: &mut u8) {
+        self.tick_elapsed = true;
+        self.update_wakeup(wake);
+        self.tick_elapsed = false;
+        if self.enable_tx && !self.tx_running {
+            self.start_tx(sched);
+        }
+    }
+
+    pub fn tx_tick(&mut self, sched: &mut Scheduler<Ev>, wake: &mut u8) {
+        if let Some(w) = self.fifo.pop_front() {
+            if self.local_loop || self.loop_back {
+                self.input.push_back(w);
+                self.run_receiver(sched);
+            } else {
+                self.output.push(w);
+            }
+        } else if !self.last_word {
+            self.tx_underrun = true;
+        }
+        if self.last_word && self.fifo.is_empty() {
+            self.tx_running = false;
+            self.out_attn = true;
+            self.complete_tx();
+        } else if self.tx_underrun {
+            self.tx_running = false;
+        } else {
+            self.tx_ev = sched.schedule(TX_WORD_NS, Ev::EtherTx);
+        }
+        self.update_wakeup(wake);
+    }
+
+    fn complete_tx(&mut self) {
+        if self.output.len() < 4 {
+            return;
+        }
+        // Strip the preamble/SFD words the microcode sends.
+        if self.output[3] != 0x55d5 {
+            return;
+        }
+        let words = &self.output[4..];
+        if words.is_empty() {
+            return;
+        }
+        let mut frame = Vec::with_capacity(words.len() * 2);
+        for &w in words {
+            frame.push((w >> 8) as u8);
+            frame.push(w as u8);
+        }
+        self.link.send(&frame);
+    }
+
+    fn run_receiver(&mut self, sched: &mut Scheduler<Ev>) {
+        self.rx_mode_n = false;
+        if !self.rx_running && self.enable_rcv {
+            let d = if self.local_loop || self.loop_back { RX_LOOPBACK_NS } else { RX_WORD_NS };
+            self.rx_ev = sched.schedule(d, Ev::EtherRx);
+            self.rx_running = true;
+        }
+    }
+
+    pub fn rx_poll(&mut self, sched: &mut Scheduler<Ev>) {
+        if !(!self.enable_rcv || !self.turn_off_n || self.enable_tx || self.tx_running || self.local_loop || self.loop_back)
+            && !self.rx_running
+        {
+            if let Some(pkt) = self.link.poll() {
+                for c in pkt.chunks(2) {
+                    let w = if c.len() == 2 { (c[0] as u16) << 8 | c[1] as u16 } else { (c[0] as u16) << 8 };
+                    self.input.push_back(w);
+                }
+                self.fifo.clear();
+                self.fifo_head = 0;
+                self.rx_state = RxState::Data;
+                self.even_len = pkt.len() % 2 == 0;
+                self.run_receiver(sched);
+            }
+        } else if !self.enable_rcv || !self.turn_off_n {
+            // Receiver off: drop anything that arrives.
+            while self.link.poll().is_some() {}
+        }
+        sched.schedule(RX_POLL_NS, Ev::EtherPoll);
+    }
+
+    pub fn rx_tick(&mut self, sched: &mut Scheduler<Ev>, wake: &mut u8) {
+        if let Some(&w) = self.input.front() {
+            match self.rx_state {
+                RxState::Preamble => {
+                    self.input.pop_front();
+                    if w == 0x55d5 {
+                        self.rx_state = RxState::Data;
+                    }
+                }
+                RxState::Data => {
+                    if self.fifo.len() < 16 {
+                        self.input.pop_front();
+                        self.fifo.push_back(w);
+                        self.crc.add_word(w);
+                        self.update_wakeup(wake);
+                    }
+                }
+            }
+        }
+        if !self.input.is_empty() {
+            self.rx_ev = sched.schedule(RX_WORD_NS, Ev::EtherRx);
+        } else {
+            self.last_rword = true;
+            self.update_wakeup(wake);
+        }
+    }
+
+    fn update_wakeup(&mut self, wake: &mut u8) {
+        let tx = self.enable_tx && self.fifo.len() < 16 && !self.defer && !self.last_word;
+        let defer = self.defer && self.tick_elapsed;
+        let rx = !self.rx_mode_n && (self.fifo.len() > 2 || self.last_rword);
+        if tx || defer || rx || self.out_attn || self.in_attn {
+            *wake |= 1 << T_ETHER;
+        } else {
+            *wake &= !(1 << T_ETHER);
+        }
+    }
+}

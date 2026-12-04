@@ -1,0 +1,374 @@
+//! The Xerox 8010 "Dandelion": an AM2901-based microcoded central processor
+//! (CP) with 4K words of writable control store, an Intel 8085 I/O processor
+//! (IOP), SA1000-interface rigid disk, 8" floppy, 10 Mb Ethernet and a
+//! 1024x808 bitmapped display refreshed by CP microcode.
+
+pub mod cp;
+pub mod devices;
+pub mod disk;
+pub mod display;
+pub mod ethernet;
+pub mod fdc;
+pub mod iopdev;
+pub mod memory;
+
+use crate::config::Config;
+use crate::cpu::i8085::I8085;
+use crate::cpu::Bus8085;
+use crate::input::{Key, MouseButton};
+use crate::machine::Machine;
+use crate::media::floppy::FloppyImage;
+use crate::video::Framebuffer;
+use cp::DlionCp;
+use devices::Devices;
+use std::io;
+use std::path::Path;
+
+/// One CP microcycle.
+pub const CP_CYCLE_NS: u64 = 137;
+/// CP microcycles per 8085 T-state.
+const CP_PER_IOP_T: u32 = 4;
+
+/// Scheduled hardware events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ev {
+    HRetrace,
+    LostSync,
+    DiskWord,
+    DiskSeekDone,
+    FloppyIndex,
+    FdcIndexReset,
+    Fdc(fdc::FdcOp),
+    EtherDefer,
+    EtherTx,
+    EtherRx,
+    EtherPoll,
+    PrinterWake,
+    TodTick,
+}
+
+pub struct Dandelion {
+    pub iop: I8085,
+    pub cp: DlionCp,
+    pub dev: Devices,
+    iop_debt: i64,
+}
+
+/// The IOP's view of the world.
+struct IopBus<'a> {
+    cp: &'a mut DlionCp,
+    dev: &'a mut Devices,
+}
+
+impl IopBus<'_> {
+    fn port_in(&mut self, port: u8) -> u8 {
+        let d = &mut *self.dev;
+        match port {
+            0x84..=0x87 => d.fdc.read_port(port, d.dma.tc()),
+            0xe8 => d.fdc.read_port(port, d.dma.tc()),
+            0x88 | 0x89 => d.tty.read(port),
+            0xa8 => d.dma.read_status(),
+            0xd0 | 0xe9 | 0xea | 0xed | 0xee | 0xef => d.misc_read(port),
+            0xeb | 0xec | 0xf8..=0xff => self.cp.iop_port_read(port, &mut d.wake),
+            _ => 0,
+        }
+    }
+
+    fn port_out(&mut self, port: u8, v: u8) {
+        let d = &mut *self.dev;
+        match port {
+            0x84..=0x87 | 0xe8 => d.fdc.write_port(port, v, &mut d.sched),
+            0x88 | 0x89 => d.tty.write(port, v),
+            0xa0..=0xa8 => d.dma.write_port(port, v),
+            0x8d | 0x8f | 0xd0 | 0xe9 | 0xea | 0xed | 0xef => d.misc_write(port, v),
+            0xeb | 0xec | 0xee | 0xf8..=0xfd | 0xfe | 0xff => self.cp.iop_port_write(port, v, &mut d.wake),
+            _ => {}
+        }
+    }
+}
+
+impl Bus8085 for IopBus<'_> {
+    #[inline]
+    fn mem_read(&mut self, a: u16) -> u8 {
+        match a {
+            0x0000..=0x1fff => self.dev.rom[a as usize],
+            0x2000..=0x5fff => self.dev.ram[a as usize],
+            0x80b0..=0x80bf => self.dev.host_prom[(a - 0x80b0) as usize],
+            0x8001..=0x80ff => self.port_in(a as u8),
+            _ => 0xff,
+        }
+    }
+    #[inline]
+    fn mem_write(&mut self, a: u16, v: u8) {
+        match a {
+            0x2000..=0x5fff => self.dev.ram[a as usize] = v,
+            0x8001..=0x80ff => self.port_out(a as u8, v),
+            _ => {}
+        }
+    }
+    fn io_read(&mut self, port: u8) -> u8 {
+        self.port_in(port)
+    }
+    fn io_write(&mut self, port: u8, v: u8) {
+        self.port_out(port, v)
+    }
+}
+
+/// Load the four 2 KB IOP PROMs (rev 3.1 set: U129-U132).
+fn load_proms(dir: &Path) -> io::Result<Vec<u8>> {
+    let mut rom = vec![0xffu8; 0x2000];
+    for (name, at) in [("537P03029.bin", 0x0000), ("537P03030.bin", 0x0800), ("537P03700.bin", 0x1000), ("537P03032.bin", 0x1800)]
+    {
+        let p = dir.join(name);
+        let d = std::fs::read(&p).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", p.display())))?;
+        if d.len() != 0x800 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}: expected 2048 bytes", p.display())));
+        }
+        rom[at..at + 0x800].copy_from_slice(&d);
+    }
+    Ok(rom)
+}
+
+impl Dandelion {
+    pub fn new(cfg: &Config) -> io::Result<Dandelion> {
+        let rom_dir = cfg.rom_dir.join("8010");
+        let rom = load_proms(&rom_dir).or_else(|_| load_proms(&cfg.rom_dir))?;
+        let kw = cfg.memory_kw.clamp(128, 1024);
+        let link = crate::net::open_link(&cfg.network, cfg.host_mac());
+        let mut dev = Devices::new(
+            memory::Memory::new(kw),
+            rom,
+            cfg.host_id,
+            ethernet::Ethernet::new(link),
+            iopdev::TodClock::new(cfg.tod_seconds()),
+        );
+        dev.alt_boot = cfg.alt_boot;
+        dev.alt_boot_counter = cfg.alt_boot;
+        if let Some(hd) = &cfg.hard_disk {
+            if hd.exists() {
+                dev.disk.drive.load(hd)?;
+            } else {
+                eprintln!("dunnock: creating new Q2040 pack {}", hd.display());
+                dev.disk.drive.new_pack(disk::DriveType::Q2040, hd);
+            }
+        }
+        if let Some(fd) = &cfg.floppy {
+            dev.fdc.insert(FloppyImage::load(fd)?);
+        }
+        let mut m = Dandelion { iop: I8085::new(), cp: DlionCp::new(), dev, iop_debt: 0 };
+        m.start_events();
+        Ok(m)
+    }
+
+    fn start_events(&mut self) {
+        let s = &mut self.dev.sched;
+        s.schedule(disk::DISK_WORD_NS, Ev::DiskWord);
+        s.schedule(fdc::INDEX_INTERVAL_NS, Ev::FloppyIndex);
+        s.schedule(ethernet::RX_POLL_NS, Ev::EtherPoll);
+        s.schedule(1_000_000_000, Ev::TodTick);
+    }
+
+    fn dispatch(&mut self, ev: Ev) {
+        let d = &mut self.dev;
+        match ev {
+            Ev::HRetrace => d.display.hretrace(&d.mem, &mut d.sched, &mut d.wake, &mut d.fb),
+            Ev::LostSync => d.display.lost_sync(&mut d.sched, &mut d.fb),
+            Ev::DiskWord => {
+                d.disk.disk_word(&mut d.sched, &mut d.wake);
+                d.sched.schedule(disk::DISK_WORD_NS, Ev::DiskWord);
+            }
+            Ev::DiskSeekDone => d.disk.seek_done(&mut d.wake),
+            Ev::FloppyIndex => d.fdc.index_event(&mut d.sched),
+            Ev::FdcIndexReset => d.fdc.index_reset_done(),
+            Ev::Fdc(op) => d.fdc.event(op, &mut d.sched),
+            Ev::EtherDefer => d.eth.defer_done(&mut d.sched, &mut d.wake),
+            Ev::EtherTx => d.eth.tx_tick(&mut d.sched, &mut d.wake),
+            Ev::EtherRx => d.eth.rx_tick(&mut d.sched, &mut d.wake),
+            Ev::EtherPoll => d.eth.rx_poll(&mut d.sched),
+            Ev::PrinterWake => self.cp.printer_wake(&mut self.dev),
+            Ev::TodTick => {
+                d.tod.tick();
+                d.sched.schedule(1_000_000_000, Ev::TodTick);
+            }
+        }
+        if self.dev.fdc.irq_edge {
+            self.dev.fdc.irq_edge = false;
+            self.iop.pulse_rst75();
+        }
+    }
+
+    /// Run the DMA controller once; returns true if it took the bus.
+    fn run_dma(&mut self) -> bool {
+        let drq = [self.dev.fdc.dma_drq(), self.cp.dma_drq(), false, false];
+        let Some(ch) = self.dev.dma.select(drq) else { return false };
+        let c = self.dev.dma.ch[ch];
+        match c.kind {
+            2 => {
+                // memory -> device
+                let v = IopBus { cp: &mut self.cp, dev: &mut self.dev }.mem_read(c.addr);
+                match ch {
+                    0 => self.dev.fdc.dma_write(v),
+                    _ => self.cp.dma_write(v, &mut self.dev.wake),
+                }
+            }
+            1 => {
+                let v = match ch {
+                    0 => self.dev.fdc.dma_read(),
+                    _ => self.cp.dma_read(&mut self.dev.wake),
+                };
+                IopBus { cp: &mut self.cp, dev: &mut self.dev }.mem_write(c.addr, v);
+            }
+            _ => {}
+        }
+        if self.dev.dma.advance(ch) {
+            match ch {
+                0 => self.dev.fdc.dma_complete(),
+                _ => self.cp.chan.dma_complete_n = true,
+            }
+        }
+        true
+    }
+
+    /// Execute one IOP instruction (or DMA cycle) and the CP cycles that fit in it.
+    #[inline]
+    pub fn step(&mut self) -> u64 {
+        let t = if self.run_dma() {
+            4
+        } else {
+            let mut bus = IopBus { cp: &mut self.cp, dev: &mut self.dev };
+            self.iop.step(&mut bus)
+        };
+        if self.dev.fdc.irq_edge {
+            self.dev.fdc.irq_edge = false;
+            self.iop.pulse_rst75();
+        }
+        let cycles = t * CP_PER_IOP_T;
+        for _ in 0..cycles {
+            self.dev.sched.advance(CP_CYCLE_NS);
+            if self.dev.sched.due() {
+                while let Some((ev, _)) = self.dev.sched.pop_due() {
+                    self.dispatch(ev);
+                }
+            }
+            self.cp.step(&mut self.dev);
+        }
+        cycles as u64 * CP_CYCLE_NS
+    }
+
+    fn key_code(key: Key) -> Option<u8> {
+        use Key::*;
+        Some(match key {
+            A => 0x5c, B => 0x48, C => 0x4a, D => 0x5a, E => 0x6a, F => 0x59, G => 0x58, H => 0x57,
+            I => 0x65, J => 0x56, K => 0x55, L => 0x54, M => 0x46, N => 0x47, O => 0x64, P => 0x63,
+            Q => 0x6c, R => 0x69, S => 0x5b, T => 0x68, U => 0x66, V => 0x49, W => 0x6b, X => 0x4b,
+            Y => 0x67, Z => 0x4c,
+            Num0 => 0x73, Num1 => 0x7c, Num2 => 0x7b, Num3 => 0x7a, Num4 => 0x79, Num5 => 0x78,
+            Num6 => 0x77, Num7 => 0x76, Num8 => 0x75, Num9 => 0x74,
+            Minus => 0x72, Equals => 0x71, Return | KpEnter => 0x50, Space => 0x36, Backspace => 0x70,
+            LBracket => 0x62, RBracket => 0x61, Period => 0x44, Comma => 0x45, Slash => 0x43,
+            Semicolon => 0x53, Quote => 0x52, Backquote => 0x51, Right => 0x7d, Tab => 0x6d,
+            CapsLock => 0x5e, LShift => 0x5f, RShift => 0x42,
+            F1 => 0x3a, F2 => 0x3b, F3 => 0x39, F4 => 0x19, F5 => 0x28, F6 => 0x18,
+            F7 => 0x37, F8 => 0x17, F9 => 0x1d, F10 => 0x1c, F11 => 0x1b, F12 => 0x1a,
+            PrintScreen => 0x16, ScrollLock => 0x14, Pause => 0x13, NumLock => 0x12,
+            Home => 0x22, PageUp => 0x15, End | Escape => 0x30, PageDown => 0x31, Up => 0x23,
+            Left => 0x24, Backslash => 0x33, Down => 0x32,
+            LCtrl | RCtrl => 0x17, LAlt | RAlt | LMeta | RMeta => 0x37,
+            Delete => 0x3b, Insert => 0x35,
+            _ => return None,
+        })
+    }
+}
+
+impl Machine for Dandelion {
+    fn name(&self) -> &'static str {
+        "Xerox 8010 (Dandelion)"
+    }
+
+    fn run_for(&mut self, ns: u64) {
+        self.iop_debt += ns as i64;
+        while self.iop_debt > 0 {
+            self.iop_debt -= self.step() as i64;
+        }
+    }
+
+    fn now_ns(&self) -> u64 {
+        self.dev.sched.now()
+    }
+
+    fn framebuffer(&self) -> &Framebuffer {
+        &self.dev.fb
+    }
+
+    fn key(&mut self, key: Key, down: bool) {
+        if let Some(c) = Self::key_code(key) {
+            self.dev.kbd.key(c, down);
+        }
+    }
+
+    fn mouse_move(&mut self, dx: i32, dy: i32) {
+        self.dev.mouse.moved(dx, dy);
+    }
+
+    fn mouse_button(&mut self, b: MouseButton, down: bool) {
+        let bit = match b {
+            MouseButton::Left => 4,
+            MouseButton::Right => 2,
+            MouseButton::Middle => 1,
+        };
+        if down {
+            self.dev.mouse.buttons |= bit;
+        } else {
+            self.dev.mouse.buttons &= !bit;
+        }
+    }
+
+    fn mp_code(&self) -> Option<u16> {
+        if self.dev.mp_blank {
+            None
+        } else {
+            Some(self.dev.mp)
+        }
+    }
+
+    fn insert_floppy(&mut self, path: Option<&Path>) -> io::Result<()> {
+        match path {
+            Some(p) => self.dev.fdc.insert(FloppyImage::load(p)?),
+            None => self.dev.fdc.eject(),
+        }
+        Ok(())
+    }
+
+    fn shutdown(&mut self) {
+        if let Err(e) = self.dev.disk.drive.save() {
+            eprintln!("dunnock: saving rigid disk: {e}");
+        }
+        self.dev.fdc.eject();
+    }
+
+    fn status(&self) -> String {
+        format!(
+            "8010  MP {}  CP {}M uinstr  IOP pc {:04x}",
+            self.mp_code().map(|v| format!("{v:04}")).unwrap_or_else(|| "----".into()),
+            self.cp.instructions / 1_000_000,
+            self.iop.pc()
+        )
+    }
+
+    fn take_tty_output(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.dev.tty.tx)
+    }
+
+    fn reset(&mut self) {
+        self.iop.reset();
+        self.cp.reset();
+        self.dev.dma.reset();
+        self.dev.fdc.reset();
+        self.dev.reset_misc();
+        self.dev.disk.reset();
+        self.dev.eth.reset();
+        self.dev.wake = 0;
+        let Devices { display, fb, .. } = &mut self.dev;
+        display.reset(fb);
+    }
+}

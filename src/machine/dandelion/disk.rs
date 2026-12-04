@@ -1,0 +1,586 @@
+//! The Dandelion's SA1000-interface rigid disk: the Shugart controller on the
+//! HSIO board (the CP "K" functions) and an SA1004 / Quantum Q2040 / Q2080 drive.
+//!
+//! Image format (compatible with Darkstar disk packs): one byte of drive type
+//! (1 = SA1004, 2 = Q2040, 3 = Q2080) followed by every track of every head of
+//! every cylinder, 5325 words per track, each word stored as 3 little-endian
+//! bytes: data in the low 16 bits, flags (0x1 = address mark, 0x2 = CRC) in the
+//! top byte.
+
+use super::cp::T_DISK;
+use super::Ev;
+use crate::sched::Scheduler;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+pub const WORDS_PER_TRACK: usize = 5325;
+/// Time for one word to pass under the head (27 CP cycles, ~3.6 us).
+pub const DISK_WORD_NS: u64 = 3699;
+const SEEK_NS: u64 = 25_000_000;
+
+const HEADER_AM: u32 = 0x1a141;
+const LABEL_DATA_AM: u32 = 0x1a143;
+const FAKE_CRC: u32 = 0x2beef;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriveType {
+    None = 0,
+    Sa1004 = 1,
+    Q2040 = 2,
+    Q2080 = 3,
+}
+
+impl DriveType {
+    pub fn geometry(self) -> (usize, usize) {
+        match self {
+            DriveType::Q2040 => (512, 8),
+            DriveType::Q2080 => (1172, 7),
+            _ => (256, 4),
+        }
+    }
+}
+
+pub struct Sa1000Drive {
+    pub kind: DriveType,
+    pub path: Option<PathBuf>,
+    pub cylinders: usize,
+    pub heads: usize,
+    tracks: Vec<u32>,
+    pub cylinder: usize,
+    pub head: usize,
+    pub word_index: usize,
+    current: u32,
+    pub index: bool,
+    pub seek_complete: bool,
+    last_step: bool,
+    step_count: i32,
+    time_since_step: u32,
+    direction_in: bool,
+    dest_cylinder: usize,
+    pub dirty: bool,
+}
+
+impl Default for Sa1000Drive {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Sa1000Drive {
+    pub fn new() -> Self {
+        let (c, h) = DriveType::None.geometry();
+        Sa1000Drive {
+            kind: DriveType::None,
+            path: None,
+            cylinders: c,
+            heads: h,
+            tracks: vec![0; c * h * WORDS_PER_TRACK],
+            cylinder: 0,
+            head: 0,
+            word_index: 0,
+            current: 0,
+            index: false,
+            seek_complete: true,
+            last_step: false,
+            step_count: 0,
+            time_since_step: 0,
+            direction_in: false,
+            dest_cylinder: 0,
+            dirty: false,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.cylinder = 0;
+        self.head = 0;
+        self.word_index = 0;
+        self.index = false;
+        self.seek_complete = true;
+        self.last_step = false;
+    }
+
+    /// Create a blank (unformatted) pack of the given type.
+    pub fn new_pack(&mut self, kind: DriveType, path: &Path) {
+        let (c, h) = kind.geometry();
+        self.kind = kind;
+        self.cylinders = c;
+        self.heads = h;
+        self.tracks = vec![0; c * h * WORDS_PER_TRACK];
+        self.path = Some(path.to_path_buf());
+        self.dirty = true;
+    }
+
+    pub fn load(&mut self, path: &Path) -> io::Result<()> {
+        let d = fs::read(path)?;
+        if d.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "empty disk image"));
+        }
+        let kind = match d[0] {
+            1 => DriveType::Sa1004,
+            2 => DriveType::Q2040,
+            3 => DriveType::Q2080,
+            _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "unsupported SA1000 drive type")),
+        };
+        let (c, h) = kind.geometry();
+        let n = c * h * WORDS_PER_TRACK;
+        if d.len() < 1 + n * 3 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "short disk image"));
+        }
+        let mut tracks = Vec::with_capacity(n);
+        for i in 0..n {
+            let p = 1 + i * 3;
+            tracks.push(d[p] as u32 | (d[p + 1] as u32) << 8 | (d[p + 2] as u32) << 16);
+        }
+        self.kind = kind;
+        self.cylinders = c;
+        self.heads = h;
+        self.tracks = tracks;
+        self.path = Some(path.to_path_buf());
+        self.dirty = false;
+        Ok(())
+    }
+
+    pub fn save(&mut self) -> io::Result<()> {
+        let Some(path) = self.path.clone() else { return Ok(()) };
+        if !self.dirty || self.kind == DriveType::None {
+            return Ok(());
+        }
+        let mut out = Vec::with_capacity(1 + self.tracks.len() * 3);
+        out.push(self.kind as u8);
+        for &w in &self.tracks {
+            out.extend_from_slice(&[w as u8, (w >> 8) as u8, (w >> 16) as u8]);
+        }
+        let tmp = path.with_extension("tmp-save");
+        fs::write(&tmp, out)?;
+        fs::rename(&tmp, &path)?;
+        self.dirty = false;
+        Ok(())
+    }
+
+    pub fn ready(&self) -> bool {
+        self.kind != DriveType::None
+    }
+
+    #[inline]
+    fn idx(&self) -> usize {
+        (self.cylinder * self.heads + self.head) * WORDS_PER_TRACK + self.word_index
+    }
+
+    pub fn set_head(&mut self, head: usize) {
+        self.head = head % self.heads;
+    }
+
+    pub fn step(&mut self, direction_in: bool, step: bool) {
+        if step && !self.last_step {
+            if self.step_count == 0 {
+                self.direction_in = direction_in;
+            }
+            self.time_since_step = 0;
+            self.step_count += 1;
+            self.seek_complete = false;
+        }
+        self.last_step = step;
+    }
+
+    fn write(&mut self, w: u32) {
+        let i = self.idx();
+        self.tracks[i] = w;
+        self.dirty = true;
+    }
+
+    /// Advance one word; returns true if a buffered seek should start now.
+    fn spin(&mut self, sched: &mut Scheduler<Ev>) {
+        let i = self.idx();
+        self.current = self.tracks[i];
+        self.word_index += 1;
+        if self.word_index == WORDS_PER_TRACK {
+            self.word_index = 0;
+            self.index = true;
+        } else {
+            self.index = false;
+        }
+        // Buffered seeks: once 350 us pass without a step pulse, perform the seek.
+        self.time_since_step += 370;
+        if self.time_since_step > 35_000 && self.step_count > 0 {
+            let delta = self.step_count as i64 * if self.direction_in { 1 } else { -1 };
+            self.dest_cylinder = (self.cylinder as i64 + delta).clamp(0, self.cylinders as i64 - 1) as usize;
+            self.step_count = 0;
+            sched.schedule(SEEK_NS, Ev::DiskSeekDone);
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Transfer {
+    None,
+    Read,
+    Write,
+    Verify,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Phase {
+    // write
+    AutoPreamble,
+    Preamble,
+    AddressMark,
+    Data,
+    Crc,
+    Complete,
+    // read / verify
+    WaitAm,
+    RData,
+    RCrc,
+}
+
+const SR_FIRMWARE: u8 = 0;
+const SR_SEEK_COMPLETE: u8 = 1;
+const SR_INDEX: u8 = 2;
+const SR_SECTOR: u8 = 3;
+const SR_READ_WORD: u8 = 4;
+const SR_WRITE_WORD: u8 = 5;
+
+pub struct ShugartController {
+    pub drive: Sa1000Drive,
+    write_enable: bool,
+    write_crc: bool,
+    transfer_enable: bool,
+    firmware_enable: bool,
+    drive_select: bool,
+    head_select: usize,
+    request: u8,
+    verify_error: bool,
+    crc_error: bool,
+    overrun: bool,
+    write_fault: bool,
+    sector_found: bool,
+    index_found: bool,
+    read_word_ready: bool,
+    read_data: u32,
+    pipeline: [u16; 2],
+    pipe_len: usize,
+    transfer: Transfer,
+    wphase: Phase,
+    vphase: Phase,
+    rphase: Phase,
+    count: u32,
+}
+
+impl Default for ShugartController {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ShugartController {
+    pub fn new() -> Self {
+        ShugartController {
+            drive: Sa1000Drive::new(),
+            write_enable: false,
+            write_crc: false,
+            transfer_enable: false,
+            firmware_enable: false,
+            drive_select: false,
+            head_select: 0,
+            request: 6,
+            verify_error: false,
+            crc_error: false,
+            overrun: false,
+            write_fault: false,
+            sector_found: false,
+            index_found: false,
+            read_word_ready: false,
+            read_data: 0,
+            pipeline: [0; 2],
+            pipe_len: 0,
+            transfer: Transfer::None,
+            wphase: Phase::AutoPreamble,
+            vphase: Phase::WaitAm,
+            rphase: Phase::WaitAm,
+            count: 0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        let drive = std::mem::take(&mut self.drive);
+        *self = ShugartController::new();
+        self.drive = drive;
+        self.drive.reset();
+    }
+
+    fn push(&mut self, v: u16) {
+        if self.pipe_len < 2 {
+            self.pipeline[self.pipe_len] = v;
+            self.pipe_len += 1;
+        }
+    }
+
+    fn pop(&mut self) -> Option<u16> {
+        if self.pipe_len == 0 {
+            return None;
+        }
+        let v = self.pipeline[0];
+        self.pipeline[0] = self.pipeline[1];
+        self.pipe_len -= 1;
+        Some(v)
+    }
+
+    fn seek_complete(&self) -> bool {
+        self.drive.ready() && self.drive_select && self.drive.seek_complete
+    }
+
+    fn reset_transfer(&mut self) {
+        self.transfer = Transfer::None;
+        self.wphase = Phase::AutoPreamble;
+        self.vphase = Phase::WaitAm;
+        self.rphase = Phase::WaitAm;
+        self.count = 0;
+        self.pipe_len = 0;
+    }
+
+    pub fn set_kctl(&mut self, v: u16, wake: &mut u8) {
+        self.write_enable = v & 0x0001 != 0;
+        let wakeup_control = ((v & 0x0006) >> 1) as u8;
+        self.write_crc = v & 0x0008 != 0;
+        self.transfer_enable = v & 0x0010 != 0;
+        self.firmware_enable = v & 0x0020 != 0;
+        let direction_in = v & 0x0040 != 0;
+        let step = v & 0x0080 != 0;
+        self.drive_select = v & 0x0400 != 0;
+        self.head_select = ((v & 0xf800) >> 11) as usize;
+        self.request = wakeup_control | if self.transfer_enable { 4 } else { 0 };
+        if !self.drive_select {
+            self.write_fault = false;
+        }
+        self.drive.step(direction_in, step);
+        self.drive.set_head(self.head_select);
+
+        let wake_now = match self.request {
+            SR_FIRMWARE => self.firmware_enable,
+            SR_SEEK_COMPLETE => self.seek_complete(),
+            SR_INDEX => self.index_found,
+            SR_SECTOR => self.sector_found,
+            _ => false,
+        };
+
+        if self.transfer_enable {
+            let new = if self.request == SR_WRITE_WORD {
+                if self.write_enable {
+                    Transfer::Write
+                } else {
+                    Transfer::Verify
+                }
+            } else {
+                Transfer::Read
+            };
+            self.transfer = new;
+        } else {
+            self.reset_transfer();
+        }
+
+        if wake_now {
+            *wake |= 1 << T_DISK;
+        } else {
+            *wake &= !(1 << T_DISK);
+        }
+    }
+
+    pub fn clr_kflags(&mut self, wake: &mut u8) {
+        if self.request != SR_FIRMWARE && self.request != SR_SEEK_COMPLETE {
+            *wake &= !(1 << T_DISK);
+        }
+        self.verify_error = false;
+        self.crc_error = false;
+        self.overrun = false;
+        self.index_found = false;
+        self.sector_found = false;
+    }
+
+    pub fn read_kstatus(&self) -> u16 {
+        !((self.verify_error as u16)
+            | (self.crc_error as u16) << 1
+            | (self.overrun as u16) << 2
+            | (self.write_fault as u16) << 3
+            | (!self.drive.ready() as u16) << 4
+            | 1 << 5 // SA1000 interface
+            | (!self.sector_found as u16) << 6
+            | (self.index_found as u16) << 7
+            | (self.firmware_enable as u16) << 8
+            | ((self.drive.cylinder == 0) as u16) << 9
+            | (self.seek_complete() as u16) << 10
+            | (((!self.head_select) & 0x1f) as u16) << 11)
+    }
+
+    pub fn read_ktest(&self) -> u16 {
+        match self.drive.kind {
+            DriveType::Q2040 => 0x40,
+            DriveType::Q2080 => {
+                if (!self.head_select) & 0x10 == 0 {
+                    0x40
+                } else {
+                    0
+                }
+            }
+            _ => 0,
+        }
+    }
+
+    pub fn set_kodata(&mut self, v: u16, wake: &mut u8) {
+        self.push(v);
+        if self.request == SR_WRITE_WORD {
+            *wake &= !(1 << T_DISK);
+        }
+    }
+
+    pub fn read_kidata(&mut self, wake: &mut u8) -> u16 {
+        if !self.read_word_ready {
+            self.overrun = true;
+        }
+        if self.request == SR_READ_WORD {
+            *wake &= !(1 << T_DISK);
+        }
+        self.read_word_ready = false;
+        self.read_data as u16
+    }
+
+    pub fn seek_done(&mut self, wake: &mut u8) {
+        self.drive.cylinder = self.drive.dest_cylinder;
+        self.drive.seek_complete = true;
+        if self.request == SR_SEEK_COMPLETE && self.seek_complete() {
+            *wake |= 1 << T_DISK;
+        }
+    }
+
+    /// A new word has rotated under the head.
+    pub fn disk_word(&mut self, sched: &mut Scheduler<Ev>, wake: &mut u8) {
+        self.drive.spin(sched);
+        if self.drive.index {
+            self.index_found = true;
+            if self.request == SR_INDEX {
+                *wake |= 1 << T_DISK;
+            }
+        }
+        if self.read_word_ready && self.transfer_enable && self.transfer == Transfer::Read && self.rphase == Phase::RData {
+            self.overrun = true;
+        }
+        self.read_word_ready = true;
+        self.read_data = self.drive.current;
+        if self.read_data == HEADER_AM {
+            self.sector_found = true;
+        }
+        if !self.transfer_enable {
+            return;
+        }
+        let mut wk = false;
+        let wants_write = self.request == SR_WRITE_WORD;
+        match self.transfer {
+            Transfer::Write => match self.wphase {
+                Phase::AutoPreamble => {
+                    self.drive.write(0);
+                    self.count += 1;
+                    if self.count > 1 {
+                        self.count = 0;
+                        self.wphase = Phase::Preamble;
+                        wk = wants_write;
+                    }
+                }
+                Phase::Preamble => {
+                    match self.pop() {
+                        Some(v) => self.drive.write(v as u32),
+                        None => self.overrun = true,
+                    }
+                    wk = wants_write;
+                    self.count += 1;
+                    if self.count > 4 {
+                        self.count = 0;
+                        self.wphase = Phase::AddressMark;
+                    }
+                }
+                Phase::AddressMark => {
+                    let v = self.pop().unwrap_or_else(|| {
+                        self.overrun = true;
+                        0
+                    });
+                    self.drive.write(v as u32 | 0x10000);
+                    wk = wants_write;
+                    self.wphase = Phase::Data;
+                }
+                Phase::Data => {
+                    wk = wants_write;
+                    if self.write_crc {
+                        self.wphase = Phase::Crc;
+                        self.count = 0;
+                        self.drive.write(FAKE_CRC);
+                    } else {
+                        self.count += 1;
+                        match self.pop() {
+                            Some(v) => self.drive.write(v as u32),
+                            None => self.overrun = true,
+                        }
+                    }
+                }
+                Phase::Crc => {
+                    self.drive.write(0x2dead);
+                    self.count += 1;
+                    wk = wants_write;
+                    if self.count > 1 {
+                        self.wphase = Phase::Complete;
+                    }
+                }
+                _ => {}
+            },
+            Transfer::Verify => match self.vphase {
+                Phase::WaitAm => {
+                    if self.read_data == HEADER_AM || self.read_data == LABEL_DATA_AM {
+                        wk = true;
+                        self.vphase = Phase::RData;
+                        self.crc_error = true;
+                        if self.pipe_len == 0 {
+                            self.push(0);
+                        }
+                    }
+                }
+                Phase::RData => {
+                    let wd = self.pop().unwrap_or(0);
+                    if self.read_data & 0x20000 != 0 {
+                        self.crc_error = self.read_data != FAKE_CRC;
+                        self.vphase = Phase::RCrc;
+                    } else if wd as u32 != self.read_data {
+                        self.verify_error = true;
+                    }
+                    wk = true;
+                }
+                _ => {
+                    self.pop();
+                    wk = true;
+                }
+            },
+            Transfer::Read => match self.rphase {
+                Phase::WaitAm => {
+                    if self.read_data == HEADER_AM || self.read_data == LABEL_DATA_AM {
+                        wk = true;
+                        self.rphase = Phase::RData;
+                    }
+                }
+                Phase::RData => {
+                    if self.read_data & 0x20000 != 0 {
+                        if self.read_data != FAKE_CRC {
+                            self.crc_error = true;
+                        }
+                        self.rphase = Phase::RCrc;
+                    }
+                    wk = true;
+                }
+                _ => {
+                    self.pop();
+                    wk = true;
+                }
+            },
+            Transfer::None => {}
+        }
+        if wk {
+            *wake |= 1 << T_DISK;
+        }
+    }
+}

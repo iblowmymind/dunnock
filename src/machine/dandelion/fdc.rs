@@ -1,0 +1,530 @@
+//! The 8010 IOP's floppy subsystem: a WD FD1797 controller plus the IOP's
+//! external floppy state/status registers, driving a Shugart SA800-style 8"
+//! drive.  Works at the sector level against `media::floppy::FloppyImage`.
+
+use super::Ev;
+use crate::media::floppy::{FloppyImage, Mode, Track};
+use crate::sched::Scheduler;
+
+const CMD_BEGIN_NS: u64 = 12_000;
+const STEP_NS: u64 = 6_000_000;
+pub const INDEX_INTERVAL_NS: u64 = 250_000_000;
+const INDEX_DURATION_NS: u64 = 10_000;
+const RESET_INDEX_NS: u64 = 10_000_000;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FdcOp {
+    Seek { verify: bool, head_load: bool },
+    Step { update: bool, verify: bool, head_load: bool },
+    StepDo { update: bool, verify: bool, head_load: bool },
+    Sector { read: bool, side: bool },
+    WriteTrack,
+}
+
+pub struct FloppyDrive {
+    pub disk: Option<FloppyImage>,
+    pub track: usize,
+    pub index: bool,
+    pub disk_change: bool,
+    pub select: bool,
+}
+
+impl FloppyDrive {
+    fn set_select(&mut self, s: bool) {
+        self.select = s;
+        if !s {
+            self.disk_change = false;
+        }
+    }
+    pub fn loaded(&self) -> bool {
+        self.disk.is_some()
+    }
+    fn write_protected(&self) -> bool {
+        self.disk.as_ref().map(|d| d.write_protected).unwrap_or(false)
+    }
+    fn single_sided(&self) -> bool {
+        self.disk.as_ref().map(|d| !d.double_sided()).unwrap_or(false)
+    }
+    fn seek_to(&mut self, t: i32) {
+        self.track = t.clamp(0, 76) as usize;
+    }
+}
+
+pub struct Fdc {
+    pub drive: FloppyDrive,
+    track: u8,
+    sector: u8,
+    data: u8,
+    crc_error: bool,
+    busy: bool,
+    head_loaded: bool,
+    seek_error: bool,
+    rnf: bool,
+    drq: bool,
+    drq_counter: u32,
+    index_reset: bool,
+    enabled: bool,
+    pub interrupt: bool,
+    /// Set when the controller asserts INTRQ; the machine turns this into an
+    /// RST 7.5 edge on the 8085.
+    pub irq_edge: bool,
+    last_cmd: u8,
+    double_density: bool,
+    side_select: bool,
+    abort: bool,
+    seek_dest: i32,
+    step_dir_in: bool,
+    buf: Vec<u8>,
+    buf_pos: usize,
+    buf_target: Option<(usize, usize, usize)>,
+    wt_buf: Vec<u8>,
+    wt_side: bool,
+}
+
+const C_RESTORE: u8 = 0;
+const C_READ_SECTOR: u8 = 8;
+const C_WRITE_SECTOR: u8 = 0xa;
+const C_FORCE_INT: u8 = 0xd;
+const C_WRITE_TRACK: u8 = 0xf;
+
+impl Default for Fdc {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Fdc {
+    pub fn new() -> Fdc {
+        Fdc {
+            drive: FloppyDrive { disk: None, track: 0, index: false, disk_change: false, select: false },
+            track: 0,
+            sector: 0,
+            data: 0,
+            crc_error: false,
+            busy: false,
+            head_loaded: false,
+            seek_error: false,
+            rnf: false,
+            drq: false,
+            drq_counter: 16,
+            index_reset: false,
+            enabled: false,
+            interrupt: false,
+            irq_edge: false,
+            last_cmd: C_RESTORE,
+            double_density: false,
+            side_select: false,
+            abort: false,
+            seek_dest: 0,
+            step_dir_in: true,
+            buf: Vec::new(),
+            buf_pos: 0,
+            buf_target: None,
+            wt_buf: Vec::new(),
+            wt_side: false,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        let disk = self.drive.disk.take();
+        *self = Fdc::new();
+        self.drive.disk = disk;
+    }
+
+    pub fn insert(&mut self, img: FloppyImage) {
+        self.eject();
+        self.drive.disk = Some(img);
+        self.drive.disk_change = true;
+    }
+
+    pub fn eject(&mut self) {
+        if let Some(mut d) = self.drive.disk.take() {
+            if let Err(e) = d.save_if_modified() {
+                eprintln!("dunnock: saving floppy {}: {e}", d.path.display());
+            }
+            self.drive.disk_change = true;
+        }
+    }
+
+    fn raise_interrupt(&mut self) {
+        self.interrupt = true;
+        self.irq_edge = true;
+    }
+
+    fn not_ready(&self) -> bool {
+        if self.drive.select {
+            !self.drive.loaded()
+        } else {
+            true
+        }
+    }
+
+    fn reset_flags(&mut self) {
+        self.data = 0;
+        self.sector = 0;
+        self.track = 0;
+        self.abort = false;
+        self.crc_error = false;
+        self.busy = false;
+        self.head_loaded = false;
+        self.seek_error = false;
+        self.rnf = false;
+        self.drq = false;
+        self.interrupt = false;
+    }
+
+    // ---- DMA interface ----
+
+    pub fn dma_drq(&mut self) -> bool {
+        if self.drq {
+            self.drq_counter = self.drq_counter.saturating_sub(1);
+            self.drq_counter == 0
+        } else {
+            false
+        }
+    }
+
+    pub fn dma_read(&mut self) -> u8 {
+        let v = self.buf.get(self.buf_pos).copied().unwrap_or(0);
+        self.buf_pos += 1;
+        self.drq_counter = 16;
+        v
+    }
+
+    pub fn dma_write(&mut self, v: u8) {
+        if self.last_cmd == C_WRITE_SECTOR {
+            if self.buf_pos < self.buf.len() {
+                self.buf[self.buf_pos] = v;
+            }
+            self.buf_pos += 1;
+            self.drq_counter = 16;
+        }
+    }
+
+    pub fn dma_complete(&mut self) {
+        self.finish_transfer();
+    }
+
+    // ---- ports ----
+
+    pub fn read_port(&mut self, port: u8, tc: bool) -> u8 {
+        match port {
+            0x84 => self.read_status(),
+            0x85 => self.track,
+            0x86 => self.sector,
+            0x87 => {
+                if self.drq && self.buf_pos + 1 < self.buf.len() + 1 && self.buf_pos < self.buf.len() {
+                    self.data = self.buf[self.buf_pos];
+                    self.buf_pos += 1;
+                    if self.buf_pos >= self.buf.len() {
+                        self.finish_transfer();
+                    }
+                }
+                self.data
+            }
+            0xe8 => {
+                let (ds, sa800, change) = if self.drive.select {
+                    (!self.drive.single_sided(), !self.drive.loaded(), self.drive.disk_change)
+                } else {
+                    (false, false, false)
+                };
+                (change as u8) << 7 | (tc as u8) << 6 | (ds as u8) << 5 | (sa800 as u8) << 4
+            }
+            _ => 0,
+        }
+    }
+
+    pub fn write_port(&mut self, port: u8, v: u8, sched: &mut Scheduler<Ev>) {
+        match port {
+            0xe8 => {
+                self.drive.set_select(v & 0x01 != 0);
+                self.double_density = v & 0x08 != 0;
+                self.side_select = v & 0x20 != 0;
+                if v & 0x04 != 0 {
+                    if !self.enabled {
+                        self.enabled = true;
+                        self.command(C_RESTORE << 4, sched);
+                        if self.drive.select {
+                            self.index_reset = true;
+                            sched.schedule(RESET_INDEX_NS, Ev::FdcIndexReset);
+                        }
+                    }
+                } else if self.enabled {
+                    self.enabled = false;
+                    self.reset_flags();
+                    self.last_cmd = C_RESTORE;
+                }
+            }
+            0x84 => self.command(v, sched),
+            0x85 => self.track = v,
+            0x86 => self.sector = v,
+            0x87 => {
+                self.data = v;
+                if self.drq {
+                    if self.last_cmd == C_WRITE_TRACK {
+                        if self.drive.index {
+                            self.finish_write_track();
+                        } else if self.wt_buf.len() < 0x10000 {
+                            self.wt_buf.push(v);
+                        }
+                    } else if self.last_cmd == C_WRITE_SECTOR && self.buf_pos < self.buf.len() {
+                        self.buf[self.buf_pos] = v;
+                        self.buf_pos += 1;
+                        if self.buf_pos >= self.buf.len() {
+                            self.finish_transfer();
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn index_reset_done(&mut self) {
+        self.index_reset = false;
+    }
+
+    fn read_status(&mut self) -> u8 {
+        self.interrupt = false;
+        let nr = (self.not_ready() as u8) << 7;
+        let wp = ((self.drive.loaded() && self.drive.write_protected()) as u8) << 6;
+        match self.last_cmd {
+            0..=7 => {
+                nr | wp
+                    | (self.head_loaded as u8) << 5
+                    | (self.seek_error as u8) << 4
+                    | (self.crc_error as u8) << 3
+                    | ((self.drive.track == 0) as u8) << 2
+                    | ((self.drive.index || self.index_reset) as u8) << 1
+                    | self.busy as u8
+            }
+            8 | 9 | 0xc => nr | (self.rnf as u8) << 4 | (self.crc_error as u8) << 3 | (self.drq as u8) << 1 | self.busy as u8,
+            0xe => nr | (self.drq as u8) << 1 | self.busy as u8,
+            0xa | 0xb => {
+                nr | wp | (self.rnf as u8) << 4 | (self.crc_error as u8) << 3 | (self.drq as u8) << 1 | self.busy as u8
+            }
+            _ => nr | wp | (self.drq as u8) << 1 | self.busy as u8,
+        }
+    }
+
+    fn command(&mut self, v: u8, sched: &mut Scheduler<Ev>) {
+        self.interrupt = false;
+        self.abort = false;
+        let cmd = v >> 4;
+        if cmd != C_FORCE_INT {
+            if self.busy {
+                return;
+            }
+            self.last_cmd = cmd;
+        } else {
+            self.last_cmd = C_RESTORE;
+        }
+        let p = v & 0x1f;
+        let update = p & 0x10 != 0;
+        let head_load = p & 0x08 != 0;
+        let verify = p & 0x04 != 0;
+        match cmd {
+            0 => {
+                self.track = self.drive.track as u8;
+                self.seek_dest = 0;
+                self.seek_error = false;
+                sched.schedule(CMD_BEGIN_NS, Ev::Fdc(FdcOp::Seek { verify, head_load }));
+            }
+            1 => {
+                self.seek_dest = self.data as i32;
+                self.seek_error = false;
+                sched.schedule(CMD_BEGIN_NS, Ev::Fdc(FdcOp::Seek { verify, head_load }));
+            }
+            2..=7 => {
+                if cmd >= 4 {
+                    self.step_dir_in = cmd < 6;
+                }
+                self.seek_error = false;
+                if !self.busy {
+                    sched.schedule(CMD_BEGIN_NS, Ev::Fdc(FdcOp::Step { update, verify, head_load }));
+                }
+            }
+            C_READ_SECTOR | C_WRITE_SECTOR => {
+                let side = p & 0x2 != 0;
+                sched.schedule(CMD_BEGIN_NS, Ev::Fdc(FdcOp::Sector { read: cmd == C_READ_SECTOR, side }));
+            }
+            C_FORCE_INT => {
+                self.busy = false;
+                self.abort = true;
+            }
+            C_WRITE_TRACK => {
+                sched.schedule(CMD_BEGIN_NS, Ev::Fdc(FdcOp::WriteTrack));
+            }
+            _ => {
+                eprintln!("dunnock: FDC command {cmd:x} not implemented");
+            }
+        }
+    }
+
+    pub fn event(&mut self, op: FdcOp, sched: &mut Scheduler<Ev>) {
+        match op {
+            FdcOp::Seek { verify, head_load } => {
+                if self.abort {
+                    return;
+                }
+                self.busy = true;
+                if self.track as i32 == self.seek_dest {
+                    self.busy = false;
+                    if verify && self.drive.loaded() && self.track as usize != self.drive.track {
+                        self.seek_error = true;
+                    }
+                    self.head_loaded = head_load;
+                    self.raise_interrupt();
+                } else {
+                    if (self.track as i32) < self.seek_dest {
+                        self.track = self.track.wrapping_add(1);
+                        self.drive.seek_to(self.drive.track as i32 + 1);
+                    } else {
+                        self.track = self.track.wrapping_sub(1);
+                        self.drive.seek_to(self.drive.track as i32 - 1);
+                    }
+                    sched.schedule(STEP_NS, Ev::Fdc(op));
+                }
+            }
+            FdcOp::Step { update, verify, head_load } => {
+                if self.abort || self.busy {
+                    return;
+                }
+                self.busy = true;
+                sched.schedule(STEP_NS, Ev::Fdc(FdcOp::StepDo { update, verify, head_load }));
+            }
+            FdcOp::StepDo { update, verify, head_load } => {
+                if self.step_dir_in {
+                    self.drive.seek_to(self.drive.track as i32 + 1);
+                    if update {
+                        self.track = self.track.wrapping_add(1);
+                    }
+                } else {
+                    self.drive.seek_to(self.drive.track as i32 - 1);
+                    if update {
+                        self.track = self.track.wrapping_sub(1);
+                    }
+                }
+                if verify && self.drive.loaded() && self.track as usize != self.drive.track {
+                    self.seek_error = true;
+                }
+                self.head_loaded = head_load;
+                self.raise_interrupt();
+                self.busy = false;
+            }
+            FdcOp::Sector { read, side } => self.start_sector(read, side),
+            FdcOp::WriteTrack => {
+                if !self.not_ready() && !self.drive.write_protected() {
+                    self.wt_buf.clear();
+                    self.wt_side = self.side_select;
+                    self.busy = true;
+                    self.drq = true;
+                    self.drq_counter = 16;
+                } else {
+                    self.busy = false;
+                }
+            }
+        }
+    }
+
+    fn start_sector(&mut self, read: bool, side: bool) {
+        let cyl = self.drive.track;
+        let head = side as usize;
+        self.buf_target = None;
+        let (count, ok_format, ok_density) = match self.drive.disk.as_ref().and_then(|d| d.track(cyl, head)) {
+            Some(t) => {
+                let fm = t.mode == Mode::Fm500;
+                let mfm = t.mode == Mode::Mfm500;
+                (t.sectors.len(), fm || mfm, fm == !self.double_density)
+            }
+            None => (0, true, true),
+        };
+        self.rnf = self.track as usize != cyl || self.sector as usize > count || self.sector == 0;
+        if !ok_format || !ok_density {
+            self.crc_error = true;
+        }
+        let wp = !read && self.drive.write_protected();
+        if !self.not_ready() && !self.rnf && !self.crc_error && !wp {
+            let disk = self.drive.disk.as_mut().unwrap();
+            let t = disk.track(cyl, head).unwrap();
+            match t.find(self.sector) {
+                Some(si) => {
+                    self.buf = t.sectors[si].data.clone();
+                    self.buf_target = if read { None } else { Some((cyl, head, si)) };
+                    self.buf_pos = 0;
+                    self.busy = true;
+                    self.drq = true;
+                    self.drq_counter = 16;
+                }
+                None => {
+                    self.rnf = true;
+                    self.busy = false;
+                }
+            }
+        } else {
+            self.busy = false;
+        }
+    }
+
+    fn finish_transfer(&mut self) {
+        if let Some((c, h, s)) = self.buf_target.take() {
+            if let Some(d) = self.drive.disk.as_mut() {
+                if let Some(t) = d.track_mut(c, h) {
+                    let n = t.sectors[s].data.len().min(self.buf.len());
+                    t.sectors[s].data[..n].copy_from_slice(&self.buf[..n]);
+                    d.modified = true;
+                }
+            }
+        }
+        self.drq = false;
+        self.busy = false;
+        self.buf_pos = 0;
+        self.raise_interrupt();
+    }
+
+    /// Parse the raw track image the IOP sent during Write Track and format the track.
+    fn finish_write_track(&mut self) {
+        let b = std::mem::take(&mut self.wt_buf);
+        let mut sector_size = 0usize;
+        let mut ids: Vec<u8> = Vec::new();
+        let mut i = 0;
+        let mut seen_index = false;
+        while i < b.len() {
+            match b[i] {
+                0xfc => seen_index = true,
+                0xfe if seen_index && i + 4 < b.len() => {
+                    let n = b[i + 4];
+                    sector_size = 128usize << (n & 3);
+                    ids.push(b[i + 3]);
+                    i += 4;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        ids.sort_unstable();
+        let count = ids.len();
+        let mode = if self.double_density { Mode::Mfm500 } else { Mode::Fm500 };
+        let cyl = self.track as usize;
+        let head = self.wt_side as usize;
+        if count > 0 {
+            if let Some(d) = self.drive.disk.as_mut() {
+                d.set_track(cyl, head, Track::formatted(mode, cyl as u8, head as u8, count, sector_size, 0));
+            }
+        }
+        self.drq = false;
+        self.busy = false;
+        self.raise_interrupt();
+    }
+
+    /// Periodic index pulse generation.
+    pub fn index_event(&mut self, sched: &mut Scheduler<Ev>) {
+        if self.drive.select && self.drive.loaded() && !self.drive.index {
+            self.drive.index = true;
+            sched.schedule(INDEX_DURATION_NS, Ev::FloppyIndex);
+        } else {
+            self.drive.index = false;
+            sched.schedule(INDEX_INTERVAL_NS, Ev::FloppyIndex);
+        }
+    }
+}

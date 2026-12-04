@@ -13,7 +13,7 @@ name = "dunnock"
 path = "src/main.rs"
 
 [features]
-default = ["gui"]
+default = []
 gui = ["dep:minifb"]
 
 [dependencies]

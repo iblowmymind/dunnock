@@ -1,0 +1,818 @@
+//! The Dandelion (8010) central processor: microsequencer, task scheduling,
+//! instruction buffer, stack, error traps, and the CP side of the IOP channel.
+
+use super::devices::Devices;
+use super::Ev;
+use crate::cp::micro::{fsy, fsz, fx, fyd, fyn, fzn, StackTest};
+use crate::cp::{Alu, IbState, MicroOp};
+
+pub const T_EMU: usize = 0;
+pub const T_DISPLAY: usize = 1;
+pub const T_ETHER: usize = 2;
+pub const T_REFRESH: usize = 3;
+pub const T_DISK: usize = 4;
+pub const T_IOP: usize = 5;
+pub const T_KERNEL: usize = 7;
+
+/// How the next instruction address gets modified by the previous one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum NiaMod {
+    Normal,
+    IbDispatch,
+    IbRefillTrap,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ErrTrap {
+    MemoryError = 1,
+    Stack = 2,
+    IbEmpty = 3,
+}
+
+/// The CP<->IOP channel latches (port 0xEB/0xEC side and the CP's IOPOData/IOPIData side).
+#[derive(Clone, Debug)]
+pub struct IopChannel {
+    pub iop_wait: bool,
+    pub sw_taddr: bool,
+    pub iop_attn: bool,
+    pub dma_mode: bool,
+    pub dma_in: bool,
+    pub dma_complete_n: bool,
+    pub wake_mode: u8,
+    pub cp_attn: bool,
+    pub emu_wake: bool,
+    pub out_int_req_n: bool,
+    pub in_int_req_n: bool,
+    pub out_latched: bool,
+    pub in_latched: bool,
+    pub iop_req: bool,
+    /// IOP -> CP data.
+    pub to_cp: u8,
+    /// CP -> IOP data.
+    pub to_iop: u8,
+    pub tpc_addr: usize,
+    pub tpc_temp: u16,
+}
+
+impl Default for IopChannel {
+    fn default() -> Self {
+        IopChannel {
+            iop_wait: true,
+            sw_taddr: false,
+            iop_attn: false,
+            dma_mode: false,
+            dma_in: false,
+            dma_complete_n: false,
+            wake_mode: 0,
+            cp_attn: false,
+            emu_wake: false,
+            out_int_req_n: true,
+            in_int_req_n: true,
+            out_latched: false,
+            in_latched: false,
+            iop_req: false,
+            to_cp: 0,
+            to_iop: 0,
+            tpc_addr: 0,
+            tpc_temp: 0,
+        }
+    }
+}
+
+pub struct DlionCp {
+    pub alu: Alu,
+    pub cs: Vec<u64>,
+    pub ops: Vec<MicroOp>,
+    pub rh: [u8; 16],
+    pub u: [u16; 256],
+    pub link: [u8; 8],
+    pub tpc: [u16; 8],
+    pub tc: [u8; 8],
+    pub task: usize,
+    pub cycle: u8,
+    click: u8,
+    pub ib: [u8; 2],
+    pub ib_front: u8,
+    pub ib_ptr: IbState,
+    ib_empty_cancel: bool,
+    pub pc16: bool,
+    nia_mod: u16,
+    nia_type: NiaMod,
+    page_cross: bool,
+    alt_uaddr: bool,
+    pub stackp: u8,
+    pub xbus: u16,
+    pub ybus: u16,
+    pub mint: bool,
+    pub ekerr: u8,
+    err_trap: bool,
+    err_trap_clicks: u8,
+    exit_kernel: bool,
+    pub printer_active: bool,
+    printer_event: crate::sched::EventId,
+    pub chan: IopChannel,
+    /// Set whenever an IBDisp dispatches (for macro-level stepping/tracing).
+    pub ib_dispatched: bool,
+    pub instructions: u64,
+}
+
+impl Default for DlionCp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DlionCp {
+    pub fn new() -> Self {
+        let mut cp = DlionCp {
+            alu: Alu::default(),
+            cs: vec![0; 4096],
+            ops: vec![MicroOp::decode(0); 4096],
+            rh: [0; 16],
+            u: [0; 256],
+            link: [0; 8],
+            tpc: [0; 8],
+            tc: [0; 8],
+            task: T_KERNEL,
+            cycle: 1,
+            click: 0,
+            ib: [0; 2],
+            ib_front: 0,
+            ib_ptr: IbState::Empty,
+            ib_empty_cancel: false,
+            pc16: false,
+            nia_mod: 0,
+            nia_type: NiaMod::Normal,
+            page_cross: false,
+            alt_uaddr: false,
+            stackp: 0,
+            xbus: 0,
+            ybus: 0,
+            mint: false,
+            ekerr: 0,
+            err_trap: false,
+            err_trap_clicks: 0,
+            exit_kernel: false,
+            printer_active: false,
+            printer_event: crate::sched::EventId::NONE,
+            chan: IopChannel::default(),
+            ib_dispatched: false,
+            instructions: 0,
+        };
+        cp.reset();
+        cp
+    }
+
+    pub fn reset(&mut self) {
+        self.task = T_KERNEL;
+        self.cycle = 1;
+        self.click = 0;
+        self.mint = false;
+        self.ekerr = 0;
+        self.err_trap = false;
+        self.err_trap_clicks = 0;
+        self.cs.iter_mut().for_each(|w| *w = 0);
+        let z = MicroOp::decode(0);
+        self.ops.iter_mut().for_each(|o| *o = z);
+        self.tpc = [0; 8];
+        self.tc = [0; 8];
+        self.rh = [0; 16];
+        self.u = [0; 256];
+        self.link = [0; 8];
+        self.ib = [0; 2];
+        self.stackp = 0;
+        self.ib_ptr = IbState::Empty;
+        self.ib_front = 0;
+        self.ib_empty_cancel = false;
+        self.pc16 = false;
+        self.nia_mod = 0;
+        self.nia_type = NiaMod::Normal;
+        self.page_cross = false;
+        self.alt_uaddr = false;
+        self.exit_kernel = false;
+        self.chan = IopChannel::default();
+        self.printer_active = false;
+    }
+
+    /// Mesa byte PC (for debugging): (RH5,,R5)*2 + pc16.
+    pub fn mesa_pc(&self) -> u32 {
+        (((((self.rh[5] & 0xf) as u32) << 16) | self.alu.r[5] as u32) << 1) | self.pc16 as u32
+    }
+
+    fn signal_error(&mut self, err: ErrTrap) {
+        let e = err as u8;
+        if e < self.ekerr || (self.ekerr == 0 && !self.err_trap) {
+            self.ekerr = e;
+        }
+        if !self.err_trap {
+            self.err_trap = true;
+            self.err_trap_clicks = match err {
+                ErrTrap::IbEmpty => {
+                    if self.cycle == 1 {
+                        1
+                    } else {
+                        2
+                    }
+                }
+                _ => 2,
+            };
+        }
+    }
+
+    /// Execute one microinstruction (one 137 ns CP cycle).
+    pub fn step(&mut self, dev: &mut Devices) {
+        if self.chan.iop_wait {
+            return;
+        }
+        self.instructions += 1;
+        let task = self.task;
+        let m = self.ops[self.tpc[task] as usize & 0xfff];
+        let mut cin = m.cin;
+        let mut invert_pc16 = false;
+
+        let page_cross_cancel = self.page_cross;
+        self.page_cross = false;
+        let nia_modifier = self.nia_mod;
+        self.nia_mod = 0;
+        let alt_uaddr = self.alt_uaddr;
+        self.alt_uaddr = false;
+        let last_y = self.ybus;
+        let ib_empty_cancel = self.ib_empty_cancel;
+        self.ib_empty_cancel = false;
+        let mut nia_type = self.nia_type;
+        self.nia_type = NiaMod::Normal;
+
+        // ---- X bus sources ----
+        self.xbus = m.konst;
+        match m.fsz {
+            fsz::NORM => match m.fz {
+                fzn::LOAD_IBPTR1 => {
+                    if !(m.always_ibdisp || m.load_ib) && self.ib_ptr != IbState::Byte {
+                        self.ib_ptr = IbState::Byte;
+                        self.ib_front = self.ib[1];
+                    }
+                }
+                fzn::LOAD_IBPTR0 => {
+                    if self.ib_ptr != IbState::Word {
+                        self.ib_ptr = IbState::Word;
+                        self.ib_front = self.ib[0];
+                    }
+                }
+                fzn::CIN_PC16 => {
+                    if cin {
+                        cin = self.pc16;
+                    }
+                    invert_pc16 = true;
+                }
+                fzn::LOAD_BANK => {
+                    // Bank<- is a Daybreak function; a no-op on the 4K-word DLion.
+                }
+                fzn::ALT_UADDR => self.alt_uaddr = true,
+                fzn::LROT0 | fzn::LROT12 | fzn::LROT8 | fzn::LROT4 if m.a_bypass => {
+                    let a = self.alu.r[m.ra as usize];
+                    self.xbus = lrot(a, m.fz);
+                }
+                _ => {}
+            },
+            fsz::IOX_IN => match m.fz {
+                0x0 => self.xbus = dev.eth.eidata(self.cycle, &mut dev.sched, &mut dev.wake),
+                0x1 => self.xbus = dev.eth.estatus(),
+                0x2 => self.xbus = dev.disk.read_kidata(&mut dev.wake),
+                0x3 => self.xbus = dev.disk.read_kstatus(),
+                0x4 => {} // KStrobe
+                0x5 => self.xbus = dev.mem.mstatus,
+                0x6 => self.xbus = dev.disk.read_ktest(),
+                0x7 => dev.eth.estrobe(self.cycle, &mut dev.sched, &mut dev.wake),
+                0x8 => self.xbus = self.read_iop_data(&mut dev.wake) as u16,
+                0x9 => self.xbus = self.read_iop_status() as u16,
+                0xa => {
+                    self.xbus = ((self.ekerr as u16) << 6)
+                        | (((!(self.ib_ptr as u16)) & 3) << 4)
+                        | ((!(self.stackp as u16)) & 0xf);
+                }
+                0xb => self.xbus = self.rh[m.rb as usize] as u16,
+                _ => {
+                    // ibNA / ib / ibLow / ibHigh
+                    if self.ib_ptr == IbState::Empty {
+                        self.signal_error(ErrTrap::IbEmpty);
+                        self.ib_empty_cancel = self.cycle == 1;
+                    } else {
+                        match m.fz {
+                            0xc => self.xbus = self.ib_front as u16,
+                            0xd => {
+                                self.xbus = self.ib_front as u16;
+                                self.ib_front = self.ib[(self.ib_ptr as usize) & 1];
+                                self.ib_ptr = self.ib_ptr.dec();
+                            }
+                            0xe => self.xbus = (self.ib_front & 0xf) as u16,
+                            _ => self.xbus = (self.ib_front >> 4) as u16,
+                        }
+                    }
+                }
+            },
+            _ => {}
+        }
+
+        if m.fx == fx::CIN_PC16 {
+            cin = self.pc16;
+            invert_pc16 = true;
+        }
+
+        if m.su_read {
+            self.xbus = if m.fsz < 2 {
+                self.u[self.stackp as usize]
+            } else if alt_uaddr {
+                self.u[((m.ra << 4) | (last_y as u8 & 0xf)) as usize]
+            } else {
+                self.u[m.uaddr as usize]
+            };
+        }
+
+        if m.mem && self.cycle == 3 {
+            let (v, ok) = dev.mem.read_md(task);
+            self.xbus = v;
+            if !ok {
+                self.signal_error(ErrTrap::MemoryError);
+            }
+        }
+
+        // ---- ALU ----
+        self.ybus = self.alu.exec(&m, self.xbus, cin, m.mem && self.cycle == 1);
+
+        // ---- MAR<-, Map<-, MDR<- ----
+        if m.mar_map_mdr {
+            match self.cycle {
+                1 => {
+                    if m.load_map {
+                        let va = ((self.rh[m.rb as usize] as u32) << 16) | self.ybus as u32;
+                        dev.mem.load_mar(0x10000 + (va >> 8));
+                    } else {
+                        dev.mem.load_mar((((self.rh[m.rb as usize] & 0xf) as u32) << 16) | self.ybus as u32);
+                    }
+                    if m.mem && (self.alu.pg_carry ^ (m.afn & 1 == 1)) {
+                        self.nia_mod |= 0x2;
+                        self.page_cross = true;
+                    }
+                }
+                2 => {
+                    if !page_cross_cancel && !ib_empty_cancel && !m.load_map {
+                        dev.mem.load_mdr(self.ybus);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // ---- late LRotN ----
+        if m.late_lrot && m.fz >= fzn::LROT0 {
+            self.xbus = lrot(self.ybus, m.fz);
+        }
+
+        if m.fx == fx::LOAD_RH {
+            self.rh[m.rb as usize] = self.xbus as u8;
+        }
+
+        // ---- fY ----
+        match m.fsy {
+            fsy::NORM => match m.fy {
+                fyn::EXIT_KERN => {
+                    if self.cycle == 1 {
+                        self.exit_kernel = true;
+                    }
+                }
+                fyn::CLR_INT_ERR => {
+                    self.mint = false;
+                    self.ekerr = 0;
+                }
+                fyn::IB_DISP => {
+                    if !page_cross_cancel {
+                        if (self.ib_ptr != IbState::Full || self.mint) && !m.always_ibdisp {
+                            if self.mint {
+                                self.nia_mod |= if matches!(self.ib_ptr, IbState::Empty | IbState::Full) { 0x600 } else { 0x700 };
+                            } else {
+                                self.nia_mod |= if self.ib_ptr == IbState::Empty { 0x400 } else { 0x500 };
+                            }
+                            self.nia_type = NiaMod::IbRefillTrap;
+                        } else {
+                            self.nia_mod |= self.ib_front as u16;
+                            self.nia_type = NiaMod::IbDispatch;
+                            self.ib_front = self.ib[(self.ib_ptr as usize) & 1];
+                            self.ib_ptr = self.ib_ptr.dec();
+                        }
+                    }
+                }
+                fyn::MESA_INT_RQ => self.mint = true,
+                fyn::LOAD_IB => {
+                    if m.load_ibptr1 {
+                        if self.ib_ptr != IbState::Empty {
+                            self.ib[0] = (self.xbus >> 8) as u8;
+                            self.ib[1] = self.xbus as u8;
+                            self.ib_ptr = IbState::Full;
+                        } else {
+                            self.ib_ptr = IbState::Byte;
+                            self.ib_front = self.xbus as u8;
+                        }
+                    } else {
+                        self.ib[1] = self.xbus as u8;
+                        if self.ib_ptr != IbState::Empty {
+                            self.ib[0] = (self.xbus >> 8) as u8;
+                            self.ib_ptr = IbState::Full;
+                        } else {
+                            self.ib_front = (self.xbus >> 8) as u8;
+                            self.ib_ptr = IbState::Word;
+                        }
+                    }
+                }
+                fyn::CLR_DP_RQ => dev.wake &= !(1 << T_DISPLAY),
+                fyn::CLR_IOP_RQ => dev.wake &= !(1 << T_IOP),
+                fyn::CLR_REF_RQ => dev.wake &= !(1 << T_REFRESH),
+                fyn::CLR_K_FLAGS => dev.disk.clr_kflags(&mut dev.wake),
+                _ => {}
+            },
+            fsy::DISP_BR => {
+                let b = match m.fy {
+                    fyd::NEG_BR => self.alu.neg as u16,
+                    fyd::ZERO_BR => self.alu.zero as u16,
+                    fyd::NZERO_BR => !self.alu.zero as u16,
+                    fyd::MESA_INT_BR => self.mint as u16,
+                    fyd::PG_CARRY_BR => self.alu.pg_carry as u16,
+                    fyd::CARRY_BR => self.alu.carry as u16,
+                    fyd::XREF_BR => (self.xbus & 0x10) >> 4,
+                    fyd::NIB_CARRY_BR => self.alu.nib_carry as u16,
+                    fyd::X_DISP => self.xbus & 0xf,
+                    fyd::Y_DISP => self.ybus & 0xf,
+                    fyd::XC2NPC_DISP => (self.xbus & 0xc) | if self.cycle == 2 { 2 } else { 0 } | if self.pc16 { 0 } else { 1 },
+                    fyd::YIO_DISP => (self.ybus & 0xc) | dev.eth.ether_disp(),
+                    fyd::XWD_DISP => (self.xbus & 0x60) >> 5,
+                    fyd::XH_DISP => ((self.xbus & 0x8000) >> 15) | ((self.xbus & 0x0800) >> 10),
+                    fyd::XL_DISP => (self.xbus & 0x1) | ((self.xbus & 0x80) >> 6),
+                    _ => (if self.alu.pg_carry ^ (m.afn & 1 == 1) { 2 } else { 0 }) | self.alu.overflow as u16,
+                };
+                self.nia_mod |= b;
+            }
+            fsy::IO_OUT => match m.fy {
+                0x0 => self.write_iop_data(self.xbus as u8, &mut dev.wake),
+                0x1 => self.write_iop_ctl(self.xbus as u8, &mut dev.wake),
+                0x2 => dev.disk.set_kodata(self.xbus, &mut dev.wake),
+                0x3 => dev.disk.set_kctl(self.xbus, &mut dev.wake),
+                0x4 => dev.eth.eodata(self.xbus),
+                0x5 => dev.eth.eictl(self.xbus, &mut dev.sched, &mut dev.wake),
+                0x6 => dev.display.set_dctl_fifo(self.ybus),
+                0x7 => dev.display.set_dctl(self.xbus, &mut dev.sched, &mut dev.wake, &mut dev.fb),
+                0x8 => dev.display.border = self.ybus,
+                0x9 => self.pctl(self.xbus, dev),
+                0xa => dev.mem.set_mctl(self.ybus),
+                0xc => dev.eth.eoctl(self.xbus, &mut dev.sched, &mut dev.wake),
+                0xd => {} // KCmd: unused by the SA1000 controller
+                _ => {}   // POData / invalid
+            },
+            _ => {}
+        }
+
+        // ---- SU write ----
+        if m.su_write {
+            if m.fsz < 2 {
+                self.u[self.stackp as usize] = self.ybus;
+            } else if alt_uaddr {
+                self.u[((m.ra << 4) | (last_y as u8 & 0xf)) as usize] = self.ybus;
+            } else {
+                self.u[m.uaddr as usize] = self.ybus;
+            }
+        }
+
+        if invert_pc16 {
+            self.pc16 = !self.pc16;
+        }
+
+        if m.load_stackp {
+            self.stackp = (self.ybus & 0xf) as u8;
+        }
+
+        if m.stack_op {
+            match m.stack_test {
+                StackTest::None => {
+                    if m.push {
+                        if self.stackp == 0xf {
+                            self.signal_error(ErrTrap::Stack);
+                        }
+                        self.stackp = (self.stackp + 1) & 0xf;
+                    } else if m.double_pop {
+                        if self.stackp < 2 {
+                            self.signal_error(ErrTrap::Stack);
+                        }
+                        self.stackp = self.stackp.wrapping_sub(1) & 0xf;
+                    } else if m.pop {
+                        if self.stackp == 0 {
+                            self.signal_error(ErrTrap::Stack);
+                        }
+                        self.stackp = self.stackp.wrapping_sub(1) & 0xf;
+                    }
+                }
+                StackTest::Underflow => {
+                    if self.stackp == 0 {
+                        self.signal_error(ErrTrap::Stack);
+                    }
+                }
+                StackTest::Overflow => {
+                    if self.stackp == 0xf {
+                        self.signal_error(ErrTrap::Stack);
+                    }
+                }
+                StackTest::Underflow2 => {
+                    if self.stackp < 2 {
+                        self.signal_error(ErrTrap::Stack);
+                    }
+                }
+            }
+        }
+
+        // ---- next address ----
+        let mut nia_modifier = nia_modifier;
+        if self.ekerr > 0 && nia_type == NiaMod::IbRefillTrap {
+            nia_type = NiaMod::Normal;
+            nia_modifier = 0;
+        }
+        let mut nia = m.inia;
+        match nia_type {
+            NiaMod::Normal => nia |= nia_modifier,
+            NiaMod::IbDispatch => {
+                nia = (nia & 0xf0f) | nia_modifier;
+                self.ib_dispatched = true;
+            }
+            NiaMod::IbRefillTrap => nia = (nia & 0x0ff) | nia_modifier,
+        }
+        self.tpc[task] = nia;
+
+        if m.link >= 0 {
+            let l = m.link as usize;
+            if nia & 0x10 == 0 {
+                self.link[l] = (nia & 0xf) as u8;
+            } else {
+                self.nia_mod |= self.link[l] as u16;
+            }
+        }
+
+        self.cycle += 1;
+        if self.cycle > 3 {
+            self.cycle = 1;
+            self.task_switch(dev);
+        }
+    }
+
+    fn task_switch(&mut self, dev: &mut Devices) {
+        self.click = (self.click + 1) % 5;
+        if self.exit_kernel || self.task != T_KERNEL {
+            if self.exit_kernel {
+                dev.wake &= !(1 << T_KERNEL);
+                self.exit_kernel = false;
+            }
+            let want = match self.click {
+                0 | 3 => T_ETHER,
+                1 => T_DISK,
+                2 => T_IOP,
+                _ => {
+                    if dev.display.on {
+                        T_DISPLAY
+                    } else if self.printer_active && dev.wake & (1 << T_DISPLAY) != 0 {
+                        T_DISPLAY
+                    } else {
+                        T_REFRESH
+                    }
+                }
+            };
+            self.do_task_switch(want, dev.wake);
+        }
+        if self.err_trap && self.task == T_EMU {
+            self.err_trap_clicks = self.err_trap_clicks.saturating_sub(1);
+            if self.err_trap_clicks == 0 {
+                self.err_trap = false;
+                self.tpc[self.task] = 0;
+            }
+        }
+    }
+
+    fn do_task_switch(&mut self, want: usize, wake: u8) {
+        let next = if wake & (1 << T_KERNEL) != 0 {
+            T_KERNEL
+        } else if wake & (1 << want) != 0 {
+            want
+        } else {
+            T_EMU
+        };
+        if next == self.task {
+            return;
+        }
+        self.tc[self.task] = (self.nia_mod & 0xf) as u8;
+        self.nia_mod = self.tc[next] as u16;
+        self.task = next;
+    }
+
+    fn pctl(&mut self, v: u16, dev: &mut Devices) {
+        if v & 1 != 0 {
+            dev.wake |= 1 << T_REFRESH;
+            if self.printer_active {
+                if v & 4 != 0 {
+                    dev.wake |= 1 << T_DISPLAY;
+                } else {
+                    dev.wake &= !(1 << T_DISPLAY);
+                }
+            } else if !dev.display.on {
+                // Print-server microcode enabling the LSEP wakeup chain; stand in for
+                // the line-sync timing that drives the printer and refresh tasks.
+                self.printer_active = true;
+                self.printer_event = dev.sched.schedule(PRINTER_WAKE_NS, Ev::PrinterWake);
+            }
+        } else {
+            dev.wake &= !(1 << T_REFRESH);
+            if self.printer_active {
+                self.printer_active = false;
+                dev.sched.cancel(self.printer_event);
+                dev.wake &= !(1 << T_DISPLAY);
+            }
+        }
+    }
+
+    pub fn printer_wake(&mut self, dev: &mut Devices) {
+        if !self.printer_active {
+            return;
+        }
+        if dev.display.on {
+            self.printer_active = false;
+            return;
+        }
+        dev.wake |= (1 << T_DISPLAY) | (1 << T_REFRESH);
+        self.printer_event = dev.sched.schedule(PRINTER_WAKE_NS, Ev::PrinterWake);
+    }
+
+    // ---------------------------------------------------------------------
+    // IOP channel, CP side.
+
+    fn read_iop_data(&mut self, wake: &mut u8) -> u8 {
+        self.chan.in_latched = false;
+        self.chan.out_int_req_n = false;
+        self.update_iop_wakeup(wake);
+        self.chan.to_cp
+    }
+
+    fn write_iop_data(&mut self, v: u8, wake: &mut u8) {
+        self.chan.out_latched = true;
+        self.chan.in_int_req_n = false;
+        self.chan.to_iop = v;
+        self.update_iop_wakeup(wake);
+    }
+
+    fn write_iop_ctl(&mut self, v: u8, wake: &mut u8) {
+        self.chan.wake_mode = ((v & 2 != 0) as u8) << 1 | (v & 1);
+        self.chan.cp_attn = v & 4 != 0;
+        self.chan.emu_wake = v & 8 != 0;
+        self.update_iop_wakeup(wake);
+    }
+
+    fn read_iop_status(&self) -> u8 {
+        let c = &self.chan;
+        (c.iop_req as u8)
+            | if c.wake_mode & 1 == 0 { 0x2 } else { 0 }
+            | if c.wake_mode & 2 == 0 { 0x4 } else { 0 }
+            | if !c.cp_attn { 0x8 } else { 0 }
+            | if !c.emu_wake { 0x10 } else { 0 }
+            | if c.iop_attn { 0x20 } else { 0 }
+    }
+
+    pub fn update_iop_wakeup(&mut self, wake: &mut u8) {
+        let req = match self.chan.wake_mode {
+            3 => true,
+            1 => self.chan.in_latched,
+            2 => !self.chan.out_latched,
+            _ => false,
+        };
+        self.chan.iop_req = req;
+        if req {
+            *wake |= 1 << T_IOP;
+        } else {
+            *wake &= !(1 << T_IOP);
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // IOP channel, IOP side (ports 0xEB-0xFF).
+
+    pub fn iop_port_read(&mut self, port: u8, wake: &mut u8) -> u8 {
+        match port {
+            0xeb => {
+                self.chan.out_latched = false;
+                self.chan.in_int_req_n = true;
+                self.update_iop_wakeup(wake);
+                self.chan.to_iop
+            }
+            0xec => {
+                let c = &self.chan;
+                (c.dma_complete_n as u8)
+                    | if !c.out_int_req_n { 0x2 } else { 0 }
+                    | if !c.in_int_req_n { 0x4 } else { 0 }
+                    | if !c.dma_in { 0x8 } else { 0 }
+                    | if !c.dma_mode { 0x10 } else { 0 }
+                    | if c.emu_wake { 0x40 } else { 0 }
+                    | if !c.cp_attn { 0x80 } else { 0 }
+            }
+            0xf8..=0xfd => {
+                let w = self.cs[self.tpc[6] as usize & 0xfff];
+                match port - 0xf8 {
+                    0 => (w >> 40) as u8,
+                    1 => (w >> 32) as u8,
+                    2 => (w >> 24) as u8,
+                    3 => (((w >> 12) & 0xf0) | ((w >> 8) & 0xf)) as u8,
+                    4 => (((w >> 16) & 0xf0) | ((w >> 4) & 0xf)) as u8,
+                    _ => (((w >> 8) & 0xf0) | (w & 0xf)) as u8,
+                }
+            }
+            0xfe => {
+                let a = self.chan.tpc_addr;
+                !(((!(self.tc[a] as u32) << 4) | ((self.tpc[a] as u32 & 0xf00) >> 8)) as u8)
+            }
+            0xff => !(self.tpc[self.chan.tpc_addr] as u8),
+            _ => 0,
+        }
+    }
+
+    pub fn iop_port_write(&mut self, port: u8, v: u8, wake: &mut u8) {
+        match port {
+            0xeb => self.dma_write(v, wake),
+            0xec => self.write_cp_ctl(v, wake),
+            0xee => self.chan.dma_complete_n = false,
+            0xf8..=0xfd => {
+                let a = self.tpc[6] as usize & 0xfff;
+                let val = (!v) as u64;
+                let mut w = self.cs[a];
+                w = match port - 0xf8 {
+                    0 => (w & 0x00ff_ffff_ffff) | (val << 40),
+                    1 => (w & 0xff00_ffff_ffff) | (val << 32),
+                    2 => (w & 0xffff_00ff_ffff) | (val << 24),
+                    3 => (w & 0xffff_fff0_f0ff) | (((val & 0xf0) >> 4) << 16) | ((val & 0xf) << 8),
+                    4 => (w & 0xffff_ff0f_ff0f) | (((val & 0xf0) >> 4) << 20) | ((val & 0xf) << 4),
+                    _ => (w & 0xffff_ffff_0ff0) | (((val & 0xf0) >> 4) << 12) | (val & 0xf),
+                };
+                self.cs[a] = w;
+                self.ops[a] = MicroOp::decode(w);
+            }
+            0xfe => {
+                self.chan.tpc_addr = (v >> 5) as usize;
+                self.chan.tpc_temp = ((!v as u16) & 0x1f) << 7;
+            }
+            0xff => {
+                self.tpc[self.chan.tpc_addr] = self.chan.tpc_temp | ((!v as u16) & 0x7f);
+            }
+            _ => {}
+        }
+    }
+
+    /// IOP -> CP data byte (port write or DMA).
+    pub fn dma_write(&mut self, v: u8, wake: &mut u8) {
+        self.chan.out_int_req_n = true;
+        self.chan.to_cp = v;
+        self.chan.in_latched = true;
+        self.update_iop_wakeup(wake);
+    }
+
+    /// CP -> IOP data byte via DMA.
+    pub fn dma_read(&mut self, wake: &mut u8) -> u8 {
+        self.iop_port_read(0xeb, wake)
+    }
+
+    pub fn dma_drq(&self) -> bool {
+        if !self.chan.dma_mode {
+            return false;
+        }
+        if self.chan.dma_in {
+            self.chan.out_latched
+        } else {
+            !self.chan.in_latched
+        }
+    }
+
+    fn write_cp_ctl(&mut self, v: u8, wake: &mut u8) {
+        let old_wait = self.chan.iop_wait;
+        self.chan.iop_wait = v & 0x80 == 0;
+        self.chan.sw_taddr = v & 0x40 == 0;
+        self.chan.iop_attn = v & 0x20 != 0;
+        self.chan.dma_mode = v & 0x10 != 0;
+        self.chan.dma_in = v & 0x08 != 0;
+        if old_wait != self.chan.iop_wait {
+            *wake = 1 << T_KERNEL;
+            self.task = T_KERNEL;
+            self.err_trap = false;
+            self.err_trap_clicks = 0;
+        }
+    }
+}
+
+pub const PRINTER_WAKE_NS: u64 = 28_800;
+
+#[inline]
+fn lrot(v: u16, fz: u8) -> u16 {
+    match fz {
+        fzn::LROT12 => v.rotate_left(12),
+        fzn::LROT8 => v.rotate_left(8),
+        fzn::LROT4 => v.rotate_left(4),
+        _ => v,
+    }
+}
