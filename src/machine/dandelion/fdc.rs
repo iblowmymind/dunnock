@@ -77,6 +77,8 @@ pub struct Fdc {
     buf: Vec<u8>,
     buf_pos: usize,
     buf_target: Option<(usize, usize, usize)>,
+    /// Multiple-record Read/Write Sector in progress: (read, side).
+    multi: Option<(bool, bool)>,
     wt_buf: Vec<u8>,
     wt_side: bool,
 }
@@ -85,6 +87,8 @@ const C_RESTORE: u8 = 0;
 const C_READ_SECTOR: u8 = 8;
 const C_WRITE_SECTOR: u8 = 0xa;
 const C_FORCE_INT: u8 = 0xd;
+const C_READ_ADDRESS: u8 = 0xc;
+const C_READ_TRACK: u8 = 0xe;
 const C_WRITE_TRACK: u8 = 0xf;
 
 impl Default for Fdc {
@@ -120,6 +124,7 @@ impl Fdc {
             buf: Vec::new(),
             buf_pos: 0,
             buf_target: None,
+            multi: None,
             wt_buf: Vec::new(),
             wt_side: false,
         }
@@ -344,13 +349,21 @@ impl Fdc {
                     sched.schedule(CMD_BEGIN_NS, Ev::Fdc(FdcOp::Step { update, verify, head_load }));
                 }
             }
-            C_READ_SECTOR | C_WRITE_SECTOR => {
+            8 | 9 | 0xa | 0xb => {
+                // Bit 4 of the command byte (the low bit of `cmd`) is the
+                // multiple-record flag.
                 let side = p & 0x2 != 0;
-                sched.schedule(CMD_BEGIN_NS, Ev::Fdc(FdcOp::Sector { read: cmd == C_READ_SECTOR, side }));
+                let read = cmd & 0xe == C_READ_SECTOR;
+                self.last_cmd = cmd & 0xe;
+                self.multi = if cmd & 1 != 0 { Some((read, side)) } else { None };
+                sched.schedule(CMD_BEGIN_NS, Ev::Fdc(FdcOp::Sector { read, side }));
             }
+            C_READ_ADDRESS => self.read_address(p & 0x2 != 0),
+            C_READ_TRACK => self.read_track(p & 0x2 != 0),
             C_FORCE_INT => {
                 self.busy = false;
                 self.abort = true;
+                self.multi = None;
             }
             C_WRITE_TRACK => {
                 sched.schedule(CMD_BEGIN_NS, Ev::Fdc(FdcOp::WriteTrack));
@@ -479,7 +492,90 @@ impl Fdc {
         self.drq = false;
         self.busy = false;
         self.buf_pos = 0;
+        if let Some((read, side)) = self.multi {
+            // Multiple records: go on with the next sector until there is none
+            // (the command then ends with Record Not Found, as on the WD179x).
+            if !self.abort {
+                self.sector = self.sector.wrapping_add(1);
+                self.start_sector(read, side);
+                if self.busy {
+                    return;
+                }
+                self.multi = None;
+                self.raise_interrupt();
+                return;
+            }
+            self.multi = None;
+        }
         self.raise_interrupt();
+    }
+
+    /// Read Address: the next ID field (track, side, sector, length, CRC) as
+    /// six data bytes; the track address goes into the sector register.
+    fn read_address(&mut self, side: bool) {
+        let cyl = self.drive.track;
+        let id = self.drive.disk.as_ref().and_then(|d| d.track(cyl, side as usize)).and_then(|t| t.sectors.first()).map(|s| (s.c, s.h, s.r, s.n));
+        self.rnf = false;
+        self.crc_error = false;
+        match id {
+            Some((c, h, r, n)) if !self.not_ready() => {
+                let crc = crc16_ccitt(&[0xa1, 0xa1, 0xa1, 0xfe, c, h, r, n]);
+                self.buf = vec![c, h, r, n, (crc >> 8) as u8, crc as u8];
+                self.sector = c;
+                self.buf_target = None;
+                self.buf_pos = 0;
+                self.busy = true;
+                self.drq = true;
+                self.drq_counter = 16;
+            }
+            _ => {
+                self.rnf = true;
+                self.busy = false;
+                self.raise_interrupt();
+            }
+        }
+    }
+
+    /// Read Track: the raw bytes of the track as the controller would see them
+    /// (MFM-style gaps, sync, address marks, ID and data fields with CRCs).
+    fn read_track(&mut self, side: bool) {
+        let cyl = self.drive.track;
+        let Some(t) = self.drive.disk.as_ref().and_then(|d| d.track(cyl, side as usize)) else {
+            self.busy = false;
+            self.raise_interrupt();
+            return;
+        };
+        let mfm = t.mode != Mode::Fm500;
+        let (gap, sync, sync_n) = if mfm { (0x4e, 0x00, 12) } else { (0xff, 0x00, 6) };
+        let mut b = Vec::new();
+        b.extend(std::iter::repeat(gap).take(if mfm { 80 } else { 40 }));
+        for s in &t.sectors {
+            b.extend(std::iter::repeat(sync).take(sync_n));
+            let mut id = vec![0xfe, s.c, s.h, s.r, s.n];
+            let crc = crc16_ccitt(&[&[0xa1, 0xa1, 0xa1][..], &id[..]].concat());
+            id.extend([(crc >> 8) as u8, crc as u8]);
+            if mfm {
+                b.extend([0xa1, 0xa1, 0xa1]);
+            }
+            b.extend(&id);
+            b.extend(std::iter::repeat(gap).take(22));
+            b.extend(std::iter::repeat(sync).take(sync_n));
+            let mut data = vec![if s.deleted { 0xf8 } else { 0xfb }];
+            data.extend(&s.data);
+            let crc = crc16_ccitt(&[&[0xa1, 0xa1, 0xa1][..], &data[..]].concat());
+            data.extend([(crc >> 8) as u8, crc as u8]);
+            if mfm {
+                b.extend([0xa1, 0xa1, 0xa1]);
+            }
+            b.extend(&data);
+            b.extend(std::iter::repeat(gap).take(if mfm { 54 } else { 27 }));
+        }
+        self.buf = b;
+        self.buf_target = None;
+        self.buf_pos = 0;
+        self.busy = true;
+        self.drq = true;
+        self.drq_counter = 16;
     }
 
     /// Parse the raw track image the IOP sent during Write Track and format the track.
@@ -527,4 +623,16 @@ impl Fdc {
             sched.schedule(INDEX_INTERVAL_NS, Ev::FloppyIndex);
         }
     }
+}
+
+/// CRC-16/CCITT (polynomial 0x1021, preset 0xFFFF) as the WD179x computes it.
+fn crc16_ccitt(bytes: &[u8]) -> u16 {
+    let mut crc: u16 = 0xffff;
+    for &b in bytes {
+        crc ^= (b as u16) << 8;
+        for _ in 0..8 {
+            crc = if crc & 0x8000 != 0 { (crc << 1) ^ 0x1021 } else { crc << 1 };
+        }
+    }
+    crc
 }
