@@ -516,11 +516,10 @@ impl Daybreak {
             watch_pcs: std::env::var("DUNNOCK_WATCH_PC").map(|v| v.split(',').filter_map(|x| u32::from_str_radix(x, 16).ok()).collect()).unwrap_or_default(),
             trace_from: std::env::var("DUNNOCK_TRACE_IO").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| (s * 1e9) as u64),
         };
-        // Boot-device keys are held down from shortly after power-on, as an
-        // operator would (F2 = 100 boots the floppy).
+        // The boot ROM accepts a boot-icon key once its self-tests are done (~8 s).
         for &k in &cfg.boot_keys {
-            m.keys.push_back((1_500_000_000, k));
-            m.keys.push_back((60_000_000_000, k | KEY_UP));
+            m.keys.push_back((8_000_000_000, k));
+            m.keys.push_back((8_200_000_000, k | KEY_UP));
         }
         Ok(m)
     }
