@@ -17,6 +17,29 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// On macOS the menu lives in the system menu bar.
+const NATIVE_MENU: bool = cfg!(target_os = "macos");
+
+/// A menu command.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum MenuAction {
+    StartStop,
+    Reset,
+    Boot(BootDevice),
+    FloppyLoad,
+    FloppyUnload,
+    FloppyWriteProtect,
+    DiskLoad,
+    DiskNew(&'static str),
+    DiskUnload,
+    Configuration,
+    FullScreen,
+    Screenshot,
+    Exit,
+    Keyboard,
+    About,
+}
+
 /// Start the window with `cfg`; returns when the window is closed.
 pub fn run(cfg: Config) {
     console::catch_signals();
@@ -73,6 +96,10 @@ struct App {
     mods: egui::Modifiers,
     fullscreen: bool,
     pending_resize: Option<egui::Vec2>,
+    /// Height of the menu and status bars, as last drawn.
+    chrome: f32,
+    /// The display size the window was last fitted to.
+    fitted: Option<(usize, usize, u32)>,
     dialog: FileDialog,
     pick: Option<Pick>,
     // Configuration dialog state: an edited copy of the configuration.
@@ -87,6 +114,8 @@ struct App {
     confirm: Option<(String, Box<dyn FnOnce(&mut App)>)>,
     about_open: bool,
     keyboard_open: bool,
+    #[cfg(target_os = "macos")]
+    native_menu: Option<super::macmenu::NativeMenu>,
     cmds: std::sync::mpsc::Receiver<console::Command>,
     beep: Arc<AtomicU32>,
     _audio: Option<cpal::Stream>,
@@ -94,7 +123,8 @@ struct App {
 
 impl App {
     fn new(cc: &eframe::CreationContext, cfg: Config) -> App {
-        cc.egui_ctx.set_visuals(egui::Visuals::light());
+        // Menu and status bars follow the host's light or dark theme.
+        cc.egui_ctx.set_theme(egui::ThemePreference::System);
         let beep = Arc::new(AtomicU32::new(0));
         let audio = start_audio(beep.clone());
         let mut app = App {
@@ -114,6 +144,8 @@ impl App {
             mods: egui::Modifiers::NONE,
             fullscreen: false,
             pending_resize: None,
+            chrome: 0.0,
+            fitted: None,
             dialog: FileDialog::new(),
             pick: None,
             config_open: false,
@@ -125,6 +157,8 @@ impl App {
             confirm: None,
             about_open: false,
             keyboard_open: false,
+            #[cfg(target_os = "macos")]
+            native_menu: super::macmenu::NativeMenu::install(),
             cmds: console::spawn_stdin(),
             beep,
             _audio: audio,
@@ -292,17 +326,94 @@ impl App {
 
     // ---- Menus ----
 
-    fn menu_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("System", |ui| {
-                let can_run = self.machine.is_some();
-                if ui.add_enabled(can_run, egui::Button::new(if self.running { "Stop" } else { "Start" })).clicked() {
+    /// Keep the macOS menu bar in step and carry out what was chosen there.
+    #[cfg(target_os = "macos")]
+    fn native_menu_frame(&mut self, ctx: &egui::Context) {
+        let Some(menu) = self.native_menu.as_mut() else { return };
+        let actions = menu.take_actions();
+        menu.refresh(super::macmenu::MenuState {
+            has_machine: self.machine.is_some(),
+            running: self.running,
+            model: self.cfg.model,
+            boot: self.cfg.boot,
+            floppy: self.cfg.floppy.as_ref().map(|p| file_name(p)),
+            hard_disk: self.cfg.hard_disk.as_ref().map(|p| file_name(p)),
+            write_protect: self.cfg.floppy_write_protect,
+            fullscreen: self.fullscreen,
+        });
+        for a in actions {
+            self.act(ctx, a);
+        }
+    }
+
+    /// Carry out a menu command (from the in-window menu or the macOS menu bar).
+    fn act(&mut self, ctx: &egui::Context, a: MenuAction) {
+        match a {
+            MenuAction::StartStop => {
+                if self.machine.is_some() {
                     self.running = !self.running;
                     self.last_tick = Instant::now();
+                }
+            }
+            MenuAction::Reset => self.power_on(),
+            MenuAction::Boot(b) => {
+                self.cfg.boot = b;
+                self.save_config();
+                self.note(format!("Alternate boot: {} (at the next reset)", b.label()));
+            }
+            MenuAction::FloppyLoad => {
+                self.pick = Some(Pick::Floppy);
+                self.dialog.pick_file();
+            }
+            MenuAction::FloppyUnload => {
+                if let Some(m) = self.machine.as_mut() {
+                    let _ = m.insert_floppy(None);
+                }
+                self.cfg.floppy = None;
+                self.save_config();
+            }
+            MenuAction::FloppyWriteProtect => {
+                self.cfg.floppy_write_protect = !self.cfg.floppy_write_protect;
+                self.save_config();
+                self.note("Write protection applies to the next floppy loaded");
+            }
+            MenuAction::DiskLoad => {
+                self.pick = Some(Pick::RigidLoad);
+                self.dialog.pick_file();
+            }
+            MenuAction::DiskNew(key) => {
+                self.pick = Some(Pick::RigidNew(key));
+                self.dialog.save_file();
+            }
+            MenuAction::DiskUnload => {
+                self.confirm("Unloading the rigid disk restarts the system.", |a| {
+                    a.cfg.hard_disk = None;
+                    a.save_config();
+                    a.power_on();
+                });
+            }
+            MenuAction::Configuration => self.open_config(),
+            MenuAction::FullScreen => {
+                self.fullscreen = !self.fullscreen;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+            }
+            MenuAction::Screenshot => self.screenshot(),
+            MenuAction::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            MenuAction::Keyboard => self.keyboard_open = true,
+            MenuAction::About => self.about_open = true,
+        }
+    }
+
+    fn menu_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let mut chosen = None;
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                if ui.add_enabled(self.machine.is_some(), egui::Button::new(if self.running { "Stop" } else { "Start" })).clicked() {
+                    chosen = Some(MenuAction::StartStop);
                     ui.close();
                 }
                 if ui.button("Reset").clicked() {
-                    self.power_on();
+                    chosen = Some(MenuAction::Reset);
                     ui.close();
                 }
                 ui.menu_button("Alternate Boot", |ui| {
@@ -311,9 +422,7 @@ impl App {
                             continue;
                         }
                         if ui.radio(self.cfg.boot == b, b.label()).clicked() {
-                            self.cfg.boot = b;
-                            self.save_config();
-                            self.note(format!("Alternate boot: {} (at the next reset)", b.label()));
+                            chosen = Some(MenuAction::Boot(b));
                             ui.close();
                         }
                     }
@@ -323,78 +432,71 @@ impl App {
                     let label = self.cfg.floppy.as_ref().map(|p| file_name(p)).unwrap_or_else(|| "No floppy loaded".into());
                     ui.label(egui::RichText::new(label).weak());
                     if ui.button("Load...").clicked() {
-                        self.pick = Some(Pick::Floppy);
-                        self.dialog.pick_file();
+                        chosen = Some(MenuAction::FloppyLoad);
                         ui.close();
                     }
                     if ui.add_enabled(self.cfg.floppy.is_some(), egui::Button::new("Unload")).clicked() {
-                        if let Some(m) = self.machine.as_mut() {
-                            let _ = m.insert_floppy(None);
-                        }
-                        self.cfg.floppy = None;
-                        self.save_config();
+                        chosen = Some(MenuAction::FloppyUnload);
                         ui.close();
                     }
-                    if ui.checkbox(&mut self.cfg.floppy_write_protect, "Write Protect").changed() {
-                        self.save_config();
-                        self.note("Write protection applies to the next floppy loaded");
+                    let mut wp = self.cfg.floppy_write_protect;
+                    if ui.checkbox(&mut wp, "Write Protect").changed() {
+                        chosen = Some(MenuAction::FloppyWriteProtect);
                     }
                 });
                 ui.menu_button("Hard Disk", |ui| {
                     let label = self.cfg.hard_disk.as_ref().map(|p| file_name(p)).unwrap_or_else(|| "No hard drive loaded".into());
                     ui.label(egui::RichText::new(label).weak());
                     if ui.button("Load...").clicked() {
-                        self.pick = Some(Pick::RigidLoad);
-                        self.dialog.pick_file();
+                        chosen = Some(MenuAction::DiskLoad);
                         ui.close();
                     }
                     ui.menu_button("New", |ui| {
                         for (key, desc) in machine::disk_types(self.cfg.model) {
                             if ui.button(desc).clicked() {
-                                self.pick = Some(Pick::RigidNew(key));
-                                self.dialog.save_file();
+                                chosen = Some(MenuAction::DiskNew(key));
                                 ui.close();
                             }
                         }
                     });
                     if ui.add_enabled(self.cfg.hard_disk.is_some(), egui::Button::new("Unload")).clicked() {
-                        self.confirm("Unloading the rigid disk restarts the system.", |a| {
-                            a.cfg.hard_disk = None;
-                            a.save_config();
-                            a.power_on();
-                        });
+                        chosen = Some(MenuAction::DiskUnload);
                         ui.close();
                     }
                 });
                 ui.separator();
                 if ui.button("Configuration...").clicked() {
-                    self.open_config();
+                    chosen = Some(MenuAction::Configuration);
                     ui.close();
                 }
-                if ui.checkbox(&mut self.fullscreen, "Full Screen").clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+                let mut fs = self.fullscreen;
+                if ui.checkbox(&mut fs, "Full Screen").clicked() {
+                    chosen = Some(MenuAction::FullScreen);
                     ui.close();
                 }
                 if ui.button("Save Screenshot").clicked() {
-                    self.screenshot();
+                    chosen = Some(MenuAction::Screenshot);
                     ui.close();
                 }
                 ui.separator();
                 if ui.button("Exit").clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    chosen = Some(MenuAction::Exit);
                 }
             });
             ui.menu_button("Help", |ui| {
                 if ui.button("Keyboard...").clicked() {
-                    self.keyboard_open = true;
+                    chosen = Some(MenuAction::Keyboard);
                     ui.close();
                 }
                 if ui.button("About...").clicked() {
-                    self.about_open = true;
+                    chosen = Some(MenuAction::About);
                     ui.close();
                 }
             });
         });
+        if let Some(a) = chosen {
+            self.act(ctx, a);
+        }
     }
 
     fn confirm(&mut self, msg: &str, f: impl FnOnce(&mut App) + 'static) {
@@ -561,12 +663,9 @@ impl App {
         } else if needs_restart {
             self.note("Changes take effect when the system is reset.");
         }
-        if scale_changed && !self.fullscreen {
-            if let Some(m) = &self.machine {
-                let fb = m.framebuffer();
-                let s = self.cfg.display_scale as f32;
-                self.pending_resize = Some(egui::vec2(fb.width as f32 * s, fb.height as f32 * s + 52.0));
-            }
+        if scale_changed {
+            // Refit at the next frame.
+            self.fitted = None;
         }
     }
 
@@ -776,6 +875,8 @@ impl eframe::App for App {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &root.ctx().clone();
         self.handle_console(ctx);
+        #[cfg(target_os = "macos")]
+        self.native_menu_frame(ctx);
         self.input(ctx);
         self.tick();
         if let Some(size) = self.pending_resize.take() {
@@ -791,17 +892,19 @@ impl eframe::App for App {
         }
 
         if !self.fullscreen {
-            egui::Panel::top("menu").show(root, |ui| self.menu_bar(ui, ctx));
-            egui::Panel::bottom("status").show(root, |ui| {
+            let mut chrome = 0.0;
+            if !NATIVE_MENU {
+                chrome += egui::Panel::top("menu").show(root, |ui| self.menu_bar(ui, ctx)).response.rect.height();
+            }
+            chrome += egui::Panel::bottom("status").show(root, |ui| {
                 ui.horizontal(|ui| {
-                    let mp = self.machine.as_ref().and_then(|m| m.mp_code());
-                    let mp_text = match (mp, self.cfg.model) {
-                        (None, _) => "MP: ----".to_string(),
-                        (Some(v), Model::Dandelion) => format!("MP: {v:04}"),
-                        (Some(v), _) => format!("MP: {v:04x}"),
-                    };
-                    ui.monospace(mp_text);
-                    ui.separator();
+                    // The 8010's maintenance panel; the 6085 shows its codes
+                    // on the display instead.
+                    if self.cfg.model == Model::Dandelion {
+                        let mp = self.machine.as_ref().and_then(|m| m.mp_code());
+                        ui.monospace(mp.map(|v| format!("MP: {v:04}")).unwrap_or_else(|| "MP: ----".into()));
+                        ui.separator();
+                    }
                     let state = if let Some(e) = &self.error {
                         format!("Cannot start: {e}")
                     } else if self.running {
@@ -819,7 +922,19 @@ impl eframe::App for App {
                         }
                     }
                 });
-            });
+            }).response.rect.height();
+            self.chrome = chrome;
+            // Fit the window to the display whenever its size or the scale
+            // changes (the guest can switch display sizes).
+            if let Some(m) = &self.machine {
+                let fb = m.framebuffer();
+                let key = (fb.width, fb.height, self.cfg.display_scale);
+                if self.fitted != Some(key) && chrome > 0.0 {
+                    self.fitted = Some(key);
+                    let s = self.cfg.display_scale.max(1) as f32;
+                    self.pending_resize = Some(egui::vec2(fb.width as f32 * s, fb.height as f32 * s + chrome));
+                }
+            }
         }
 
         // The display.
@@ -839,7 +954,10 @@ impl eframe::App for App {
                     avail
                 } else {
                     let s = (avail.x / ts.x).min(avail.y / ts.y);
-                    let s = if self.fullscreen || s < 1.0 { s } else { s.floor().min(self.cfg.display_scale as f32).max(1.0) };
+                    // Whole-number scaling, up to the configured scale (a
+                    // window a pixel or two short still gets it).
+                    let want = self.cfg.display_scale.max(1) as f32;
+                    let s = if self.fullscreen || s < 1.0 { s } else if s + 0.02 >= want { want } else { s.floor().max(1.0) };
                     ts * s
                 };
                 let resp = ui.centered_and_justified(|ui| ui.add(egui::Image::new((tex.id(), size)).sense(egui::Sense::click()))).inner;
@@ -886,7 +1004,7 @@ impl eframe::App for App {
                 ui.label("An emulator for the Xerox 8010 (Dandelion) and 6085 (Daybreak) workstations.");
             });
         }
-        if self.fullscreen && ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+        if self.fullscreen && !self.captured && ctx.input(|i| i.key_pressed(egui::Key::F11)) {
             self.fullscreen = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }

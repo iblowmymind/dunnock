@@ -56,7 +56,6 @@ pub struct Dandelion {
     trace_from: Option<u64>,
     /// Insert floppies write-protected.
     pub floppy_wp: bool,
-    chords: super::Chords,
 }
 
 /// The IOP's view of the world.
@@ -173,7 +172,7 @@ impl Dandelion {
             img.write_protected |= cfg.floppy_write_protect;
             dev.fdc.insert(img);
         }
-        let mut m = Dandelion { iop: I8085::new(), cp: DlionCp::new(), dev, iop_debt: 0, floppy_wp: cfg.floppy_write_protect, chords: Default::default(), trace_from: std::env::var("DUNNOCK_TRACE_PORTS").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| (s * 1e9) as u64) };
+        let mut m = Dandelion { iop: I8085::new(), cp: DlionCp::new(), dev, iop_debt: 0, floppy_wp: cfg.floppy_write_protect, trace_from: std::env::var("DUNNOCK_TRACE_PORTS").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| (s * 1e9) as u64) };
         m.cp.print_server = cfg.print_server;
         m.start_events();
         Ok(m)
@@ -286,9 +285,6 @@ impl Dandelion {
     /// the host key is labelled with).
     pub fn key_label(key: Key) -> Option<&'static str> {
         use Key::*;
-        if super::Chords::is_chord_key(key) {
-            return Some("AGAIN\n(Ctrl+Meta)");
-        }
         Some(match key {
             Backspace => "BACK\nSPACE",
             Return | KpEnter => "RETURN",
@@ -318,7 +314,8 @@ impl Dandelion {
             F9 => "MARGINS",
             F10 => "FONT",
             F11 => "HELP",
-            F12 => "SUB-\nSCRIPT",
+            F12 => "AGAIN",
+            Insert => "SUB-\nSCRIPT",
             Pause => "DEFAULTS",
             Space => "",
             _ if Self::key_code(key).is_some() => "",
@@ -370,7 +367,8 @@ impl Dandelion {
             F9 => 0x24,               // MARGINS
             F10 => 0x33,              // FONT
             F11 => 0x23,              // HELP
-            F12 => 0x14,              // SUBSCRIPT
+            F12 => 0x3a,              // AGAIN
+            Insert => 0x14,           // SUBSCRIPT
             Pause => 0x12,            // DEFAULTS
             _ => return None,
         })
@@ -400,12 +398,6 @@ impl Machine for Dandelion {
     }
 
     fn key(&mut self, key: Key, down: bool) {
-        if let Some(again) = self.chords.again(key, down) {
-            self.dev.kbd.key(0x3a, again); // AGAIN
-        }
-        if super::Chords::is_chord_key(key) {
-            return;
-        }
         if let Some(c) = Self::key_code(key) {
             self.dev.kbd.key(c, down);
         }

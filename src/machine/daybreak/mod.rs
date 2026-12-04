@@ -520,7 +520,6 @@ pub struct Daybreak {
     mouse_dy: i32,
     last_render: Option<Instant>,
     dirty_frame: bool,
-    chords: super::Chords,
     trace_from: Option<u64>,
     /// A floppy waiting to be inserted (disk changes leave the drive empty briefly).
     pending_floppy: Option<(u64, FloppyImage)>,
@@ -678,7 +677,6 @@ impl Daybreak {
             mouse_dy: 0,
             last_render: None,
             dirty_frame: true,
-            chords: Default::default(),
             pending_floppy: None,
             last_cursor: [0; 16],
             dumped: false,
@@ -880,9 +878,6 @@ impl Daybreak {
     /// then the 1186's label where it differs.
     pub fn key_label(k: Key) -> Option<&'static str> {
         use Key::*;
-        if super::Chords::is_chord_key(k) {
-            return Some("AGAIN\n(Ctrl+Meta)");
-        }
         Some(match k {
             Backspace => "BACK\nSPACE",
             Tab => "TAB",
@@ -902,7 +897,6 @@ impl Daybreak {
             PageDown => "SAME",
             End => "NEXT",
             Home => "UNDO",
-            Insert => "CLEAR\n(DO IT)",
             F1 => "CENTER",
             F2 => "BOLD",
             F3 => "ITALIC",
@@ -913,6 +907,8 @@ impl Daybreak {
             F8 => "LARGER/\nSMALLER",
             F9 => "MARGINS",
             F10 => "FONT\n(LOOKS)",
+            F11 => "CLEAR\n(DO IT)",
+            F12 => "AGAIN",
             Space => "",
             _ if Self::key_code(k).is_some() => "",
             _ => return None,
@@ -955,7 +951,6 @@ impl Daybreak {
             PageDown => 91,           // SAME
             End => 72,                // SKIP/NEXT ("NEXT", keypad)
             Home => 86,               // UNDO
-            Insert => 68,             // CLEAR ("PrtSc / DO IT", keypad)
             F1 => 99,                 // CENTER
             F2 => 100,                // BOLD
             F3 => 101,                // ITALIC
@@ -966,6 +961,8 @@ impl Daybreak {
             F8 => 106,                // LARGER/SMALLER
             F9 => 107,                // MARGINS
             F10 => 108,               // FONT ("LOOKS")
+            F11 => 68,                // CLEAR ("PrtSc / DO IT", keypad)
+            F12 => 87,                // AGAIN
             Kp7 => 69, Kp8 => 70, Kp9 => 71, Kp4 => 73, Kp5 => 74, Kp6 => 75,
             Kp1 => 77, Kp2 => 78, Kp3 => 79, Kp0 => 80, KpPeriod => 82,
             KpPlus => 64, KpMinus => 65, KpMultiply => 66, KpDivide => 67,
@@ -1063,12 +1060,6 @@ impl Machine for Daybreak {
     }
 
     fn key(&mut self, key: Key, down: bool) {
-        if let Some(again) = self.chords.again(key, down) {
-            self.keys.push_back((0, if again { 87 } else { 87 | KEY_UP })); // AGAIN
-        }
-        if super::Chords::is_chord_key(key) {
-            return;
-        }
         if let Some(c) = Self::key_code(key) {
             self.keys.push_back((0, if down { c } else { c | KEY_UP }));
         }

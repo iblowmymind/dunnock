@@ -50,37 +50,6 @@ impl Model {
 }
 
 /// A running workstation, as seen by a front end.
-/// Host chords shared by the machines: Ctrl together with Meta (Win/Cmd)
-/// is the Xerox AGAIN key.  Ctrl and Meta on their own are not keys.
-#[derive(Default)]
-pub struct Chords {
-    ctrl: u8,
-    meta: u8,
-    again: bool,
-}
-
-impl Chords {
-    /// Feed a host key.  Returns `Some(down)` when AGAIN goes down or up.
-    pub fn again(&mut self, key: Key, down: bool) -> Option<bool> {
-        let count = match key {
-            Key::LCtrl | Key::RCtrl => &mut self.ctrl,
-            Key::LMeta | Key::RMeta => &mut self.meta,
-            _ => return None,
-        };
-        *count = if down { (*count + 1).min(2) } else { count.saturating_sub(1) };
-        let both = self.ctrl > 0 && self.meta > 0;
-        if both != self.again {
-            self.again = both;
-            return Some(both);
-        }
-        None
-    }
-
-    pub fn is_chord_key(key: Key) -> bool {
-        matches!(key, Key::LCtrl | Key::RCtrl | Key::LMeta | Key::RMeta)
-    }
-}
-
 pub trait Machine {
     /// Human-readable model name.
     fn name(&self) -> &'static str;

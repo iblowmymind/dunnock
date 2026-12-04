@@ -4,5 +4,7 @@
 pub mod console;
 #[cfg(feature = "gui")]
 pub mod keyboard;
+#[cfg(all(feature = "gui", target_os = "macos"))]
+mod macmenu;
 #[cfg(feature = "gui")]
 pub mod window;

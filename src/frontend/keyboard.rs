@@ -76,9 +76,9 @@ pub fn window(ctx: &egui::Context, open: &mut bool, model: Model) {
             _ => "Each host key is labelled with the 6085 key it presses; the 1186's own label follows in brackets where it differs.",
         });
         ui.label(if cfg!(target_os = "macos") {
-            "Control+command presses AGAIN.  Command+option lets go of a captured mouse."
+            "Command+option lets go of a captured mouse."
         } else {
-            "Ctrl+Win presses AGAIN.  Ctrl+Alt lets go of a captured mouse."
+            "Ctrl+Alt lets go of a captured mouse."
         });
         ui.add_space(6.0);
         draw(ui, model);

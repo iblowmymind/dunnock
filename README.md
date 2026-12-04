@@ -79,16 +79,19 @@ dunnock                          # the window, with the saved configuration (801
 dunnock -config star.cfg -start  # another configuration, started at once
 ```
 
-Like Darkstar, Dunnock opens its window stopped; **System ▸ Start** runs the
-machine and **System ▸ Reset** power-cycles it with the current
-configuration.  The System menu also holds **Alternate Boot** (8010 AltBoot
+Like Darkstar, Dunnock opens its window stopped; **File ▸ Start** runs the
+machine and **File ▸ Reset** power-cycles it with the current
+configuration.  The File menu also holds **Alternate Boot** (8010 AltBoot
 sequences; 6085 boot icons), **Floppy Disk** (Load, Unload, Write Protect),
 **Hard Disk** (Load, New, Unload), **Configuration…**, **Full Screen** and
-**Save Screenshot**.  The status bar shows the maintenance-panel code, the
-run state and speed.
+**Save Screenshot**; on macOS these menus are in the system menu bar.  The
+status bar shows the run state and speed (and on the 8010 the
+maintenance-panel code; the 6085 shows its codes on the display).  Menus
+and status bar follow the host's light or dark theme, and the window fits
+itself to the display size whenever the guest or the scale changes it.
 
-Click the display to capture the mouse and keyboard; press **Alt** to
-release them.
+Click the display to capture the mouse and keyboard; press **Ctrl+Alt**
+(**Cmd+Alt** on macOS) to release them.
 
 ### Configuration
 
@@ -199,15 +202,14 @@ disk timeline), `DUNNOCK_RS232_LOG` (6085 serial output), `DUNNOCK_OPHIST=N` (60
 | Host key | 6085 (1186 label) | 8010 |
 |---|---|---|
 | F1–F10 | CENTER, BOLD, ITALIC, CASE, STRIKEOUT, UNDERLINE, SUPER/SUB, LARGER/SMALLER, MARGINS, FONT (LOOKS) | CENTER, BOLD, ITALICS, T1, T10, UNDERLINE, SUPERSCRIPT, LARGER/SMALLER, MARGINS, FONT |
-| F11, F12, Pause | – | HELP, SUBSCRIPT, DEFAULTS |
+| F11, F12 | CLEAR (PrtSc / DO IT, keypad), AGAIN | HELP, AGAIN |
+| Insert, Pause | – | SUBSCRIPT, DEFAULTS |
 | Esc | STOP | STOP |
 | `` ` `` (left of 1) | ESC (a symbol key on the 6085) | `` ` `` |
 | Backspace / Delete | BACK SPACE / DELETE | BACK SPACE / DELETE |
 | Right Alt / Left Alt | DEFINE/EXPAND (EXPAND) / KEYBOARD (META (ALT)) | DEFN/EXPAND / KEYBOARD |
 | → ← ↑ ↓ | OPEN (HELP), PROPS (EDIT), COPY, MOVE | OPEN, PROPS, COPY, MOVE |
 | PgUp / PgDn / End / Home | FIND / SAME / SKIP/NEXT (NEXT) / UNDO | FIND / SAME / SKIP/NEXT / UNDO |
-| Insert | CLEAR (PrtSc / DO IT, keypad) | – |
-| Ctrl + Win/Cmd | AGAIN | AGAIN |
 | Tab, Caps Lock, Return | TAB, LOCK, RETURN | TAB, LOCK, RETURN |
 | `\` | – | FONT (`\ \|` on the 8010) |
 

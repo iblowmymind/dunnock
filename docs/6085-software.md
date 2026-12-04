@@ -2,7 +2,7 @@
 
 Step-by-step procedures that have been run end to end on Dunnock, with the
 console commands used to drive them headless.  The same steps work in the
-window (System ▸ Floppy Disk ▸ Load to change floppies).
+window (File ▸ Floppy Disk ▸ Load to change floppies).
 
 Floppy images: the bitsavers ViewPoint 2.0 set (`130P264xx`, DMK) and the
 1186 Medley 1.1 set (`009_xxx` Lisp sysout, `010_xxx` installation floppies).
