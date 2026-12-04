@@ -116,6 +116,7 @@ pub fn run(mut m: Box<dyn Machine>, cfg: &Config) {
                                 continue;
                             }
                             Scancode::S => {
+                                m.refresh_display();
                                 let p = format!("dunnock-{shot_n}.png");
                                 shot_n += 1;
                                 let _ = std::fs::write(&p, m.framebuffer().to_png());
@@ -280,6 +281,7 @@ pub fn apply_command(m: &mut dyn Machine, c: Command) -> bool {
             None => eprintln!("unknown key {name}"),
         },
         Command::Screenshot(p) => {
+            m.refresh_display();
             if let Err(e) = std::fs::write(&p, m.framebuffer().to_png()) {
                 eprintln!("screenshot: {e}");
             }

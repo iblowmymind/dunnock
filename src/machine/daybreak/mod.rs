@@ -74,6 +74,9 @@ pub struct Io {
     dma_count: u16,
     dma_done: Option<DmaDone>,
     diag_uart: Vec<u8>,
+    /// Debug: log I/O port traffic (DUNNOCK_TRACE_IO=seconds).
+    pub trace_io: bool,
+    pub trace_pc: u32,
 }
 
 impl Io {
@@ -199,6 +202,14 @@ struct IopBus<'a> {
 
 impl IopBus<'_> {
     fn port_read(&mut self, port: u16) -> u8 {
+        let v = self.port_read_inner(port);
+        if self.io.trace_io {
+            eprintln!("{:05x} IN  {port:04x} -> {v:02x}", self.io.trace_pc);
+        }
+        v
+    }
+
+    fn port_read_inner(&mut self, port: u16) -> u8 {
         let io = &mut *self.io;
         if Display::handles(port) {
             return io.display.read(port);
@@ -243,6 +254,9 @@ impl IopBus<'_> {
     }
 
     fn port_write(&mut self, port: u16, v: u8) {
+        if self.io.trace_io && !(0x8000..=0xdfff).contains(&port) {
+            eprintln!("{:05x} OUT {port:04x} <- {v:02x}", self.io.trace_pc);
+        }
         let io = &mut *self.io;
         if (0x8000..=0xdfff).contains(&port) {
             self.cs.write_lane(port, v);
@@ -403,6 +417,7 @@ pub struct Daybreak {
     mouse_dy: i32,
     last_render: Option<Instant>,
     dirty_frame: bool,
+    trace_from: Option<u64>,
 }
 
 impl Daybreak {
@@ -463,6 +478,8 @@ impl Daybreak {
             dma_count: 0,
             dma_done: None,
             diag_uart: Vec::new(),
+            trace_io: false,
+            trace_pc: 0,
         };
         if let Some(hd) = &cfg.hard_disk {
             io.rdc.drive.load(hd)?;
@@ -470,6 +487,7 @@ impl Daybreak {
         if let Some(fd) = &cfg.floppy {
             io.fdc.set_disk(Some(FloppyImage::load(fd)?));
         }
+        io.kbd.loopback_timed = true;
         let mut iop = I80186::new();
         iop.reset();
         let mut m = Daybreak {
@@ -484,6 +502,7 @@ impl Daybreak {
             mouse_dy: 0,
             last_render: None,
             dirty_frame: true,
+            trace_from: std::env::var("DUNNOCK_TRACE_IO").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| (s * 1e9) as u64),
         };
         // Boot-device keys are held down from shortly after power-on, as an
         // operator would (F2 = 100 boots the floppy).
@@ -497,6 +516,12 @@ impl Daybreak {
     /// One IOP instruction plus the CP cycles and device time it covers.
     #[inline]
     pub fn step(&mut self) -> u32 {
+        if let Some(t) = self.trace_from {
+            if self.now_ns >= t {
+                self.io.trace_io = true;
+                self.io.trace_pc = self.iop.pc();
+            }
+        }
         let pcb = &self.iop.pcb;
         self.io.dma_src = ((pcb.peek16(0xc2) as u32 & 0xf) << 16) | pcb.peek16(0xc0) as u32;
         self.io.dma_dst = ((pcb.peek16(0xc6) as u32 & 0xf) << 16) | pcb.peek16(0xc4) as u32;
@@ -533,6 +558,7 @@ impl Daybreak {
             io.raise_retrace();
             self.dirty_frame = true;
         }
+        io.sync_irqs(&self.iop.pcb);
         self.cp.advance_pit(clocks);
         {
             let mut mem = CpMemory { ram: &mut self.io.mem.dram };
@@ -620,6 +646,10 @@ impl Machine for Daybreak {
 
     fn framebuffer(&self) -> &Framebuffer {
         &self.io.fb
+    }
+
+    fn refresh_display(&mut self) {
+        self.render();
     }
 
     fn key(&mut self, key: Key, down: bool) {

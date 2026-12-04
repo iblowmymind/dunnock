@@ -223,6 +223,7 @@ fn run_headless(
         }
         if let (Some(ns), Some(p)) = (next_shot, &shot) {
             if m.now_ns() >= ns {
+                m.refresh_display();
                 let path = p.with_extension(format!("{shot_n}.png"));
                 std::fs::write(&path, m.framebuffer().to_png()).ok();
                 shot_n += 1;
@@ -233,6 +234,7 @@ fn run_headless(
     let el = start.elapsed().as_secs_f64();
     eprintln!("ran {:.1} emulated s in {:.1} s ({:.2}x)  {}", seconds, el, seconds / el, m.status());
     if let Some(p) = shot {
+        m.refresh_display();
         std::fs::write(&p, m.framebuffer().to_png()).expect("screenshot");
         eprintln!("screenshot: {}", p.display());
     }

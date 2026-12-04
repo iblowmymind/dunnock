@@ -688,14 +688,17 @@ impl Pcb186 {
         let bit = SRC_BITS[k];
         self.in_service |= 1 << bit;
         self.latched &= !(1 << bit);
-        Some(((self.int_vector & 0xF8) | (self.int_ctrl[k] & 7)) as u8)
+        // In slave mode the three low vector bits are the source's fixed type
+        // code (timer 0 = 0, DMA 0 = 2, DMA 1 = 3, timer 1 = 4, timer 2 = 5),
+        // which is also its request/in-service bit position.
+        Some(((self.int_vector & 0xF8) | bit as u16) as u8)
     }
 
     /// Poll status: the vector that would be acknowledged now, if any.
     pub fn poll_status(&self) -> Option<u8> {
         let k = self.pending_source()?;
         Some(if self.irmx_mode() {
-            ((self.int_vector & 0xF8) | (self.int_ctrl[k] & 7)) as u8
+            ((self.int_vector & 0xF8) | SRC_BITS[k] as u16) as u8
         } else {
             match k {
                 0 => [8u8, 18, 19][((self.int_status & 7).trailing_zeros() as usize).min(2)],
@@ -735,12 +738,10 @@ impl Pcb186 {
                 self.in_service &= !(1 << bit);
             }
         } else if self.irmx_mode() {
-            // Specific EOI by priority level.
-            let lvl = v & 7;
-            for (k, &bit) in SRC_BITS.iter().enumerate().take(5) {
-                if self.int_ctrl[k] & 7 == lvl {
-                    self.in_service &= !(1 << bit);
-                }
+            // Specific EOI by interrupt type (the source's fixed type code).
+            let ty = (v & 7) as usize;
+            if SRC_BITS[..5].contains(&ty) {
+                self.in_service &= !(1 << ty);
             }
         } else {
             let bit = match v & 0x1F {

@@ -38,6 +38,8 @@ pub trait Machine {
     /// Current emulated time in nanoseconds.
     fn now_ns(&self) -> u64;
     fn framebuffer(&self) -> &Framebuffer;
+    /// Bring the framebuffer up to date (machines that render lazily).
+    fn refresh_display(&mut self) {}
     fn key(&mut self, key: Key, down: bool);
     fn mouse_move(&mut self, dx: i32, dy: i32);
     /// Absolute pointer position in framebuffer coordinates, for machines whose
