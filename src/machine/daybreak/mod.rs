@@ -615,6 +615,7 @@ impl Daybreak {
             BootDevice::Rigid => Some(99),
             BootDevice::Floppy => Some(100),
             BootDevice::Ethernet | BootDevice::AlternateEthernet => Some(101),
+            BootDevice::TridentDiagnostics1 | BootDevice::TridentDiagnostics2 | BootDevice::TridentDiagnostics3 | BootDevice::HeadCleaning => None,
             BootDevice::RigidDiagnostics => Some(103),
             BootDevice::FloppyDiagnostics => Some(104),
             BootDevice::EthernetDiagnostics => Some(105),

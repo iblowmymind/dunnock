@@ -305,7 +305,7 @@ impl App {
                 }
                 ui.menu_button("Alternate Boot", |ui| {
                     for b in BootDevice::ALL {
-                        if self.cfg.model != Model::Dandelion && b == BootDevice::AlternateEthernet {
+                        if self.cfg.model != Model::Dandelion && b.dandelion_only() {
                             continue;
                         }
                         if ui.radio(self.cfg.boot == b, b.label()).clicked() {

@@ -26,7 +26,8 @@ Configuration dialog edits; the options below override it for this run.
   --net SPEC           none | nethub:HOST:PORT
   --tod MODE           host | host-y2k | unset | YYYY-MM-DD[ HH:MM:SS]
   --boot DEVICE        default | rigid | floppy | ethernet | rigid-diagnostics |
-                       floppy-diagnostics | ethernet-diagnostics | alternate-ethernet
+                       floppy-diagnostics | ethernet-diagnostics | alternate-ethernet |
+                       trident1..3-diagnostics | head-cleaning (8010)
   --boot-floppy        same as --boot floppy
   --boot-key CODE      6085: also hold this keyboard scan code at power-on
   --fast               run as fast as possible (no throttling)

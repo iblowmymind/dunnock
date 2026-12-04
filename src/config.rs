@@ -82,10 +82,15 @@ pub enum BootDevice {
     EthernetDiagnostics,
     FloppyDiagnostics,
     AlternateEthernet,
+    /// 8010 only: Trident disk diagnostics 1-3 and head cleaning.
+    TridentDiagnostics1,
+    TridentDiagnostics2,
+    TridentDiagnostics3,
+    HeadCleaning,
 }
 
 impl BootDevice {
-    pub const ALL: [BootDevice; 8] = [
+    pub const ALL: [BootDevice; 12] = [
         BootDevice::Default,
         BootDevice::RigidDiagnostics,
         BootDevice::Rigid,
@@ -94,7 +99,19 @@ impl BootDevice {
         BootDevice::EthernetDiagnostics,
         BootDevice::FloppyDiagnostics,
         BootDevice::AlternateEthernet,
+        BootDevice::TridentDiagnostics1,
+        BootDevice::TridentDiagnostics2,
+        BootDevice::TridentDiagnostics3,
+        BootDevice::HeadCleaning,
     ];
+
+    /// Whether the device exists on the 8010 only.
+    pub fn dandelion_only(self) -> bool {
+        matches!(
+            self,
+            BootDevice::AlternateEthernet | BootDevice::TridentDiagnostics1 | BootDevice::TridentDiagnostics2 | BootDevice::TridentDiagnostics3 | BootDevice::HeadCleaning
+        )
+    }
 
     pub fn key(self) -> &'static str {
         match self {
@@ -106,6 +123,10 @@ impl BootDevice {
             BootDevice::EthernetDiagnostics => "ethernet-diagnostics",
             BootDevice::FloppyDiagnostics => "floppy-diagnostics",
             BootDevice::AlternateEthernet => "alternate-ethernet",
+            BootDevice::TridentDiagnostics1 => "trident1-diagnostics",
+            BootDevice::TridentDiagnostics2 => "trident2-diagnostics",
+            BootDevice::TridentDiagnostics3 => "trident3-diagnostics",
+            BootDevice::HeadCleaning => "head-cleaning",
         }
     }
 
@@ -119,6 +140,10 @@ impl BootDevice {
             BootDevice::EthernetDiagnostics => "Ethernet diagnostics",
             BootDevice::FloppyDiagnostics => "Floppy diagnostics",
             BootDevice::AlternateEthernet => "Alternate Ethernet",
+            BootDevice::TridentDiagnostics1 => "Trident 1 diagnostics",
+            BootDevice::TridentDiagnostics2 => "Trident 2 diagnostics",
+            BootDevice::TridentDiagnostics3 => "Trident 3 diagnostics",
+            BootDevice::HeadCleaning => "Floppy head cleaning",
         }
     }
 
@@ -137,6 +162,10 @@ impl BootDevice {
             BootDevice::EthernetDiagnostics => 4,
             BootDevice::FloppyDiagnostics => 5,
             BootDevice::AlternateEthernet => 6,
+            BootDevice::TridentDiagnostics1 => 7,
+            BootDevice::TridentDiagnostics2 => 8,
+            BootDevice::TridentDiagnostics3 => 9,
+            BootDevice::HeadCleaning => 10,
         }
     }
 }
