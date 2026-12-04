@@ -60,12 +60,16 @@ pub struct ControlStore {
     pub ops: Vec<MicroOp>,
     /// Bank currently addressed by IOP writes.
     pub load_bank: usize,
+    /// Banks fitted, minus one (0 = 4K, 1 = 8K, 3 = 16K): the bank-select
+    /// lines of absent banks are not decoded, so they alias onto the fitted
+    /// ones.
+    pub bank_mask: usize,
 }
 
 impl Default for ControlStore {
     fn default() -> Self {
         let z = MicroOp::decode(0);
-        ControlStore { words: vec![0; BANKS * BANK_WORDS], ops: vec![z; BANKS * BANK_WORDS], load_bank: 0 }
+        ControlStore { words: vec![0; BANKS * BANK_WORDS], ops: vec![z; BANKS * BANK_WORDS], load_bank: 0, bank_mask: BANKS - 1 }
     }
 }
 
@@ -73,8 +77,15 @@ impl ControlStore {
     /// Select the bank the IOP loads (port 0xE000), by its one-hot-ish code.
     pub fn select_bank(&mut self, code: u8) {
         if let Some(i) = [0x00u8, 0x0c, 0x0a, 0x09].iter().position(|&c| c == code) {
-            self.load_bank = i;
+            self.load_bank = i & self.bank_mask;
         }
+    }
+
+    /// Fit `kwords` K words of control store (4, 8 or 16).
+    pub fn set_size(&mut self, kwords: usize) {
+        let banks = (kwords / 4).clamp(1, BANKS).next_power_of_two();
+        self.bank_mask = banks - 1;
+        self.load_bank &= self.bank_mask;
     }
 
     /// Write one byte lane of a microword: lane = (port>>12)-8, address = port & 0xFFF.
@@ -359,7 +370,7 @@ impl DaybreakCp {
         if let Some(h) = self.upc_hist.as_mut() {
             h[(self.bank * BANK_WORDS + (self.tpc as usize & 0xfff)) & (BANKS * BANK_WORDS - 1)] += 1;
         }
-        let m = cs.ops[self.bank * BANK_WORDS + (self.tpc as usize & 0xfff)];
+        let m = cs.ops[(self.bank & cs.bank_mask) * BANK_WORDS + (self.tpc as usize & 0xfff)];
         let mut cin = m.cin;
         let nia_modifier = self.nia_mod;
         self.nia_mod = 0;

@@ -9,7 +9,7 @@ The [inventory](6085-inventory.md) checked against what `src/machine/daybreak/` 
 | Item | Status | Notes |
 |---|---|---|
 | Mesa processor (MPB): 4×AM2901 CP, MDC/MBC, interrupts, Mesa-bus 8254 timer | done | `cp.rs`; boots ViewPoint 2.0 from rigid disk, the diagnostics, the Medley installer and Tajo 12.3 |
-| Control store, IOP-loaded through 8000–DFFF + bank select E000 | done | 4 banks of 4K are always present; the configured 4K/8K size is not enforced (partial) |
+| Control store, IOP-loaded through 8000–DFFF + bank select E000 | done | sized by the configuration: 4K = bank 0, 8K = banks 0–1 (the default; ViewPoint 2.0's MesaDaybreak8K microcode needs it), 16K = all four (6085-II); absent banks alias onto fitted ones, so 8K microcode in a 4K machine fails after MP 0200 |
 | 80186 IOP with PCB (timers, DMA ch0, iRMX interrupt controller) | done | `cpu/i80186.rs` |
 | 16 KB SRAM, 16 KB EPROM, IOP map registers E010–E01F | done | `memory.rs` |
 | System memory: 512 KB display block + 1 MB DCM + MEB rows | done | installed size follows the configuration's memory size (absent MEB rows read FF) |

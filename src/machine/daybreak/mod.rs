@@ -640,6 +640,13 @@ impl Daybreak {
         io.mem.top = memory::installed_bytes(sys.field(mem_field)).min(io.mem.dram.len());
         let large = sysconfig::FIELDS.iter().find(|f| f.key == "display_large").unwrap();
         io.display.type_size = (io.display.type_size & !1) | (!sys.flag(large)) as u8;
+        // Control store: 1 = 4K, 2 = 8K, 3 = 16K (6085-2).
+        let cs_field = sysconfig::FIELDS.iter().find(|f| f.key == "control_store").unwrap();
+        let cs_kwords = match sys.field(cs_field) {
+            1 => 4,
+            3 => 16,
+            _ => 8,
+        };
         if let Some(fd) = &cfg.floppy {
             let mut img = FloppyImage::load(fd)?;
             img.write_protected |= cfg.floppy_write_protect;
@@ -651,7 +658,11 @@ impl Daybreak {
         let mut m = Daybreak {
             iop,
             cp: DaybreakCp::new(),
-            cs: ControlStore::default(),
+            cs: {
+                let mut cs = ControlStore::default();
+                cs.set_size(cs_kwords);
+                cs
+            },
             io,
             debt: 0,
             now_ns: 0,
