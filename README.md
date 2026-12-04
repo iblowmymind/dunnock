@@ -16,14 +16,17 @@ a configuration file.
 | Machine | State |
 |---|---|
 | 8010 Dandelion | Boots ViewPoint from rigid disk to the desktop, passes the power-on diagnostics (including the RTC test), boots the 8" installer floppy; Interlisp-D and XDE packs boot as well. |
-| 6085 Daybreak | Runs the boot ROM's self-tests and boot-icon selection (15" and 19" monitors), the Offline Diagnostics (including the System Configuration Utility and the rigid disk Formatter), the ViewPoint 2.0 installer (partition and floppy installation), and the Medley 1.1 Lisp installer. |
+| 6085 Daybreak | Installs ViewPoint 2.0 from its floppies and boots it from the rigid disk to the desktop's Workstation Administration window; runs the boot ROM's self-tests and boot-icon selection (15" and 19" monitors), the Offline Diagnostics (including the System Configuration Utility and the rigid disk Formatter), and the Medley 1.1 Lisp installer and System Tool (Tajo 12.3). See [docs/6085-software.md](docs/6085-software.md). |
 | 6085-II Duke | Reserved; see [docs/6085-II.md](docs/6085-II.md) for what is known. |
+
+![ViewPoint 2.0 on the emulated 6085](docs/img/6085-viewpoint-2.0.png)
 
 Hardware notes, inventories and the emulation status of each machine are in
 [docs/](docs/): `8010-hardware.md`, `8010-inventory.md`,
 `8010-darkstar-gaps.md`, `6085-hardware.md`, `6085-inventory.md`,
 `6085-emulation-status.md`, `6085-configuration.md`, `6085-rigid-disks.md`,
-`6085-II.md` and `sources.md`.
+`6085-software.md` (installing ViewPoint and Medley), `6085-II.md` and
+`sources.md`.
 
 ### What is emulated
 
