@@ -341,6 +341,11 @@ pub struct Rdc {
     buf: [u8; SECTOR_BYTES],
     data_dma_armed: bool,
     data_dma_addr: u32,
+    /// The 512-word FIFO between the DMA and the 8X305, as seen by a
+    /// memory-to-disk transfer: up to two sectors.
+    wfifo: std::collections::VecDeque<[u8; SECTOR_BYTES]>,
+    /// A memory-to-disk DMA waiting for room in the FIFO.
+    wpending: Option<u32>,
     xfer_active: bool,
     xfer_op: u16,
     xfer_cyl: usize,
@@ -379,6 +384,8 @@ impl Rdc {
             buf: [0; SECTOR_BYTES],
             data_dma_armed: false,
             data_dma_addr: 0,
+            wfifo: std::collections::VecDeque::new(),
+            wpending: None,
             xfer_active: false,
             xfer_op: 0,
             xfer_cyl: 0,
@@ -479,9 +486,12 @@ impl Rdc {
             1 => {
                 self.status = 0x41;
                 self.ctlr_delay = IRQ_DELAY;
+                self.wfifo.clear();
+                self.wpending = None;
             }
             2 => {
                 self.execute_dob();
+                self.pump_writes(mem);
                 // A disk-to-memory DMA armed before Execute completes only
                 // now, when the first sector has come off the disk (and not
                 // at all if the operation failed).
@@ -522,12 +532,19 @@ impl Rdc {
                     Self::wr_word(mem, a + 2 * w as u32, self.dob[w]);
                 }
             }
+        } else if self.dma_dir == 1 {
+            // Memory to disk: the page goes into the FIFO if there is room
+            // (and the DMA completes); otherwise the DMA waits for the drive.
+            if self.wfifo.len() < 2 {
+                self.wfifo.push_back(Self::page_from(mem, a));
+                self.dma_delay = IRQ_DELAY;
+            } else {
+                self.wpending = Some(a);
+            }
+            self.pump_writes(mem);
+            return;
         } else if self.xfer_active {
             self.transfer_next(a, mem);
-        } else if self.dma_dir == 1 {
-            for i in 0..SECTOR_BYTES {
-                self.buf[i] = mem.dma_read8(a + i as u32);
-            }
         } else {
             // Disk to memory with no transfer running: the DMA waits for the
             // FIFO, which fills only when the IOP executes a read.
@@ -576,16 +593,12 @@ impl Rdc {
             2 | 6 => {
                 error = self.read_sector(cyl, head, sector, op == 2);
                 if !error && want > 1 {
-                    self.start_stream(op, cyl, head, sector, want);
+                    let (c, h, s) = self.drive.geom.next((cyl, head, sector));
+                    self.start_stream(op, c, h, s, want - 1, 1);
                 }
             }
-            3 => {
-                error = self.write_sector(cyl, head, sector, false, true);
-                if !error && want > 1 {
-                    self.start_stream(op, cyl, head, sector, want);
-                }
-            }
-            4 => self.write_label_run(cyl, head, sector, want),
+            // Writes take their data from the FIFO as the DMA delivers it.
+            3 | 4 => self.start_stream(op, cyl, head, sector, want, 0),
             5 => error = self.read_label_only(cyl, head, sector),
             7 => {
                 let mut at = (cyl, head, sector);
@@ -603,7 +616,7 @@ impl Rdc {
             1 => self.format_tracks(cyl, head),
             _ => {}
         }
-        if !error && !self.xfer_active && matches!(op, 2..=7) {
+        if !error && !self.xfer_active && matches!(op, 2 | 5 | 6 | 7) {
             let advance = if matches!(op, 3 | 4 | 7) { want } else { 1 } - 1;
             let (c, h, s) = self.drive.geom.chs(self.drive.page(cyl, head, sector) + advance);
             self.dob[16] = bswap(c as u16);
@@ -615,46 +628,43 @@ impl Rdc {
         }
     }
 
-    fn start_stream(&mut self, op: u16, cyl: usize, head: usize, sector: usize, sectors: usize) {
-        let (c, h, s) = self.drive.geom.next((cyl, head, sector));
-        self.xfer_cyl = c;
-        self.xfer_head = h;
-        self.xfer_sector = s;
+    /// Start a multi-sector transfer at (cyl, head, sector), the sector at
+    /// offset `first_index` from the command's first (whose label the DOB
+    /// holds).
+    fn start_stream(&mut self, op: u16, cyl: usize, head: usize, sector: usize, sectors: usize, first_index: u32) {
+        self.xfer_cyl = cyl;
+        self.xfer_head = head;
+        self.xfer_sector = sector;
         self.xfer_last = (cyl, head, sector);
         self.xfer_op = op;
-        self.xfer_remaining = sectors as i32 - 1;
+        self.xfer_remaining = sectors as i32;
         self.xfer_error = false;
-        self.xfer_index = 0;
+        self.xfer_index = first_index;
         self.xfer_l5 = self.dob[W_LABEL + 5];
         self.xfer_l6 = self.dob[W_LABEL + 6];
         self.xfer_active = true;
     }
 
-    fn transfer_next(&mut self, addr: u32, mem: &mut IopMemory) {
-        let (c, h, s) = (self.xfer_cyl, self.xfer_head, self.xfer_sector);
-        self.xfer_index += 1;
-        // The expected label carries the file page, which steps with each sector.
+    fn page_from(mem: &IopMemory, a: u32) -> [u8; SECTOR_BYTES] {
+        let mut p = [0u8; SECTOR_BYTES];
+        for (i, b) in p.iter_mut().enumerate() {
+            *b = mem.dma_read8(a + i as u32);
+        }
+        p
+    }
+
+    /// Set the DOB's expected label to the current sector's file page.
+    fn step_label(&mut self) {
         let fp = (bswap(self.xfer_l5) as u32 | ((((self.xfer_l6 >> 1) & 0x7f) as u32) << 16)) + self.xfer_index;
         self.dob[W_LABEL + 5] = bswap(fp as u16);
         self.dob[W_LABEL + 6] = (self.xfer_l6 & 0xff01) | ((((fp >> 16) & 0x7f) as u16) << 1);
-        let err = match self.xfer_op {
-            2 | 6 => {
-                let e = self.read_sector(c, h, s, self.xfer_op == 2);
-                if !e {
-                    for i in 0..SECTOR_BYTES {
-                        mem.dma_write8(addr + i as u32, self.buf[i]);
-                    }
-                }
-                e
-            }
-            _ => {
-                for i in 0..SECTOR_BYTES {
-                    self.buf[i] = mem.dma_read8(addr + i as u32);
-                }
-                self.write_sector(c, h, s, self.xfer_op == 4, self.xfer_op == 3)
-            }
-        };
+    }
+
+    /// Bookkeeping after one sector of a stream.
+    fn stream_advance(&mut self, err: bool) {
+        let (c, h, s) = (self.xfer_cyl, self.xfer_head, self.xfer_sector);
         self.ops += 1;
+        self.xfer_index += 1;
         self.xfer_last = (c, h, s);
         let (nc, nh, ns) = self.drive.geom.next((c, h, s));
         self.xfer_cyl = nc;
@@ -671,6 +681,35 @@ impl Rdc {
         }
     }
 
+    /// Write sectors of a running write stream while the FIFO has data.
+    fn pump_writes(&mut self, mem: &mut IopMemory) {
+        while self.xfer_active && matches!(self.xfer_op, 3 | 4) {
+            let Some(page) = self.wfifo.pop_front() else { break };
+            if let Some(a) = self.wpending.take() {
+                self.wfifo.push_back(Self::page_from(mem, a));
+                self.dma_delay = IRQ_DELAY;
+            }
+            self.buf = page;
+            self.step_label();
+            let (c, h, s) = (self.xfer_cyl, self.xfer_head, self.xfer_sector);
+            let err = self.write_sector(c, h, s, self.xfer_op == 4, self.xfer_op == 3);
+            self.stream_advance(err);
+        }
+    }
+
+    /// The next sector of a read stream, into memory at `addr`.
+    fn transfer_next(&mut self, addr: u32, mem: &mut IopMemory) {
+        self.step_label();
+        let (c, h, s) = (self.xfer_cyl, self.xfer_head, self.xfer_sector);
+        let e = self.read_sector(c, h, s, self.xfer_op == 2);
+        if !e {
+            for i in 0..SECTOR_BYTES {
+                mem.dma_write8(addr + i as u32, self.buf[i]);
+            }
+        }
+        self.stream_advance(e);
+    }
+
     fn finish_transfer(&mut self) {
         self.xfer_active = false;
         let (c, h, s) = self.xfer_last;
@@ -678,28 +717,6 @@ impl Rdc {
         self.dob[17] = ((s << 8) | h) as u16;
         self.status = if self.xfer_error { 0xc2 } else { 0x42 };
         self.ctlr_delay = IRQ_DELAY;
-    }
-
-    fn write_label_run(&mut self, mut cyl: usize, mut head: usize, mut sector: usize, sectors: usize) {
-        let mut template = [0u16; LABEL_WORDS];
-        template.copy_from_slice(&self.dob[W_LABEL..W_LABEL + LABEL_WORDS]);
-        let base = bswap(template[5]) as u32 | ((((template[6] >> 1) & 0x7f) as u32) << 16);
-        for k in 0..sectors as u32 {
-            if !self.drive.exists(cyl, head, sector) {
-                break;
-            }
-            let mut label = template;
-            let fp = base + k;
-            label[5] = bswap(fp as u16);
-            label[6] = (template[6] & 0xff01) | ((((fp >> 16) & 0x7f) as u16) << 1);
-            let buf = self.buf;
-            let p = self.drive.page(cyl, head, sector);
-            self.drive.write(p, &buf, Some(&label));
-            (cyl, head, sector) = self.drive.geom.next((cyl, head, sector));
-        }
-        let end = base + sectors as u32 - 1;
-        self.dob[W_LABEL + 5] = bswap(end as u16);
-        self.dob[W_LABEL + 6] = (template[6] & 0xff01) | ((((end >> 16) & 0x7f) as u16) << 1);
     }
 
     fn not_found(&mut self) {

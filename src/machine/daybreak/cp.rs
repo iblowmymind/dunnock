@@ -124,6 +124,8 @@ pub struct DaybreakCp {
     map_base: u32,
     /// IOP -> CP doorbell (interrupt register bit 14).
     pub mint: bool,
+    mint_pending: Option<u32>,
+    pub mint_delay_clocks: u32,
     /// Mesa-bus 8254 counter 0 output (interrupt register bit 15, the process tick).
     pub timer_int: bool,
     pub ie: bool,
@@ -153,6 +155,8 @@ pub struct DaybreakCp {
     /// a StackErr handler).  Doovke only recorded them.
     pub stack_traps_vector: bool,
     pub instructions: u64,
+    /// Microinstruction address histogram (DUNNOCK_UPC_HIST).
+    pub upc_hist: Option<Vec<u64>>,
 }
 
 impl Default for DaybreakCp {
@@ -189,6 +193,8 @@ impl DaybreakCp {
             mar: 0,
             map_base: 4,
             mint: false,
+            mint_pending: None,
+            mint_delay_clocks: std::env::var("DUNNOCK_MINT_DELAY").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
             timer_int: false,
             ie: false,
             trap_code: 0,
@@ -212,6 +218,7 @@ impl DaybreakCp {
             pit_msb2: false,
             stack_traps_vector: false,
             instructions: 0,
+            upc_hist: None,
         }
     }
 
@@ -237,7 +244,13 @@ impl DaybreakCp {
         }
         self.run = v & 0x0200 != 0;
         if v & 0x0100 != 0 {
-            self.mint = true;
+            // The IOP's interrupt reaches the Mesa processor after a short
+            // delay (DUNNOCK_MINT_DELAY IOP clocks; 0 = at once).
+            if self.mint_delay_clocks == 0 {
+                self.mint = true;
+            } else if self.mint_pending.is_none() {
+                self.mint_pending = Some(self.mint_delay_clocks);
+            }
         }
     }
 
@@ -254,6 +267,14 @@ impl DaybreakCp {
 
     /// Advance the Mesa-bus 8254 by IOP clocks (8 MHz / 128 = 62.5 kHz input).
     pub fn advance_pit(&mut self, clocks: u32) {
+        if let Some(n) = self.mint_pending {
+            if n <= clocks {
+                self.mint_pending = None;
+                self.mint = true;
+            } else {
+                self.mint_pending = Some(n - clocks);
+            }
+        }
         self.pit_accum += clocks;
         while self.pit_accum >= 128 {
             self.pit_accum -= 128;
@@ -330,6 +351,9 @@ impl DaybreakCp {
     #[inline]
     fn step(&mut self, cs: &ControlStore, mem: &mut CpMemory) {
         self.instructions += 1;
+        if let Some(h) = self.upc_hist.as_mut() {
+            h[(self.bank * BANK_WORDS + (self.tpc as usize & 0xfff)) & (BANKS * BANK_WORDS - 1)] += 1;
+        }
         let m = cs.ops[self.bank * BANK_WORDS + (self.tpc as usize & 0xfff)];
         let mut cin = m.cin;
         let nia_modifier = self.nia_mod;
