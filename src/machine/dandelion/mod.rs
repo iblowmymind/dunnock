@@ -270,6 +270,9 @@ impl Dandelion {
             }
             self.cp.step(&mut self.dev);
         }
+        // RST5.5 is wired to CPAttn (OR the mouse-halt switch, not modelled);
+        // RST6.5 to the RS232C option, which is not fitted.
+        self.iop.set_rst55(self.cp.chan.cp_attn);
         cycles as u64 * CP_CYCLE_NS
     }
 
