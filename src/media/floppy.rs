@@ -103,6 +103,43 @@ pub struct FloppyImage {
     /// When the image was last written back while running.
     last_flush: Option<std::time::Instant>,
     flush_failed: bool,
+    /// A raw sector image (PC `.img`): written back in the same form.
+    raw: bool,
+}
+
+/// PC floppy geometries a raw sector image can have, by size: (cylinders,
+/// heads, sectors per track, recording).
+fn raw_geometry(len: usize) -> Option<(usize, usize, usize, Mode)> {
+    Some(match len {
+        163_840 => (40, 1, 8, Mode::Mfm250),
+        184_320 => (40, 1, 9, Mode::Mfm250),
+        327_680 => (40, 2, 8, Mode::Mfm250),
+        368_640 => (40, 2, 9, Mode::Mfm250),
+        737_280 => (80, 2, 9, Mode::Mfm250),
+        1_228_800 => (80, 2, 15, Mode::Mfm500),
+        1_474_560 => (80, 2, 18, Mode::Mfm500),
+        _ => return None,
+    })
+}
+
+/// A raw image: 512-byte sectors, cylinder by cylinder, head 0 then head 1,
+/// sectors 1..n.
+fn parse_raw(path: &Path, data: &[u8]) -> io::Result<FloppyImage> {
+    let (cyls, heads, spt, mode) = raw_geometry(data.len()).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unrecognised floppy image (expected IMD, DMK or a raw PC image)"))?;
+    let mut img = FloppyImage::blank(path, cyls);
+    img.raw = true;
+    img.comment = format!("IMD 1.18: Dunnock, from {}\r\n", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
+    let mut chunks = data.chunks(512);
+    for c in 0..cyls {
+        for h in 0..heads {
+            let sectors = (1..=spt)
+                .map(|r| Sector { c: c as u8, h: h as u8, r: r as u8, n: 2, data: chunks.next().unwrap().to_vec(), deleted: false, crc_error: false })
+                .collect();
+            img.tracks[c][h] = Some(Track { mode, sectors });
+        }
+    }
+    img.modified = false;
+    Ok(img)
 }
 
 impl FloppyImage {
@@ -115,6 +152,7 @@ impl FloppyImage {
             modified: false,
             last_flush: None,
             flush_failed: false,
+            raw: false,
         }
     }
 
@@ -126,8 +164,28 @@ impl FloppyImage {
         } else if is_dmk(&data) {
             parse_dmk(path, &data)
         } else {
-            Err(io::Error::new(io::ErrorKind::InvalidData, "unrecognised floppy image (expected IMD or DMK)"))
+            parse_raw(path, &data)
         }
+    }
+
+    /// The image as a raw sector file, if it still has a uniform PC layout.
+    fn to_raw(&self) -> Option<Vec<u8>> {
+        let heads = if self.double_sided() { 2 } else { 1 };
+        let mut out = Vec::new();
+        for c in &self.tracks {
+            for t in c.iter().take(heads) {
+                let t = t.as_ref()?;
+                let mut secs: Vec<&Sector> = t.sectors.iter().collect();
+                secs.sort_by_key(|s| s.r);
+                for (i, s) in secs.iter().enumerate() {
+                    if s.r as usize != i + 1 || s.data.len() != 512 {
+                        return None;
+                    }
+                    out.extend_from_slice(&s.data);
+                }
+            }
+        }
+        raw_geometry(out.len()).map(|_| out)
     }
 
     pub fn cylinders(&self) -> usize {
@@ -159,6 +217,17 @@ impl FloppyImage {
     pub fn save_if_modified(&mut self) -> io::Result<()> {
         if !self.modified || self.write_protected {
             return Ok(());
+        }
+        if self.raw {
+            if let Some(bytes) = self.to_raw() {
+                let tmp = self.path.with_extension("img.tmp");
+                fs::write(&tmp, bytes)?;
+                fs::rename(&tmp, &self.path)?;
+                self.modified = false;
+                return Ok(());
+            }
+            // Reformatted into something a raw image can't hold: keep it as IMD.
+            self.raw = false;
         }
         let is_imd = self.path.extension().map(|e| e.eq_ignore_ascii_case("imd")).unwrap_or(false);
         if !is_imd {
@@ -450,5 +519,34 @@ mod tests {
         assert_eq!(back.track(0, 0).unwrap().sectors[3].data[7], 42);
         assert_eq!(back.track(1, 1).unwrap().sectors[25].r, 26);
         assert!(back.double_sided());
+    }
+}
+
+#[cfg(test)]
+mod raw_tests {
+    use super::*;
+
+    #[test]
+    fn raw_360k_round_trip() {
+        let dir = std::env::temp_dir().join(format!("dunnock-raw-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("d.img");
+        let data: Vec<u8> = (0..368_640u32).map(|i| (i / 512) as u8).collect();
+        std::fs::write(&p, &data).unwrap();
+        let mut img = FloppyImage::load(&p).unwrap();
+        assert_eq!(img.cylinders(), 40);
+        assert!(img.double_sided());
+        let t = img.tracks[1][1].as_ref().unwrap();
+        assert_eq!(t.sectors.len(), 9);
+        // Cylinder 1, head 1, sector 1 is block 27.
+        assert_eq!(t.sectors[0].data[0], 27);
+        img.tracks[0][0].as_mut().unwrap().sectors[0].data[0] = 0xAA;
+        img.modified = true;
+        img.save_if_modified().unwrap();
+        let back = std::fs::read(&p).unwrap();
+        assert_eq!(back.len(), 368_640);
+        assert_eq!(back[0], 0xAA);
+        assert_eq!(&back[1..], &data[1..]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
