@@ -508,13 +508,23 @@ impl Default for Config {
     }
 }
 
-/// `roms` next to the executable if it exists there, else `./roms`.
+/// Where the ROM images are: `DUNNOCK_ROMS`, else `roms` next to the
+/// executable or up to three folders above it (a source checkout's
+/// `target/release`), or where a package puts them: `Contents/Resources/roms`
+/// in a macOS app bundle, `usr/share/dunnock/roms` in an AppImage or a Unix
+/// install. Falls back to `./roms`.
 fn default_rom_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("DUNNOCK_ROMS") {
+        return PathBuf::from(d);
+    }
     if let Ok(exe) = std::env::current_exe() {
+        let exe = exe.canonicalize().unwrap_or(exe);
         for dir in exe.ancestors().skip(1).take(4) {
-            let r = dir.join("roms");
-            if r.is_dir() {
-                return r;
+            for sub in ["roms", "Resources/roms", "share/dunnock/roms", "usr/share/dunnock/roms"] {
+                let r = dir.join(sub);
+                if r.is_dir() {
+                    return r;
+                }
             }
         }
     }

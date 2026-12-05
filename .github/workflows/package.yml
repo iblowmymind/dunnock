@@ -1,0 +1,136 @@
+name: Package
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release-version:
+        description: Version for a tagged release; empty publishes the rolling nightly release.
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: package-${{ inputs.release-version || 'nightly' }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Package (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            artifact: linux-x86_64
+            command: bash scripts/package-linux.sh
+            path: dist/*.AppImage
+          - os: macos-15
+            artifact: macos-universal
+            command: bash scripts/package-macos.sh
+            path: dist/*.tar.gz
+          - os: windows-2022
+            artifact: windows-x86_64
+            command: pwsh -File scripts/package-windows.ps1
+            path: dist/*.zip
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux package dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-3-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libasound2-dev pkg-config patchelf file python3-pil
+      - name: Build package
+        run: ${{ matrix.command }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dunnock-${{ matrix.artifact }}-${{ github.sha }}
+          path: ${{ matrix.path }}
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish GitHub release
+    needs: package
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: dunnock-*-${{ github.sha }}
+          path: dist
+          merge-multiple: true
+      - name: Create or replace release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_VERSION: ${{ inputs.release-version }}
+        run: |
+          set -euo pipefail
+          version=$(awk '
+            /^\[package\]$/ { in_package = 1; next }
+            /^\[/ { in_package = 0 }
+            in_package && $1 == "version" { gsub(/[\"]/, "", $3); print $3; exit }
+          ' Cargo.toml)
+          commit_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA"
+          if [ -n "$RELEASE_VERSION" ]; then
+            release_tag="v$RELEASE_VERSION"
+            if [ "$GITHUB_REF_NAME" != "$release_tag" ]; then
+              echo "::error::Expected tag $release_tag, got $GITHUB_REF_NAME"
+              exit 1
+            fi
+            parent=$(git rev-parse "$GITHUB_SHA^" 2>/dev/null || true)
+            previous=""
+            if [ -n "$parent" ]; then
+              previous=$(git describe --tags --match 'v[0-9]*' --abbrev=0 "$parent" 2>/dev/null || true)
+            fi
+          else
+            release_tag=nightly
+            previous=$(git rev-parse --verify 'refs/tags/nightly^{commit}' 2>/dev/null || true)
+          fi
+
+          if [ -n "$previous" ]; then
+            changelog=$(git log --no-merges --format='- %s (%h)' "$previous..$GITHUB_SHA")
+          else
+            changelog=$(git log --no-merges --format='- %s (%h)' "$GITHUB_SHA")
+          fi
+          if [ -z "$changelog" ]; then
+            changelog='- No commits since the previous package.'
+          fi
+          notes=$(printf '## Commit changelog\n\n%s' "$changelog")
+
+          ls -l dist
+          if [ -z "$RELEASE_VERSION" ]; then
+            notes=$(printf 'Version: %s\n\nCommit: %s\n\n%s' "$version" "$commit_url" "$notes")
+            if gh release view nightly >/dev/null 2>&1; then
+              gh release delete nightly --yes --cleanup-tag
+            elif gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/nightly" >/dev/null 2>&1; then
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly"
+            fi
+            gh release create nightly dist/* \
+              --target "$GITHUB_SHA" \
+              --prerelease --latest=false \
+              --title nightly \
+              --notes "$notes"
+          else
+            gh release create "$release_tag" dist/* \
+              --verify-tag \
+              --title "$release_tag" \
+              --notes "$notes"
+          fi

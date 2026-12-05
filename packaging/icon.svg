@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5b6470"/>
+      <stop offset="1" stop-color="#2e333a"/>
+    </linearGradient>
+    <linearGradient id="screen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f4f1e8"/>
+      <stop offset="1" stop-color="#d9d4c6"/>
+    </linearGradient>
+  </defs>
+  <rect x="32" y="32" width="960" height="960" rx="200" fill="url(#bg)"/>
+  <!-- workstation display -->
+  <rect x="150" y="170" width="724" height="560" rx="44" fill="#c9c3b3"/>
+  <rect x="200" y="214" width="624" height="470" rx="18" fill="url(#screen)"/>
+  <rect x="400" y="730" width="224" height="60" fill="#a9a393"/>
+  <rect x="300" y="790" width="424" height="44" rx="14" fill="#c9c3b3"/>
+  <!-- dunnock: a small brown bird with a grey head and a fine bill -->
+  <g transform="translate(512 470)">
+    <path d="M -230 40 C -170 -40 -60 -90 40 -80 C 120 -72 170 -30 190 20 C 150 70 60 110 -40 110 C -120 110 -190 90 -230 40 Z" fill="#7a5537"/>
+    <path d="M -230 40 L -330 0 L -320 30 L -240 62 Z" fill="#5e412a"/>
+    <path d="M -150 30 C -90 -20 -10 -30 60 -10 C 10 20 -60 50 -150 30 Z" fill="#9a7148"/>
+    <path d="M -120 60 C -60 40 0 40 60 50" stroke="#5e412a" stroke-width="10" fill="none" stroke-linecap="round"/>
+    <circle cx="120" cy="-40" r="88" fill="#6f7680"/>
+    <path d="M 196 -50 L 268 -38 L 196 -24 Z" fill="#2b2b2b"/>
+    <circle cx="146" cy="-56" r="16" fill="#1d1d1d"/>
+    <circle cx="151" cy="-61" r="5" fill="#ffffff"/>
+    <path d="M -10 105 L -20 175 M 40 105 L 40 175" stroke="#4a3a2a" stroke-width="12" stroke-linecap="round"/>
+  </g>
+</svg>

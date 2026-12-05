@@ -2,3 +2,4 @@
 *.img.dirty
 /scratch
 .claude/
+/dist

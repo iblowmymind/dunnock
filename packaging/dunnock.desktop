@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Dunnock
+Comment=Xerox 8010 and 6085 workstation emulator
+Exec=dunnock
+Icon=dunnock
+Categories=System;Emulator;
+Terminal=false
