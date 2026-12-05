@@ -193,7 +193,7 @@ impl Dandelion {
 
     fn start_events(&mut self) {
         let s = &mut self.dev.sched;
-        s.schedule(disk::DISK_WORD_NS, Ev::DiskWord);
+        s.schedule(self.dev.disk.drive.kind.word_ns(), Ev::DiskWord);
         s.schedule(fdc::INDEX_INTERVAL_NS, Ev::FloppyIndex);
         s.schedule(ethernet::RX_POLL_NS, Ev::EtherPoll);
         s.schedule(1_000_000_000, Ev::TodTick);
@@ -206,7 +206,7 @@ impl Dandelion {
             Ev::LostSync => d.display.lost_sync(&mut d.sched, &mut d.fb),
             Ev::DiskWord => {
                 d.disk.disk_word(&mut d.sched, &mut d.wake);
-                d.sched.schedule(disk::DISK_WORD_NS, Ev::DiskWord);
+                d.sched.schedule(d.disk.drive.kind.word_ns(), Ev::DiskWord);
             }
             Ev::DiskSeekDone => d.disk.seek_done(&mut d.wake),
             Ev::FloppyIndex => d.fdc.index_event(&mut d.sched),

@@ -1,11 +1,20 @@
-//! The Dandelion's SA1000-interface rigid disk: the Shugart controller on the
-//! HSIO board (the CP "K" functions) and an SA1004 / Quantum Q2040 / Q2080 drive.
+//! The Dandelion's Shugart rigid disk: the controller on the HSIO board (the
+//! CP "K" functions) and an SA1000-interface drive (SA1004, Quantum Q2040,
+//! Q2080) or an SA4000-interface drive (the SA4008 "29 MB disk console").
 //!
-//! Image format (compatible with Darkstar disk packs): one byte of drive type
-//! (1 = SA1004, 2 = Q2040, 3 = Q2080) followed by every track of every head of
-//! every cylinder, 5325 words per track, each word stored as 3 little-endian
-//! bytes: data in the low 16 bits, flags (0x1 = address mark, 0x2 = CRC) in the
-//! top byte.
+//! The two interfaces differ in what the microcode sees: an SA4000 drive
+//! reports itself in KStatus (the ~SA1000/SA4000 line) and gives a hardware
+//! sector mark at the start of each of its 28 sectors, which the microcode's
+//! find-sector command waits for; an SA1000 drive has no sector marks (the
+//! header's address mark serves). The SA4000 data clock is 7.14 MHz against
+//! the SA1000's 4.27 MHz (HWREF pp. 4, 72, 90; SAx000Initial.mc).
+//!
+//! Image format (compatible with Darkstar disk packs for the SA1000 types):
+//! one byte of drive type (1 = SA1004, 2 = Q2040, 3 = Q2080, 4 = SA4008)
+//! followed by every track of every head of every cylinder (5325 words per
+//! track for the SA1000 types, 8960 for the SA4008), each word stored as 3
+//! little-endian bytes: data in the low 16 bits, flags (0x1 = address mark,
+//! 0x2 = CRC) in the top byte.
 //!
 //! Changed tracks are written back to the image file while the machine runs
 //! (at most a quarter second after the change), not only at exit, so a crash
@@ -25,6 +34,14 @@ const FLUSH_EVERY: Duration = Duration::from_millis(250);
 pub const WORDS_PER_TRACK: usize = 5325;
 /// Time for one word to pass under the head (27 CP cycles, ~3.6 us).
 pub const DISK_WORD_NS: u64 = 3699;
+/// SA4008: 28 sectors of 320 words. At 7.14 MHz a word takes 2.24 us, just
+/// over one CP round (15 cycles, 2.06 us): the disk task's slack is so small
+/// that the emulated CP's task-switch jitter overruns writes, so the word
+/// time is 18 CP cycles (2.47 us, the drive turning at about 2700 rpm).
+pub const SA4_SECTORS: usize = 28;
+pub const SA4_SECTOR_WORDS: usize = 320;
+pub const SA4_WORDS_PER_TRACK: usize = SA4_SECTORS * SA4_SECTOR_WORDS;
+pub const SA4_WORD_NS: u64 = 2466;
 const SEEK_NS: u64 = 25_000_000;
 
 const HEADER_AM: u32 = 0x1a141;
@@ -37,6 +54,7 @@ pub enum DriveType {
     Sa1004 = 1,
     Q2040 = 2,
     Q2080 = 3,
+    Sa4008 = 4,
 }
 
 impl DriveType {
@@ -44,7 +62,30 @@ impl DriveType {
         match self {
             DriveType::Q2040 => (512, 8),
             DriveType::Q2080 => (1172, 7),
+            DriveType::Sa4008 => (202, 8),
             _ => (256, 4),
+        }
+    }
+
+    /// An SA4000-interface drive (sector marks, 7.14 MHz).
+    pub fn sa4000(self) -> bool {
+        self == DriveType::Sa4008
+    }
+
+    pub fn words_per_track(self) -> usize {
+        if self.sa4000() {
+            SA4_WORDS_PER_TRACK
+        } else {
+            WORDS_PER_TRACK
+        }
+    }
+
+    /// Time for one word to pass under the head.
+    pub fn word_ns(self) -> u64 {
+        if self.sa4000() {
+            SA4_WORD_NS
+        } else {
+            DISK_WORD_NS
         }
     }
 }
@@ -86,12 +127,13 @@ impl Default for Sa1000Drive {
 impl Sa1000Drive {
     pub fn new() -> Self {
         let (c, h) = DriveType::None.geometry();
+        let kind = DriveType::None;
         Sa1000Drive {
             kind: DriveType::None,
             path: None,
             cylinders: c,
             heads: h,
-            tracks: vec![0; c * h * WORDS_PER_TRACK],
+            tracks: vec![0; c * h * kind.words_per_track()],
             cylinder: 0,
             head: 0,
             word_index: 0,
@@ -136,7 +178,7 @@ impl Sa1000Drive {
         self.kind = kind;
         self.cylinders = c;
         self.heads = h;
-        self.tracks = vec![0; c * h * WORDS_PER_TRACK];
+        self.tracks = vec![0; c * h * kind.words_per_track()];
         self.path = Some(path.to_path_buf());
         self.dirty = true;
         self.new_tracks(false);
@@ -145,7 +187,7 @@ impl Sa1000Drive {
     /// Install a pack's track words (cylinder-major, then head).
     pub fn set_pack(&mut self, kind: DriveType, tracks: Vec<u32>, path: &Path) {
         let (c, h) = kind.geometry();
-        assert_eq!(tracks.len(), c * h * WORDS_PER_TRACK);
+        assert_eq!(tracks.len(), c * h * kind.words_per_track());
         self.kind = kind;
         self.cylinders = c;
         self.heads = h;
@@ -157,8 +199,8 @@ impl Sa1000Drive {
 
     /// The words of one track.
     pub fn track_words(&self, cyl: usize, head: usize) -> &[u32] {
-        let b = (cyl * self.heads + head) * WORDS_PER_TRACK;
-        &self.tracks[b..b + WORDS_PER_TRACK]
+        let b = (cyl * self.heads + head) * self.kind.words_per_track();
+        &self.tracks[b..b + self.kind.words_per_track()]
     }
 
     pub fn load(&mut self, path: &Path) -> io::Result<()> {
@@ -170,10 +212,11 @@ impl Sa1000Drive {
             1 => DriveType::Sa1004,
             2 => DriveType::Q2040,
             3 => DriveType::Q2080,
+            4 => DriveType::Sa4008,
             _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "unsupported SA1000 drive type")),
         };
         let (c, h) = kind.geometry();
-        let n = c * h * WORDS_PER_TRACK;
+        let n = c * h * kind.words_per_track();
         if d.len() < 1 + n * 3 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "short disk image"));
         }
@@ -228,13 +271,13 @@ impl Sa1000Drive {
             self.file = Some(fs::OpenOptions::new().write(true).open(&path)?);
         }
         let f = self.file.as_mut().unwrap();
-        let mut buf = Vec::with_capacity(WORDS_PER_TRACK * 3);
+        let mut buf = Vec::with_capacity(self.kind.words_per_track() * 3);
         for &t in &self.dirty_list {
             buf.clear();
-            for &w in &self.tracks[t * WORDS_PER_TRACK..(t + 1) * WORDS_PER_TRACK] {
+            for &w in &self.tracks[t * self.kind.words_per_track()..(t + 1) * self.kind.words_per_track()] {
                 buf.extend_from_slice(&[w as u8, (w >> 8) as u8, (w >> 16) as u8]);
             }
-            f.seek(SeekFrom::Start(1 + (t * WORDS_PER_TRACK * 3) as u64))?;
+            f.seek(SeekFrom::Start(1 + (t * self.kind.words_per_track() * 3) as u64))?;
             f.write_all(&buf)?;
         }
         for t in self.dirty_list.drain(..) {
@@ -263,7 +306,7 @@ impl Sa1000Drive {
 
     #[inline]
     fn idx(&self) -> usize {
-        (self.cylinder * self.heads + self.head) * WORDS_PER_TRACK + self.word_index
+        (self.cylinder * self.heads + self.head) * self.kind.words_per_track() + self.word_index
     }
 
     pub fn set_head(&mut self, head: usize) {
@@ -286,7 +329,7 @@ impl Sa1000Drive {
         let i = self.idx();
         self.tracks[i] = w;
         self.dirty = true;
-        let t = i / WORDS_PER_TRACK;
+        let t = i / self.kind.words_per_track();
         if !self.track_dirty[t] {
             self.track_dirty[t] = true;
             self.dirty_list.push(t);
@@ -298,14 +341,14 @@ impl Sa1000Drive {
         let i = self.idx();
         self.current = self.tracks[i];
         self.word_index += 1;
-        if self.word_index == WORDS_PER_TRACK {
+        if self.word_index == self.kind.words_per_track() {
             self.word_index = 0;
             self.index = true;
         } else {
             self.index = false;
         }
         // Buffered seeks: once 350 us pass without a step pulse, perform the seek.
-        self.time_since_step += 370;
+        self.time_since_step += (self.kind.word_ns() / 10) as u32;
         if self.time_since_step > 35_000 && self.step_count > 0 {
             let delta = self.step_count as i64 * if self.direction_in { 1 } else { -1 };
             self.dest_cylinder = (self.cylinder as i64 + delta).clamp(0, self.cylinders as i64 - 1) as usize;
@@ -369,6 +412,9 @@ pub struct ShugartController {
     vphase: Phase,
     rphase: Phase,
     count: u32,
+    /// DUNNOCK_DISK_LOG: log controller commands.
+    log: bool,
+    last_kctl: u16,
 }
 
 impl Default for ShugartController {
@@ -403,6 +449,8 @@ impl ShugartController {
             vphase: Phase::WaitAm,
             rphase: Phase::WaitAm,
             count: 0,
+            log: std::env::var_os("DUNNOCK_DISK_LOG").is_some(),
+            last_kctl: 0,
         }
     }
 
@@ -444,6 +492,13 @@ impl ShugartController {
     }
 
     pub fn set_kctl(&mut self, v: u16, wake: &mut u8) {
+        if self.log && v != self.last_kctl {
+            eprintln!(
+                "disk KCtl {v:04x} cyl {} head {} word {} | verify {} crc {} overrun {} sector {} index {}",
+                self.drive.cylinder, self.drive.head, self.drive.word_index, self.verify_error as u8, self.crc_error as u8, self.overrun as u8, self.sector_found as u8, self.index_found as u8
+            );
+        }
+        self.last_kctl = v;
         self.write_enable = v & 0x0001 != 0;
         let wakeup_control = ((v & 0x0006) >> 1) as u8;
         self.write_crc = v & 0x0008 != 0;
@@ -507,7 +562,7 @@ impl ShugartController {
             | (self.overrun as u16) << 2
             | (self.write_fault as u16) << 3
             | (!self.drive.ready() as u16) << 4
-            | 1 << 5 // SA1000 interface
+            | (!self.drive.kind.sa4000() as u16) << 5 // ~SA1000/SA4000
             | (!self.sector_found as u16) << 6
             | (self.index_found as u16) << 7
             | (self.firmware_enable as u16) << 8
@@ -570,8 +625,14 @@ impl ShugartController {
         }
         self.read_word_ready = true;
         self.read_data = self.drive.current;
-        if self.read_data == HEADER_AM {
+        // Sector marks: the SA4000 drive's own pulse at each sector start;
+        // an SA1000 drive has none, and the header's address mark serves.
+        let sector_mark = if self.drive.kind.sa4000() { self.drive.word_index % SA4_SECTOR_WORDS == 1 } else { self.read_data == HEADER_AM };
+        if sector_mark {
             self.sector_found = true;
+            if self.drive.kind.sa4000() && self.request == SR_SECTOR {
+                *wake |= 1 << T_DISK;
+            }
         }
         if !self.transfer_enable {
             return;

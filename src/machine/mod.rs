@@ -119,6 +119,7 @@ pub fn disk_types(model: Model) -> Vec<(&'static str, String)> {
     match model {
         Model::Dandelion => vec![
             ("sa1004", "10MB Shugart SA1004 (256 cyl, 4 heads)".to_string()),
+            ("sa4008", "29MB Shugart SA4008 disk console (202 cyl, 8 heads, 28 sectors)".to_string()),
             ("q2040", "40MB Quantum Q2040 (512 cyl, 8 heads)".to_string()),
             ("q2080", "80MB Quantum Q2080 (1172 cyl, 7 heads)".to_string()),
         ],
@@ -156,7 +157,8 @@ pub fn new_disk(model: Model, kind: &str, path: &std::path::Path, host_id: u64) 
                 "sa1004" => dandelion::disk::DriveType::Sa1004,
                 "q2040" => dandelion::disk::DriveType::Q2040,
                 "q2080" => dandelion::disk::DriveType::Q2080,
-                _ => return Err(format!("unknown 8010 disk type {kind} (sa1004, q2040, q2080)")),
+                "sa4008" => dandelion::disk::DriveType::Sa4008,
+                _ => return Err(format!("unknown 8010 disk type {kind} (sa1004, sa4008, q2040, q2080)")),
             };
             let seq = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as u32).unwrap_or(1);
             let mut d = dandelion::format::diag_formatted(t, host_id, seq, path);

@@ -19,14 +19,26 @@
 //!   and a sequence number) and type 1; the other pages carry a fixed
 //!   verify pattern, their label's word 5 counting up from EF44 + page.
 
-use super::disk::{DriveType, Sa1000Drive, WORDS_PER_TRACK};
+//!
+//! No formatter for the SA4008 (29 MB) survives, so its packs use the same
+//! fields at each of its 28 sector marks: the header mark 12 words after the
+//! mark, the label and data fields as above.
+
+use super::disk::{DriveType, Sa1000Drive, SA4_SECTORS, SA4_SECTOR_WORDS};
 use std::path::Path;
 
 const HEADER_AM: u32 = 0x1a141;
 const FIELD_AM: u32 = 0x1a143;
 const CRC: u32 = 0x2beef;
 const TRAILER: u32 = 0x2dead;
-const SECTORS: usize = 16;
+/// Sectors per track for `kind`.
+fn sectors(kind: DriveType) -> usize {
+    if kind.sa4000() {
+        SA4_SECTORS
+    } else {
+        16
+    }
+}
 
 /// The data of cylinder 0's verify-pattern pages.
 const VERIFY_DATA: [u16; 256] = [
@@ -59,8 +71,10 @@ const VERIFY_LABEL: [u16; 12] = [0x53e2, 0x6a6a, 0xaf17, 0xf173, 0x60b5, 0xef44,
 const ROOT_NAME: [u16; 20] = [0x5264, 0x3003, 0x0283, 0x0bc3, 0x0283, 0x09e3, 0x19b6, 0x0003, 0x0283, 0x0bc9, 0x0283, 0x09e3, 0x19bf, 0x0003, 0x0283, 0x0bd9, 0x0283, 0x09e3, 0x19c6, 0x0003];
 const ROOT_TAIL: [u16; 4] = [0x0001, 0x4079, 0x0131, 0x0000];
 
-fn header_pos(s: usize) -> usize {
-    if s == 0 {
+fn header_pos(kind: DriveType, s: usize) -> usize {
+    if kind.sa4000() {
+        SA4_SECTOR_WORDS * s + 12
+    } else if s == 0 {
         33
     } else {
         32 + 315 * s
@@ -68,14 +82,16 @@ fn header_pos(s: usize) -> usize {
 }
 
 /// One track's words: `label(s)` and `data(s)` give each sector's fields.
-fn track(cyl: usize, head: usize, cyl0: bool, label: impl Fn(usize) -> [u16; 12], data: impl Fn(usize) -> [u16; 256]) -> Vec<u32> {
-    let mut t = vec![0u32; WORDS_PER_TRACK];
+fn track(kind: DriveType, cyl: usize, head: usize, cyl0: bool, label: impl Fn(usize) -> [u16; 12], data: impl Fn(usize) -> [u16; 256]) -> Vec<u32> {
+    let wpt = kind.words_per_track();
+    let n = sectors(kind);
+    let mut t = vec![0u32; wpt];
     // Cylinder 0's fields sit one word earlier and its label and data
     // fields carry a third trailer word; after the first sector, a few words
     // of the previous pattern survive behind each header and label.
     let (lab_off, dat_off, trailers, residue) = if cyl0 { (15, 41, 3, 2) } else { (16, 42, 2, 3) };
-    for s in 0..SECTORS {
-        let hp = header_pos(s);
+    for s in 0..n {
+        let hp = header_pos(kind, s);
         t[hp] = HEADER_AM;
         t[hp + 1] = cyl as u32;
         t[hp + 2] = ((head << 8) | s) as u32;
@@ -112,15 +128,16 @@ fn track(cyl: usize, head: usize, cyl0: bool, label: impl Fn(usize) -> [u16; 12]
         }
         // The write splice: the pattern runs on until the write gate drops,
         // seven words before the next header.
-        let end = if s + 1 < SECTORS { header_pos(s + 1) - 7 } else { 5199 };
+        let end = if s + 1 < n { header_pos(kind, s + 1) - 7 } else if kind.sa4000() { wpt - 4 } else { 5199 };
         for w in t.iter_mut().take(end).skip(dp + 258 + trailers) {
             *w = 0xaaaa;
         }
     }
     // The format write runs to the end of the track and closes with a CRC.
-    t[5196] = CRC;
-    t[5197] = TRAILER;
-    t[5198] = TRAILER;
+    let e = if kind.sa4000() { wpt - 4 } else { 5199 };
+    t[e - 3] = CRC;
+    t[e - 2] = TRAILER;
+    t[e - 1] = TRAILER;
     t
 }
 
@@ -132,12 +149,13 @@ pub fn diag_formatted(kind: DriveType, host_id: u64, sequence: u32, path: &Path)
     let pid = [(host_id >> 32) as u16, (host_id >> 16) as u16, host_id as u16];
     let uid = [pid[0], pid[1], pid[2], (sequence >> 16) as u16, sequence as u16];
     let next = sequence.wrapping_add(0x10000);
-    let mut tracks = Vec::with_capacity(cylinders * heads * WORDS_PER_TRACK);
+    let spt = sectors(kind);
+    let mut tracks = Vec::with_capacity(cylinders * heads * kind.words_per_track());
     for c in 0..cylinders {
         for h in 0..heads {
             if c == 0 {
                 let label = |s: usize| {
-                    let page = h * SECTORS + s;
+                    let page = h * spt + s;
                     if page < 2 {
                         let mut l = [0u16; 12];
                         l[..5].copy_from_slice(&uid);
@@ -151,7 +169,7 @@ pub fn diag_formatted(kind: DriveType, host_id: u64, sequence: u32, path: &Path)
                     }
                 };
                 let data = |s: usize| {
-                    let page = h * SECTORS + s;
+                    let page = h * spt + s;
                     let mut d = [0u16; 256];
                     match page {
                         0 => {
@@ -167,7 +185,7 @@ pub fn diag_formatted(kind: DriveType, host_id: u64, sequence: u32, path: &Path)
                     }
                     d
                 };
-                tracks.extend(track(c, h, true, label, data));
+                tracks.extend(track(kind, c, h, true, label, data));
             } else {
                 let label = |s: usize| {
                     let mut l = [0xaaaau16; 12];
@@ -176,7 +194,7 @@ pub fn diag_formatted(kind: DriveType, host_id: u64, sequence: u32, path: &Path)
                     l[11] = 0;
                     l
                 };
-                tracks.extend(track(c, h, false, label, |_| [0xaaaa; 256]));
+                tracks.extend(track(kind, c, h, false, label, |_| [0xaaaa; 256]));
             }
         }
     }
@@ -208,7 +226,21 @@ mod tests {
         assert_eq!(&t0[75..83].iter().map(|&w| w as u16).collect::<Vec<_>>()[..], &[0xa28a, 0x0006, 0x0003, 0x0000, 0xaa01, 0x2345, 0xd09b, 0x3a2b]);
         assert_eq!(t0[75 + 68] as u16, 0xd09c);
         assert_eq!(t0[75 + 253] as u16, 0x4079);
-        assert_eq!(t0[header_pos(2) + 41], FIELD_AM);
-        assert_eq!(t0[header_pos(2) + 42] as u16, VERIFY_DATA[0]);
+        assert_eq!(t0[header_pos(DriveType::Q2040, 2) + 41], FIELD_AM);
+        assert_eq!(t0[header_pos(DriveType::Q2040, 2) + 42] as u16, VERIFY_DATA[0]);
     }
+
+    #[test]
+    fn sa4008_sectors_follow_the_sector_marks() {
+        let d = diag_formatted(DriveType::Sa4008, 0x0000_aa01_2345, 1, Path::new("/dev/null"));
+        let t = d.track_words(3, 5);
+        assert_eq!(t.len(), DriveType::Sa4008.words_per_track());
+        for s in 0..SA4_SECTORS {
+            let hp = SA4_SECTOR_WORDS * s + 12;
+            assert_eq!(t[hp], HEADER_AM);
+            assert_eq!((t[hp + 1], t[hp + 2]), (3, ((5 << 8) | s) as u32));
+            assert_eq!(t[hp + 42], FIELD_AM);
+        }
+    }
+
 }
