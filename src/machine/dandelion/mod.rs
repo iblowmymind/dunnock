@@ -166,6 +166,10 @@ impl Dandelion {
             crate::serial::Link::None
         });
         dev.sio_fitted = !matches!(dev.rs232, crate::serial::Link::None);
+        dev.printer = crate::serial::Link::open(&cfg.dce).unwrap_or_else(|e| {
+            eprintln!("dunnock: serial.dce: {e}");
+            crate::serial::Link::None
+        });
         dev.alt_boot = cfg.boot.alt_boot_count();
         dev.alt_boot_counter = dev.alt_boot;
         if let Some(hd) = &cfg.hard_disk {
@@ -476,7 +480,7 @@ impl Machine for Dandelion {
     }
 
     fn take_tty_output(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.dev.tty.tx)
+        std::mem::take(&mut self.dev.tty_echo)
     }
 
     fn reset(&mut self) {

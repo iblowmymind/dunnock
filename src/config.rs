@@ -438,8 +438,9 @@ pub struct Config {
     /// Host end of the 6085's RS232C port A: "none", "listen:PORT",
     /// "connect:HOST:PORT" or "file:PATH" (output only).
     pub rs232: String,
-    /// Host end of the 6085's DCE port (8274 channel B), where the local
-    /// draft and character printers attach; same choices as `rs232`.
+    /// Host end of the local printer port, where draft and character
+    /// printers attach: the 6085's DCE port (8274 channel B), the 8010's
+    /// printer port (the IOP's 8251); same choices as `rs232`.
     pub dce: String,
 
     // [time]

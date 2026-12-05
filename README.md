@@ -126,7 +126,7 @@ offset = -28y                # signed y mo d h m s; -28y keeps weekdays (Y2K)
 date_time = 1987-12-04 10:00:00   # used by mode = fixed
 [serial]
 rs232 = listen:2323          # RS232C (6085 port A; 8010 comm option): none, printer[:PAPER], 4045[:PAPER], listen:PORT, connect:HOST:PORT, file:PATH
-dce = printer                # 6085 DCE port (8274 channel B, the local printer port): same choices
+dce = printer                # local printer port (6085 DCE port, 8010 printer port): same choices
 [6085]
 disk_type = auto             # or a key from --list-disk-types
 installed_memory = auto      # memory fitted; 'memory' is what the EEPROM describes
@@ -151,8 +151,9 @@ dumped EEPROM image instead.
 
 **Printing.** Every emulated printer feeds one pipeline: a serial port set to
 `printer` (or `printer:A4`, `printer:Legal`, ...) acts as a draft or
-daisy-wheel printer (the 8010's draft printer on its RS232C port, the 6085's
-local draft and character printers on the DCE port). `4045` (or
+daisy-wheel printer (the 8010's draft printer on the IOP's printer port, the
+6085's local draft and character printers on the DCE port; both are
+`[serial] dce`, which defaults to `printer`). `4045` (or
 `4045:A4`, ...) is a Xerox 4045 Laser CP on its serial interface in Diablo 630
 emulation, the printer ViewPoint's Local Character Printing 630 drives: it
 places characters by position (HMI/VMI, half-line feeds, absolute tabs,

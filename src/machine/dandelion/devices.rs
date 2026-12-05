@@ -35,6 +35,12 @@ pub struct Devices {
     /// model is register-compatible) at IOP ports 98-9B, and its host link.
     pub sio: crate::machine::daybreak::chips::i8274::I8274,
     pub rs232: crate::serial::Link,
+    /// Host end of the IOP's printer port (the 8251 at 88h/89h), where the
+    /// 8010's draft printer attaches.
+    pub printer: crate::serial::Link,
+    /// Printer-port output not yet shown on the console (headless runs).
+    pub tty_echo: Vec<u8>,
+    printer_next: u64,
     pub rs232_next: u64,
     /// The option is fitted (only when a host link is configured; without
     /// it the ports read 0, as on an 8010 without the option).
@@ -78,6 +84,9 @@ impl Devices {
             tty: Usart::default(),
             sio: Default::default(),
             rs232: crate::serial::Link::None,
+            printer: crate::serial::Link::None,
+            tty_echo: Vec::new(),
+            printer_next: 0,
             rs232_next: 0,
             sio_fitted: false,
             lsep: Usart::unconnected(),
@@ -199,10 +208,22 @@ impl Devices {
     /// Exchange characters with the host link, about one per millisecond
     /// (a 9600-baud line); RS232C is the SIO's channel A.
     pub fn poll_rs232(&mut self) {
+        // The printer port: its output goes to the printer and to the console.
+        let now = self.sched.now();
+        if !self.tty.tx.is_empty() || now >= self.printer_next {
+            self.printer_next = now + 1_000_000;
+            let out = std::mem::take(&mut self.tty.tx);
+            self.printer.send(&out);
+            if self.tty_echo.len() < 1 << 16 {
+                self.tty_echo.extend_from_slice(&out);
+            }
+            for b in self.printer.receive(1) {
+                self.tty.rx.push_back(b);
+            }
+        }
         if !self.sio_fitted {
             return;
         }
-        let now = self.sched.now();
         if now < self.rs232_next {
             return;
         }
