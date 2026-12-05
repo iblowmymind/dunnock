@@ -11,10 +11,10 @@ The [inventory](6085-inventory.md) checked against what `src/machine/daybreak/` 
 | Mesa processor (MPB): 4×AM2901 CP, MDC/MBC, interrupts, Mesa-bus 8254 timer | done | `cp.rs`; boots ViewPoint 2.0 from rigid disk, the diagnostics, the Medley installer and Tajo 12.3 |
 | Control store, IOP-loaded through 8000–DFFF + bank select E000 | done | sized by the configuration: 4K = bank 0, 8K = banks 0–1 (the default; ViewPoint 2.0's MesaDaybreak8K microcode needs it), 16K = all four (6085-II); absent banks alias onto fitted ones, so 8K microcode in a 4K machine fails after MP 0200 |
 | 80186 IOP with PCB (timers, DMA ch0, iRMX interrupt controller) | done | `cpu/i80186.rs` |
-| 16 KB SRAM, 16 KB EPROM, IOP map registers E010–E01F | done | `memory.rs` |
+| 16 KB SRAM, 16 KB EPROM, IOP map registers E010–E01F | done | `memory.rs`; E018–E01F map the IOP's address space, E010–E017 the PC option board's |
 | System memory: 512 KB display block + 1 MB DCM + MEB rows | done | installed size follows the configuration's memory size (absent MEB rows read FF) |
 | Parity / memory status registers ED20–ED25 | done | parity mode per MCC, status register with fault page, PEINT' on master IR0, clear; words written in special (even) mode read back as parity errors on IOP reads (Mesa-side parity traps are not modelled); MCC #3 reads FF without an MEB |
-| Arbiter commands (F2/F4/F8), BlockSysMem | stub | accepted and ignored |
+| Arbiter commands (F0–FF: 02 HoldIOP, 04 AllowRDC, 08 AllowPC), BlockSysMem | partial | AllowPC (any access with address bit 3, e.g. the kernel idle loop's `in ax,0FCh`) hands the bus to the PC board's 80186 until an IOP interrupt is pending or the PC traps; HoldIOP and AllowRDC are accepted and ignored |
 
 ## IOP peripherals
 
@@ -24,7 +24,7 @@ The [inventory](6085-inventory.md) checked against what `src/machine/daybreak/` 
 | 8254 (RS232 and keyboard baud clocks) | 20–26 | done | |
 | 8251A keyboard/mouse UART | 30/32 | done | 9600 bps paced input, mouse reports coalesced |
 | Keyboard reset/loopback (reset reg b5/b14), MP LCD on TxD | – | partial | loopback modelled for the ROM self-test; the LCD protocol isn't parsed: after the self-test none of the available software (ViewPoint, Tajo, Medley, the installers) transmits on this line, and MP codes reach the status bar through the LED register |
-| 8274 MPSC (RS232C DTE/DCE) | 40–46 | partial | asynchronous register model with interrupts; channel A (port A, DTE) is linked to the host by `[serial] rs232` (`listen:PORT`, `connect:HOST:PORT`, `file:PATH`), paced at one character per millisecond; channel B (DCE) has no host side; synchronous modes are not modelled. `DUNNOCK_RS232_LOG` echoes output |
+| 8274 MPSC (RS232C DTE/DCE) | 40–46 | partial | asynchronous register model with interrupts; channel A (port A, DTE) is linked to the host by `[serial] rs232` (`listen:PORT`, `connect:HOST:PORT`, `file:PATH`), paced at one character per millisecond; channel B (DCE, the local printer port) is linked by `[serial] dce` (default `printer`: pages go to the PDF print pipeline); synchronous modes are not modelled. `DUNNOCK_RS232_LOG` echoes output |
 | 8272A FDC + 9229 separator, 80186 DMA0/timer1 TC | 50–54 | done | 360 KB (9-sector) and 1.2 MB (15-sector) disks; the control register's data-rate bit (b3: 1 = 250 kb/s) must match the media's density, otherwise no address mark is found |
 | 8255A debugger port | 70–76 | stub | registers only (writes to port A also feed the Doovke-style debug log) |
 | Input port / control register | 80 | done | EEPROM DO, speaker enable, floppy motor/select |
@@ -36,7 +36,8 @@ The [inventory](6085-inventory.md) checked against what `src/machine/daybreak/` 
 | Rigid disk controller (8X305 + AM2942 + FIFO) | 200–216 | done | DCB-level model; geometry per pack; ops 0–7; error codes 21/23/31/81; two-sector write FIFO (a disk write's DMA completes when the page fits); a failed label verify still delivers the data (Pilot's boot channel depends on it); the verify compares all 10 label words and reports a mismatch (0x23) in both the label-error and last-error words — the Lisp microcode's VM loader finds the end of the VM file by that error on the last page (end-of-chain link FFFF FFFF vs the zero link it expects); DMA status register 0210h reports error (a DMA to nonexistent memory), RunSM/EndOfXfer' while a started DMA is pending, and FIFOFull' (IOP-TR 5.3.3.5) |
 | 82586 Ethernet + SEEQ 8002 | A0, C0 | done | NetHub link |
 | Speaker (80186 timer 0, control b14) | – | done | tone from timer 0's max counts |
-| Expansion channel / option boards (PCO, LPO, SPO) | 100–1FF, XIntrReq0–7 | missing (absent) | no board is fitted: the slot's I/O space reads FF (undriven bus), the expansion 8259 is present, arbiter commands F2/F4/F8 are accepted. The boards themselves can't be built from the available documents: the IOP reference covers only the IOP side of the PCE arbiter, and no register map of the PCO's I/O and display trappers, the LPO or the SPO survives. The configuration fields are passed to software, which then tries to use the board |
+| PC option board (PCO) | 100–1FF | done | rebuilt from the IOP code, the PC BIOS and the arbiter review (see [6085-pce.md](6085-pce.md)): second 80186 on the IOP bus with its memory through E010–E017, I/O trapper (1C0–1CE, master IR7), NMI-completed INs, the PC's 8259 (180/182) and 8254 (188–18E), port 61h (190), PC IRQ requests (1E0+2n), display trapper dirty bits (120–13A, 160–166; any display write marks the whole screen). ViewPoint 2.0's PC Emulation runs the Phoenix BIOS in the PC Emulator window. Fitted with `pc_board = true` |
+| Laser printer options (LPO, SPO) | 100–1FF, XIntrReq0–7 | missing | selectable in the configuration (the SPO excludes the LPO and forces the 8K control store) and written to the EEPROM's universal option fields, but not emulated: no register map survives, and neither does the 4045 driver (ViewPoint 1.0.2 and 2.0 sets on bitsavers have only LPO Common Software, the LPO's parallel port). With an SPO configured, File ▸ Scanner ▸ Place Page puts a page on the scanner glass for a future SPO model |
 | Cartridge tape (floppy drive 1) | – | missing (absent) | a floppy-tape drive on the FDC cable; its command protocol is undocumented. Drives 1–3 answer as empty drives |
 
 ## Display (DCM)
