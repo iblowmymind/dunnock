@@ -1012,6 +1012,12 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, root: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // Finished print jobs: the system print dialog (or the Desktop).
+        crate::print::set_interactive(true);
+        for job in crate::print::take_jobs() {
+            let msg = super::printdlg::present(&job);
+            self.note(msg);
+        }
         // Take the machine from the runner for this frame.
         {
             let mut g = self.core.lock().unwrap();

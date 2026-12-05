@@ -14,19 +14,27 @@ path = "src/main.rs"
 
 [features]
 default = ["gui"]
-gui = ["dep:eframe", "dep:egui-file-dialog", "dep:cpal", "dep:muda", "dep:objc2", "dep:objc2-foundation"]
+gui = ["dep:eframe", "dep:egui-file-dialog", "dep:cpal", "dep:muda", "dep:objc2", "dep:objc2-foundation", "dep:objc2-app-kit", "dep:objc2-pdf-kit", "dep:windows-sys"]
 
 [dependencies]
 eframe = { version = "0.37", optional = true, default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 egui-file-dialog = { version = "0.16", optional = true }
 cpal = { version = "0.18", optional = true }
+miniz_oxide = "0.8"
 
 # The native macOS menu bar.
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "0.17", optional = true, default-features = false }
 objc2 = { version = "0.6", optional = true }
 # Keeps App Nap from slowing the emulator while its window is hidden.
-objc2-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "NSProcessInfo", "NSString", "NSObject"] }
+objc2-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "NSProcessInfo", "NSString", "NSObject", "NSURL", "NSGeometry"] }
+# Printing: PDFKit's print operation shows the system print panel.
+objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "NSPrintInfo", "NSPrintOperation", "NSView", "NSResponder"] }
+objc2-pdf-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "PDFDocument", "objc2-app-kit"] }
+
+# Printing on Windows: the system print dialog and GDI.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", optional = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_System_Memory", "Win32_UI_Controls_Dialogs"] }
 
 [profile.release]
 opt-level = 3

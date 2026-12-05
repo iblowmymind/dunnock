@@ -9,6 +9,7 @@ pub mod input;
 pub mod machine;
 pub mod media;
 pub mod net;
+pub mod print;
 pub mod sched;
 pub mod serial;
 pub mod video;

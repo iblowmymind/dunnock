@@ -5,6 +5,9 @@
 //!                        (connect with `nc localhost PORT` or telnet)
 //! * `connect:HOST:PORT`  a TCP client, reconnecting if the peer goes away
 //! * `file:PATH`          output appended to a file; nothing arrives
+//! * `printer[:PAPER]`    a character printer: output is laid out on pages
+//!                        (Letter unless PAPER names another size) and printed
+//!                        through the print pipeline when the host goes quiet
 //!
 //! All sockets are non-blocking; the machine polls the link from its
 //! emulation loop.
@@ -18,6 +21,7 @@ pub enum Link {
     Listen { listener: TcpListener, client: Option<TcpStream> },
     Connect { addr: String, stream: Option<TcpStream>, retry_at: Instant },
     File(std::fs::File),
+    Printer(crate::print::text::TextPrinter),
 }
 
 impl Link {
@@ -34,7 +38,9 @@ impl Link {
                 _ => Err(format!("expected connect:HOST:PORT, got '{s}'")),
             },
             Some(("file", p)) if !p.is_empty() => Ok(()),
-            _ => Err(format!("expected none, listen:PORT, connect:HOST:PORT or file:PATH, got '{s}'")),
+            Some(("printer", p)) => crate::print::Paper::by_name(p).map(|_| ()).ok_or_else(|| format!("unknown paper size in '{s}'")),
+            None if s.eq_ignore_ascii_case("printer") => Ok(()),
+            _ => Err(format!("expected none, listen:PORT, connect:HOST:PORT, file:PATH or printer[:PAPER], got '{s}'")),
         }
     }
 
@@ -43,6 +49,10 @@ impl Link {
         let s = spec.trim();
         if s.is_empty() || s.eq_ignore_ascii_case("none") {
             return Ok(Link::None);
+        }
+        if s.eq_ignore_ascii_case("printer") || s.to_ascii_lowercase().starts_with("printer:") {
+            let paper = s.split_once(':').and_then(|(_, p)| crate::print::Paper::by_name(p)).unwrap_or(crate::print::Paper::LETTER);
+            return Ok(Link::Printer(crate::print::text::TextPrinter::new("Serial printer", paper)));
         }
         let (kind, rest) = s.split_once(':').unwrap();
         match kind {
@@ -103,6 +113,10 @@ impl Link {
             let _ = f.write_all(data);
             return;
         }
+        if let Link::Printer(p) = self {
+            p.write(data);
+            return;
+        }
         let failed = match self.stream() {
             Some(s) => s.write_all(data).is_err(),
             None => false,
@@ -114,6 +128,10 @@ impl Link {
 
     /// Bytes waiting from the host (at most `max`).
     pub fn receive(&mut self, max: usize) -> Vec<u8> {
+        if let Link::Printer(p) = self {
+            p.poll();
+            return Vec::new();
+        }
         let mut buf = vec![0u8; max.max(1)];
         let r = match self.stream() {
             Some(s) => s.read(&mut buf),
