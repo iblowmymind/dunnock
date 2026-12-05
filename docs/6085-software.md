@@ -91,6 +91,11 @@ leaves it); `--disk-type` or `[6085] disk_type` picks its drive type.
    prompt with the left button.  Each floppy holds 684 pages; insert #2–#15
    as asked.  The tool reports `lisp.sysout[9576..9907]... copied` at the
    end (VMem Size = 9908).
+   Aborting the tool from its window menu ends in MP **0935**: Pilot's
+   `cCantTeledebug` ("need ethernet debuggee server but boot loader being
+   used does not have that capability", mesa-archive `PilotMP.mesa`), i.e.
+   the abort calls the debugger, no CoPilot volume is installed and the
+   floppy boot loader cannot teledebug. A real 6085 does the same.
 7. Boot the installer again and choose option **19** (Install Lisp
    Microcode Only) with System Files #1 (010_002): "Lisp microcode installed
    on LispFiles".  Without it the physical volume has no microcode and germ
