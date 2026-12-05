@@ -50,9 +50,16 @@ status) with all 36 drive types of the System Configuration Utility, the
 82586 Ethernet coprocessor, the DCM display controller with its hardware
 cursor and software reset, the memory controllers' parity logic and status
 registers, the reset-control register, the speaker, and memory sized by the
-configuration.  Not emulated: the option boards (PC, local printer,
-scanner/printer), the cartridge tape and colour display, for which no
-register documentation survives.  See
+configuration.  The **PC Emulation option board** is emulated too, rebuilt
+from the software that drives it (see [docs/6085-pce.md](docs/6085-pce.md)):
+a second 80186 sharing the IOP's bus, its I/O trapper, NMI-completed INs, the
+PC's 8259 and 8254, and the display trapper. With ViewPoint 2.0's PC
+Emulation the PC runs its Phoenix BIOS in the PC Emulator window.  The LPO
+and SPO laser printer options can be chosen in the configuration (the SPO
+excludes the LPO and needs the 8K control store), and an SPO adds a scanner
+glass to the File menu, but neither board is emulated: their registers and
+the 4045 driver software do not survive.  Not emulated either: the cartridge
+tape and colour display, for which no register documentation survives.  See
 [docs/6085-emulation-status.md](docs/6085-emulation-status.md) for the
 item-by-item list.
 
@@ -117,7 +124,8 @@ mode = offset                # host (host local time), offset, fixed
 offset = -28y                # signed y mo d h m s; -28y keeps weekdays (Y2K)
 date_time = 1987-12-04 10:00:00   # used by mode = fixed
 [serial]
-rs232 = listen:2323          # RS232C (6085 port A; 8010 comm option): none, listen:PORT, connect:HOST:PORT, file:PATH
+rs232 = listen:2323          # RS232C (6085 port A; 8010 comm option): none, printer[:PAPER], listen:PORT, connect:HOST:PORT, file:PATH
+dce = printer                # 6085 DCE port (8274 channel B, the local printer port): same choices
 [6085]
 disk_type = auto             # or a key from --list-disk-types
 installed_memory = auto      # memory fitted; 'memory' is what the EEPROM describes
@@ -137,6 +145,19 @@ tape drives, keyboard, memory size, option boards, rigid disk type, virtual
 memory, control store, hardware version, RAM bad pages).  The emulated
 hardware follows the memory size and monitor size.  `--eeprom FILE` uses a
 dumped EEPROM image instead.
+
+**Printing.** Every emulated printer feeds one pipeline: a serial port set to
+`printer` (or `printer:A4`, `printer:Legal`, ...) acts as a draft or
+daisy-wheel printer (the 8010's draft printer on its RS232C port, the 6085's
+local draft and character printers on the DCE port). Its pages become a PDF
+at the job's paper size, and the system print dialog opens (macOS, Windows),
+where the user prints it or saves it as a PDF; the temporary PDF is deleted
+afterwards. Where there is no system print dialog (Linux, headless runs) the
+PDF is saved on the Desktop.
+
+**Scanner.** With an SPO configured, **File ▸ Scanner ▸ Place Page** puts the
+first page of a PDF (rendered with poppler's `pdftoppm`, or `sips` on macOS)
+or a PBM, PGM or BMP image on the scanner glass at 300 dpi.
 
 **New disks.** `dunnock --new-disk TYPE PATH` (or **Hard Disk ▸ New**)
 creates a rigid disk exactly as the machine's own diagnostics formatter
@@ -242,6 +263,17 @@ Disk changes are written to the image files while the emulator runs, not
 only at exit: 6085 rigid-disk sectors as they are written, 8010 tracks
 within a quarter second, floppies within a second.  A crash of the
 emulator (or the host) loses at most those last moments.
+
+## Packages
+
+`scripts/package-linux.sh` builds an AppImage, `scripts/package-macos.sh` a
+universal `Dunnock.app`, and `scripts/package-windows.ps1` a zipped folder
+with `Dunnock.exe`; each carries the `roms/` directory, which Dunnock finds
+next to its executable (`Contents/Resources/roms` in the app bundle,
+`usr/share/dunnock/roms` in the AppImage). `DUNNOCK_ROMS` points elsewhere.
+GitHub Actions run the tests on every push (`ci.yml`), on all three systems
+on demand (`test.yml`), build the packages (`package.yml`) and publish a
+release for a `vX.Y.Z` tag (`release.yml`).
 
 ## ROMs
 
