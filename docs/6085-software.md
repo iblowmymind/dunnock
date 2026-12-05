@@ -146,6 +146,11 @@ of a system init file:
 
 ![Medley on the emulated 6085](img/6085-medley.png)
 
+Return at that prompt skips the init file and leaves the XCL Exec
+(`(+ 1 2)` gives 3; Interlisp functions need the `IL:` prefix there).  The
+6085 has no battery clock, so without a network time server Lisp starts with
+"[Time not set]"; set it with `(IL:SETTIME "5-Dec-26 10:00:00")`.
+
 Debug switches used (all off unless set): `DUNNOCK_OPHIST=N` (last N
 opcode dispatches with the IB word address), `DUNNOCK_MAPHIST` (last 400
 `Map<-` references with the entry read), `DUNNOCK_FLAGHIST` (map-flag
