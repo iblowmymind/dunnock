@@ -107,27 +107,28 @@ sees the end link and starts Lisp.  (Found with a disassembly of the loader;
 until Dunnock reported 0x23 in the last-error word, every run end looked
 like a retryable error and the boot stopped at MP 0201.)
 
-**Open problem.**  Lisp then starts (MP 1188, display enabled) and stops at
-MP **9321**, "Unknown UFN: attempt to execute an unimplemented opcode ...
-often a microcode bug".  What is known (traced with the switches below):
+**Page crossings and MesaIntRq.**  Lisp first stopped at MP **9321**
+("Unknown UFN"): a `RETURN` landed on a 00 byte because the caller's `FN0`
+had saved its pc one page short, computed (uPC 291) from U register 22h,
+the code page, which still held the previous page.  The Lisp microcode
+updates U22 lazily.  When the instruction prefetch (RefillNE, uPC 500)
+crosses into the next page, the shared page-cross handler (12a..bee, 414)
+exits through 2da: it maps the next page into R6, loads its first word into
+the IB, sets U2b = FFFF ("the IB is ahead of the code page") and, at 17a,
+executes **MesaIntRq** (fY = 4 with fS(Y) = Norm).  That request diverts the
+next IBDisp to the interrupt refill vector (6xx/7xx), which tests U2b and,
+when the pc is about to enter the new page (1ed: `PgCarryBr` on R5 + pc16),
+re-enters the handler with link 8 (168, 3a3).  That exit (2d8) loads R5 and
+U22 with the new page.  Dunnock ignored fY = 4, so the divert never happened
+and U22 stayed stale until the next call saved a wrong pc.  MesaIntRq is now
+an interrupt source of its own: it feeds the IBDisp divert and `MesaIntBr`,
+shows as bit 2 (X[13]) of `<-IntStat` and is cleared by reading IntStat.
+Pilot's microcode uses it too (once per boot).
 
-* The loader is right: every resident virtual page holds the file page the
-  sysout's page map (PMT at file page 6F3h, PMP from 6FBh; the interface
-  page is file page 2) assigns to it.
-* A `RETURN` goes to the frame's saved pc and lands on a 00 byte.  That pc
-  was saved wrong by the caller's `FN0`: the call executed at virtual
-  page 1440h, one page past the function header at 14:3F48, and saved
-  pc 0Ch instead of 20Ch - exactly one page short.
-* The call microcode (uPC 291) reads the code page from U register 22h,
-  which still holds the old page.  U22 is written only by some of the four
-  exits (2d0/2d8/2da/2df) of the shared page-cross handler (12f..bee,
-  414): the fetch crossing into a new page arrives with link 0 = A (the
-  refill dispatch's page-cross bit included, as Darkstar and Doovke latch
-  it) and takes 2da, which updates R6 but not U22; a jump back across a
-  page arrives with link F and takes 2df, which writes U22.  Latching the
-  link without that bit sends the fetch crossing to 2d8 and loops, and
-  latching all links without their modifiers fails earlier (MP 9016), so
-  the link latch is probably right and the stale U22 has another cause.
+**Open problem.**  With that fixed, Lisp runs for minutes and draws its
+screen, but the screen contents are garbled and it stops at MP **9305**
+("Invalid address": a pointer that does not refer to allocated virtual
+memory).
 
 Debug switches used (all off unless set): `DUNNOCK_OPHIST=N` (last N
 opcode dispatches with the IB word address), `DUNNOCK_MAPHIST` (last 400
@@ -136,7 +137,10 @@ dispatches), `DUNNOCK_UTRACE` (last 150 microinstructions, printed at the
 first opcode 00 or at `DUNNOCK_UTRACE_AT=addr`), `DUNNOCK_WATCH=addr,...`
 (CP writes to real word addresses; `DUNNOCK_WATCH_VAL=v` dumps the trace
 when that value is written), `DUNNOCK_DUMP_CS=path` (control store at
-exit), `DUNNOCK_DUMP_MEM=sec:path` and the console `dumpmem PATH`.
+exit), `DUNNOCK_UTRACE_UPC=upc:instr` (register trace from the first time
+that uPC runs after that instruction count: the 60 instructions before and
+`DUNNOCK_UTRACE_AFTER=n` after), `DUNNOCK_UWATCH=22,2b[:instr]` (writes to
+those U registers), `DUNNOCK_DUMP_MEM=sec:path` and the console `dumpmem PATH`.
 
 ## Smalltalk-80 DV6 (1186, Dec 1987)
 

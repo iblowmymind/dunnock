@@ -144,6 +144,11 @@ pub struct DaybreakCp {
     pub mint_delay_clocks: u32,
     /// Mesa-bus 8254 counter 0 output (interrupt register bit 15, the process tick).
     pub timer_int: bool,
+    /// The microcode's own interrupt request (MesaIntRq, interrupt register
+    /// bit 13). Lisp raises it after an instruction fetch has crossed into the
+    /// next page, so that the next IBDisp takes the interrupt refill vector
+    /// (6xx/7xx), where the code page register is brought up to date.
+    pub mint_rq: bool,
     pub ie: bool,
     pub trap_code: u8,
     /// Mesa processor held in reset by the IOP.
@@ -181,6 +186,13 @@ pub struct DaybreakCp {
     watch: Vec<u32>,
     /// DUNNOCK_UTRACE_AT=hexaddr: print the micro trace at the IB load from this real address.
     utrace_at: Option<u32>,
+    /// Experiment (DUNNOCK_LINK_NOCROSS): the MAR page-cross branch is not latched into links.
+    /// DUNNOCK_UTRACE_UPC=upc:after_instr: start the register trace at this uPC.
+    utrace_upc: Option<(u16, u64)>,
+    /// DUNNOCK_UWATCH=22,2b[:from_instr]: report writes to these U registers.
+    uwatch: Vec<u8>,
+    uwatch_from: u64,
+    utrace_pre: std::collections::VecDeque<String>,
     /// After `utrace_at` fires: print this many more microinstructions as they run.
     utrace_after: u32,
     /// Real word address of the last instruction-buffer load (for op_hist).
@@ -237,6 +249,13 @@ impl DaybreakCp {
             last_map_va: 0,
             last_ib_mar: 0,
             utrace_after: 0,
+            utrace_pre: std::collections::VecDeque::new(),
+            uwatch: std::env::var("DUNNOCK_UWATCH").ok().map(|v| v.split(':').next().unwrap_or("").split(',').filter_map(|x| u8::from_str_radix(x.trim(), 16).ok()).collect()).unwrap_or_default(),
+            uwatch_from: std::env::var("DUNNOCK_UWATCH").ok().and_then(|v| v.split(':').nth(1).and_then(|n| n.parse().ok())).unwrap_or(0),
+            utrace_upc: std::env::var("DUNNOCK_UTRACE_UPC").ok().and_then(|v| {
+                let (a, b) = v.split_once(':')?;
+                Some((u16::from_str_radix(a, 16).ok()?, b.parse().ok()?))
+            }),
             utrace_at: std::env::var("DUNNOCK_UTRACE_AT").ok().and_then(|v| u32::from_str_radix(v.trim(), 16).ok()),
             watch: std::env::var("DUNNOCK_WATCH").map(|v| v.split(',').filter_map(|a| u32::from_str_radix(a.trim(), 16).ok()).collect()).unwrap_or_default(),
             utrace: std::env::var("DUNNOCK_UTRACE").ok().map(|_| std::collections::VecDeque::new()),
@@ -244,6 +263,7 @@ impl DaybreakCp {
             op_hist_len: std::env::var("DUNNOCK_OPHIST").ok().and_then(|v| v.parse().ok()).unwrap_or(200),
             mint_delay_clocks: std::env::var("DUNNOCK_MINT_DELAY").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
             timer_int: false,
+            mint_rq: false,
             ie: false,
             trap_code: 0,
             reset_held: true,
@@ -419,9 +439,11 @@ impl DaybreakCp {
                     // <-IntStat (read-to-clear)
                     self.xbus = ((self.trap_code as u16 & 3) << 6)
                         | (((!(self.ib_ptr as u16)) & 3) << 4)
+                        | if self.mint_rq { 4 } else { 0 }
                         | if self.mint { 2 } else { 0 }
                         | self.timer_int as u16;
                     self.timer_int = false;
+                    self.mint_rq = false;
                     self.mint = false;
                     self.trap_code = 0;
                 }
@@ -577,7 +599,7 @@ impl DaybreakCp {
                 fyd::NEG_BR => self.alu.neg as u16,
                 fyd::ZERO_BR => self.alu.zero as u16,
                 fyd::NZERO_BR => !self.alu.zero as u16,
-                fyd::MESA_INT_BR => ((self.mint || self.timer_int) && self.ie) as u16,
+                fyd::MESA_INT_BR => ((self.mint || self.timer_int || self.mint_rq) && self.ie) as u16,
                 fyd::PG_CARRY_BR => self.alu.pg_carry as u16,
                 fyd::CARRY_BR => self.alu.carry as u16,
                 fyd::XREF_BR => (self.xbus & 0x80) >> 7,
@@ -606,11 +628,12 @@ impl DaybreakCp {
                     self.mesa_int_request = true;
                 }
                 0x2 => self.trap_code = 0, // ClrIntErr
+                0x4 => self.mint_rq = true, // MesaIntRq
                 0x3 => {
                     // IBDisp
                     if !page_cross_cancel {
                         let always = m.fsz == fsz::NORM && m.fz == fzn::LOAD_IBPTR1;
-                        let divert = (self.mint || self.timer_int) && self.ie;
+                        let divert = (self.mint || self.timer_int || self.mint_rq) && self.ie;
                         if (self.ib_ptr != IbState::Full || divert) && !always {
                             self.nia_mod |= if divert {
                                 if matches!(self.ib_ptr, IbState::Empty | IbState::Full) {
@@ -745,6 +768,9 @@ impl DaybreakCp {
                 self.u[((m.ra << 4) | (last_y as u8 & 0xf)) as usize] = self.ybus;
             } else {
                 self.u[m.uaddr as usize] = self.ybus;
+                if self.uwatch.contains(&m.uaddr) && self.instructions >= self.uwatch_from {
+                    eprintln!("  U{:02x} <- {:04x} at {:03x} (instr {}) R5={:04x} pc16={}", m.uaddr, self.ybus, self.tpc, self.instructions, self.alu.r[5], self.pc16 as u8);
+                }
             }
         }
 
@@ -781,9 +807,25 @@ impl DaybreakCp {
             NiaMod::IbDispatch => (m.inia & 0xf0f) | nia_modifier,
             NiaMod::IbRefillTrap => (m.inia & 0x0ff) | nia_modifier,
         };
+        if let Some((u, n)) = self.utrace_upc {
+            if self.instructions + 60 >= n {
+                let line = format!("  before: {:03x} pc16={} X={:04x} Y={:04x} MAR={:05x} R5={:04x} rh5={:02x} R6={:04x} rh6={:02x} IB={:?} front={:02x} ib={:02x}{:02x}", self.tpc, self.pc16 as u8, self.xbus, self.ybus, self.mar, self.alu.r[5], self.rh[5], self.alu.r[6], self.rh[6], self.ib_ptr, self.ib_front, self.ib[0], self.ib[1]);
+                if self.utrace_pre.len() >= 60 {
+                    self.utrace_pre.pop_front();
+                }
+                self.utrace_pre.push_back(line);
+            }
+            if self.tpc == u && self.instructions >= n {
+                self.utrace_upc = None;
+                for l in self.utrace_pre.drain(..) {
+                    eprintln!("{l}");
+                }
+                self.utrace_after = std::env::var("DUNNOCK_UTRACE_AFTER").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+            }
+        }
         if self.utrace_after > 0 {
             self.utrace_after -= 1;
-            eprintln!("  after: {:03x} pc16={} X={:04x} Y={:04x} MAR={:05x} R5={:04x} rh5={:02x} R6={:04x} rh6={:02x}", self.tpc, self.pc16 as u8, self.xbus, self.ybus, self.mar, self.alu.r[5], self.rh[5], self.alu.r[6], self.rh[6]);
+            eprintln!("  after: {:03x} i={} pc16={} X={:04x} Y={:04x} MAR={:05x} R5={:04x} rh5={:02x} R6={:04x} rh6={:02x} IB={:?} front={:02x} ib={:02x}{:02x}", self.tpc, self.instructions, self.pc16 as u8, self.xbus, self.ybus, self.mar, self.alu.r[5], self.rh[5], self.alu.r[6], self.rh[6], self.ib_ptr, self.ib_front, self.ib[0], self.ib[1]);
         }
         if let Some(t) = self.utrace.as_mut() {
             if t.len() >= 150 {
