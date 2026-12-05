@@ -702,7 +702,8 @@ impl App {
             || e.tod_offset != self.cfg.tod_offset
             || e.tod_date_time != self.cfg.tod_date_time
             || e.print_server != self.cfg.print_server
-            || e.fast_disks != self.cfg.fast_disks;
+            || e.fast_disks != self.cfg.fast_disks
+            || e.installed_memory != self.cfg.installed_memory;
         let model_changed = e.model != self.cfg.model;
         let scale_changed = e.display_scale != self.cfg.display_scale;
         self.cfg = e;
@@ -902,6 +903,22 @@ impl App {
 
     fn tab_daybreak(&mut self, ui: &mut egui::Ui) {
         ui.label(egui::RichText::new("The settings of the diagnostics' System Configuration Utility. Dunnock writes them to the configuration EEPROM at power-up.").weak());
+        ui.add_space(4.0);
+        // Memory actually fitted (the EEPROM's "Memory size" below is what
+        // the software is told).
+        ui.horizontal(|ui| {
+            ui.label("Memory fitted:");
+            let key = |c: Option<u16>| c.and_then(crate::machine::daybreak::sysconfig::memory_key).map(|k| format!("{k} MB")).unwrap_or_else(|| "as described".into());
+            egui::ComboBox::from_id_salt("fitted").selected_text(key(self.edit.installed_memory)).show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.edit.installed_memory, None, "as described");
+                for size in ["1.1", "1.6", "2.1", "2.6", "3.2", "3.7"] {
+                    let c = crate::machine::daybreak::sysconfig::memory_code(size);
+                    ui.selectable_value(&mut self.edit.installed_memory, c, format!("{size} MB"));
+                }
+            })
+            .response
+            .on_hover_text("More than the EEPROM's memory size leaves the rest hidden from Pilot: Smalltalk-80 uses it for its objects.");
+        });
         ui.add_space(4.0);
         // Rigid disk.
         ui.heading("Rigid disk");
