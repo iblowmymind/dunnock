@@ -192,6 +192,7 @@ pub struct DaybreakCp {
     /// DUNNOCK_MAPWATCH=vpage: report the first Map<- reference to it.
     map_watch: Option<u32>,
     /// DUNNOCK_FEAT=path: the set of microinstruction situations met (written at exit).
+    splice_flags: bool,
     pub feat: Option<std::collections::BTreeMap<String, u16>>,
     /// DUNNOCK_UWATCH=22,2b[:from_instr]: report writes to these U registers.
     uwatch: Vec<u8>,
@@ -255,6 +256,7 @@ impl DaybreakCp {
             last_map_va: 0,
             last_ib_mar: 0,
             utrace_after: 0,
+            splice_flags: std::env::var("DUNNOCK_NO_SPLICE_FLAGS").is_err(),
             feat: std::env::var("DUNNOCK_FEAT").ok().map(|_| Default::default()),
             map_watch: std::env::var("DUNNOCK_MAPWATCH").ok().and_then(|v| u32::from_str_radix(v.trim(), 16).ok()),
             utrace_pre: std::collections::VecDeque::new(),
@@ -531,7 +533,12 @@ impl DaybreakCp {
 
         let b_old = self.alu.r[m.rb as usize];
         let a_old = self.alu.r[m.ra as usize];
+        let mar_cycle = m.mar_map_mdr && self.cycle == 1 && !m.load_map && !self.io_ref_pending;
+        let (sr, ss) = if mar_cycle { self.alu.sources(&m, self.xbus) } else { (0, 0) };
         self.ybus = self.alu.exec(&m, self.xbus, cin, false);
+        if mar_cycle && self.splice_flags {
+            self.alu.splice_flags(&m, sr, ss);
+        }
 
         let page_cross_cancel = self.page_cross;
         self.page_cross = false;
