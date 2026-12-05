@@ -192,7 +192,6 @@ pub struct DaybreakCp {
     /// DUNNOCK_MAPWATCH=vpage: report the first Map<- reference to it.
     map_watch: Option<u32>,
     /// DUNNOCK_FEAT=path: the set of microinstruction situations met (written at exit).
-    splice_flags: bool,
     pub feat: Option<std::collections::BTreeMap<String, u16>>,
     /// DUNNOCK_UWATCH=22,2b[:from_instr]: report writes to these U registers.
     uwatch: Vec<u8>,
@@ -256,7 +255,6 @@ impl DaybreakCp {
             last_map_va: 0,
             last_ib_mar: 0,
             utrace_after: 0,
-            splice_flags: std::env::var("DUNNOCK_NO_SPLICE_FLAGS").is_err(),
             feat: std::env::var("DUNNOCK_FEAT").ok().map(|_| Default::default()),
             map_watch: std::env::var("DUNNOCK_MAPWATCH").ok().and_then(|v| u32::from_str_radix(v.trim(), 16).ok()),
             utrace_pre: std::collections::VecDeque::new(),
@@ -537,7 +535,7 @@ impl DaybreakCp {
         // (0, B), as on the Dandelion: the upper byte of F (and of a register
         // written from it) is B's or its complement, and the carry comes from
         // those slices.  Lisp's CAR/CDR depend on both.
-        let mar_cycle = m.mar_map_mdr && self.cycle == 1 && !m.load_map && !self.io_ref_pending && self.splice_flags;
+        let mar_cycle = m.mar_map_mdr && self.cycle == 1 && !m.load_map && !self.io_ref_pending;
         self.ybus = self.alu.exec(&m, self.xbus, cin, mar_cycle);
 
         let page_cross_cancel = self.page_cross;
