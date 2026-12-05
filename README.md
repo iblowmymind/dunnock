@@ -16,7 +16,7 @@ a configuration file.
 | Machine | State |
 |---|---|
 | 8010 Dandelion | Boots ViewPoint from rigid disk to the desktop, passes the power-on diagnostics (including the RTC test), boots the 8" installer floppy; Interlisp-D and XDE packs boot as well. |
-| 6085 Daybreak | Installs ViewPoint 2.0 from its floppies and boots it from the rigid disk to the desktop's Workstation Administration window; runs the boot ROM's self-tests and boot-icon selection (15" and 19" monitors), the Offline Diagnostics (including the System Configuration Utility and the rigid disk Formatter), and the Medley 1.1 installer and Lisp System Tool (Tajo 12.3), which loads the Lisp sysout from its 15 floppies, and boots that Lisp volume to the Medley Exec; installs and runs XSIS Smalltalk-80 DV6 under XDE/Tajo (see [docs/6085-software.md](docs/6085-software.md)). |
+| 6085 Daybreak | Installs ViewPoint 2.0 from its floppies and boots it from the rigid disk to the desktop's Workstation Administration window; runs the boot ROM's self-tests and boot-icon selection (15" and 19" monitors), the Offline Diagnostics (including the System Configuration Utility and the rigid disk Formatter), and the Medley 1.1 installer and Lisp System Tool (Tajo 12.3), which loads the Lisp sysout from its 15 floppies, and boots that Lisp volume to the Medley Exec; installs and runs XSIS Smalltalk-80 DV6 under XDE/Tajo (see [docs/6085-software.md](docs/6085-software.md)); with the PC option board, ViewPoint's PC Emulation boots MS-DOS 3.10 ([docs/6085-pce.md](docs/6085-pce.md)). |
 | 6085-II Duke | Reserved; see [docs/6085-II.md](docs/6085-II.md) for what is known. |
 
 ![ViewPoint 2.0 on the emulated 6085](docs/img/6085-viewpoint-2.0.png)
@@ -54,7 +54,8 @@ configuration.  The **PC Emulation option board** is emulated too, rebuilt
 from the software that drives it (see [docs/6085-pce.md](docs/6085-pce.md)):
 a second 80186 sharing the IOP's bus, its I/O trapper, NMI-completed INs, the
 PC's 8259 and 8254, and the display trapper. With ViewPoint 2.0's PC
-Emulation the PC runs its Phoenix BIOS in the PC Emulator window.  The LPO
+Emulation the PC runs its Phoenix BIOS and boots MS-DOS 3.10 from the floppy
+drive in the PC Emulator window.  The LPO
 and SPO laser printer options can be chosen in the configuration (the SPO
 excludes the LPO and needs the 8K control store), and an SPO adds a scanner
 glass to the File menu, but neither board is emulated: their registers and
