@@ -174,7 +174,13 @@ impl I8274 {
         match port {
             0x40 => self.a.read_data(),
             0x42 => self.b.read_data(),
-            0x44 => self.a.read_status(0),
+            // RR0's interrupt-pending bit (channel A only) ORs every pending
+            // interrupt of the chip (IOPKernl.asm ClearAndDismissInterrupt).
+            0x44 => {
+                let reg = self.a.pointer;
+                let v = self.a.read_status(0);
+                if reg == 0 && self.b.interrupt() { v | 0x02 } else { v }
+            }
             _ => self.b.read_status(vector),
         }
     }

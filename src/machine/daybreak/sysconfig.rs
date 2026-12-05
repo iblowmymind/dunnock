@@ -171,7 +171,9 @@ pub fn memory_key(code: u16) -> Option<&'static str> {
 
 const MEMORY: &[(u16, &str, &str)] = &[(2, "1.1", "1.1 MB (standard)"), (4, "1.6", "1.6 MB"), (6, "2.1", "2.1 MB"), (8, "2.6", "2.6 MB"), (10, "3.2", "3.2 MB"), (12, "3.7", "3.7 MB")];
 const VM_SIZES: &[(u16, &str, &str)] = &[(1, "22", "22 bits = 8 MB"), (2, "23", "23 bits = 16 MB"), (3, "24", "24 bits = 32 MB")];
-const CS_SIZES: &[(u16, &str, &str)] = &[(1, "4k", "4K"), (2, "8k", "8K")];
+/// One-hot codes (EEpromDefs.mesa: cs4k 1, cs8k 2, cs16k 4; 16K was 3 before
+/// October 1988). 16K is the 6085-2's.
+const CS_SIZES: &[(u16, &str, &str)] = &[(1, "4k", "4K"), (2, "8k", "8K"), (4, "16k", "16K (6085-2)")];
 const OPTION_TYPES: &[(u16, &str, &str)] = &[(0, "none", "Not present"), (1, "lp", "LP option"), (2, "sp", "SP option")];
 
 macro_rules! f {
@@ -282,7 +284,7 @@ impl LaserOption {
 
 const OPTION_SLOTS: [&str; 3] = ["option1", "option2", "option3"];
 
-fn field_by_key(key: &str) -> &'static Field {
+pub fn field_by_key(key: &str) -> &'static Field {
     FIELDS.iter().find(|f| f.key == key).expect("field")
 }
 

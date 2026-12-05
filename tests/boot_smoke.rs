@@ -46,8 +46,12 @@ fn daybreak_reaches_boot_selection() {
     assert!(dark > 1000 && dark < fb.pixels.len() / 2, "dark pixels {dark}");
 }
 
-/// The 6085-II is reserved: asking for it reports why rather than running.
+/// The 6085-2 starts from its own 32 KB IOP-2 boot ROM.
 #[test]
-fn duke_is_reserved() {
-    assert!(machine::create(&cfg(Model::Duke)).is_err());
+fn duke_boots_its_rom() {
+    let mut m = machine::create(&cfg(Model::Duke)).expect("6085-2");
+    m.run_for(200_000_000);
+    // The ROM's power-on MP codes run past its first self-tests.
+    let s = m.status();
+    assert!(s.contains("IOP f8"), "{s}");
 }

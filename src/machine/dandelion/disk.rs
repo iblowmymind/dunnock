@@ -514,7 +514,9 @@ impl ShugartController {
         self.drive_select = v & 0x0400 != 0;
         self.head_select = ((v & 0xf800) >> 11) as usize;
         self.request = wakeup_control | if self.transfer_enable { 4 } else { 0 };
-        if !self.drive_select {
+        // Deselecting the drive or pulsing FaultClear (KCtl bit 9,
+        // SAx000Initial.mc faultClearBit) clears a write fault.
+        if !self.drive_select || v & 0x0200 != 0 {
             self.write_fault = false;
         }
         self.drive.step(direction_in, step);

@@ -35,7 +35,7 @@ impl Model {
         match self {
             Model::Dandelion => "Xerox 8010 (Dandelion)",
             Model::Daybreak => "Xerox 6085 (Daybreak)",
-            Model::Duke => "Xerox 6085-II (Duke) - not yet emulated",
+            Model::Duke => "Xerox 6085-2 (Duke)",
         }
     }
 

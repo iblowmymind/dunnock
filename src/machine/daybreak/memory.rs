@@ -1,7 +1,7 @@
 //! The 6085 IOP's physical memory bus.
 //!
 //! * 0x00000-0x03FFF  16 KB local SRAM (vectors, kernel data, stacks) — private to the IOP
-//! * 0xFC000-0xFFFFF  16 KB boot EPROM
+//! * 0xFC000-0xFFFFF  16 KB boot EPROM (the 6085-2's IOP-2: 32 KB at 0xF8000)
 //! * everything else  system DRAM through eight map registers (ports 0xE018-0xE01F):
 //!   page p (128 KB) maps to DRAM byte `(mapreg[8+p] << 17) | (addr & 0x1FFFF)`.
 //!
@@ -14,6 +14,8 @@ const NIL_MAP: u8 = 0xff;
 
 pub struct IopMemory {
     pub rom: Vec<u8>,
+    /// Where the boot EPROM starts: it ends at 0xFFFFF.
+    pub rom_base: u32,
     pub sram: Vec<u8>,
     pub dram: Vec<u8>,
     /// Bytes of system memory installed (the DCM's 1.5 MB address block plus
@@ -110,7 +112,8 @@ impl Parity {
 impl IopMemory {
     pub fn new(rom: Vec<u8>, dram_bytes: usize) -> IopMemory {
         let dram = vec![0; dram_bytes.next_power_of_two()];
-        IopMemory { rom, sram: vec![0; SRAM_SIZE], top: dram.len(), dram, map: [NIL_MAP; 16], parity: Parity::default() }
+        let rom_base = 0x100000 - rom.len() as u32;
+        IopMemory { rom, rom_base, sram: vec![0; SRAM_SIZE], top: dram.len(), dram, map: [NIL_MAP; 16], parity: Parity::default() }
     }
 
     #[inline]
@@ -153,8 +156,8 @@ impl IopMemory {
     #[inline]
     pub fn read8(&self, a: u32) -> u8 {
         let a = a & 0xfffff;
-        if a >= EPROM_BASE {
-            self.rom[(a - EPROM_BASE) as usize]
+        if a >= self.rom_base {
+            self.rom[(a - self.rom_base) as usize]
         } else if (a as usize) < SRAM_SIZE {
             self.sram[a as usize]
         } else {
@@ -173,7 +176,7 @@ impl IopMemory {
     #[inline]
     pub fn write8(&mut self, a: u32, v: u8) {
         let a = a & 0xfffff;
-        if a >= EPROM_BASE {
+        if a >= self.rom_base {
         } else if (a as usize) < SRAM_SIZE {
             self.sram[a as usize] = v;
         } else if let Some(i) = self.translate(a) {

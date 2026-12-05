@@ -69,11 +69,11 @@ DCB uses "(No. of heads)+1" and "(No. of cylinders)+1" fields, i.e. the EEPROM w
 
 ## 5. Word 13 - control store / virtual memory / memory size
 
-`bits 15-12` **control store size**: 1 = 4K, 2 = 8K (3 = 16K for 6085-2 [I]); `bits 11-8` **virtual memory**: 1 = 22 bits (8 MB), 2 = 23 bits (16 MB), 3 = 24 bits (32 MB); `bits 7-0` **memory size code**.
+`bits 15-12` **control store size**: one-hot 1 = 4K, 2 = 8K, **4 = 16K** (6085-2; 3 before Oct 1988) [S: mesa-archive EEpromDefs.mesa]; `bits 11-8` **virtual memory**: 1 = 22 bits (8 MB), 2 = 23 bits (16 MB), 3 = 24 bits (32 MB); `bits 7-0` **memory size code**.
 [S] DIAG-HB 5-60 (menu: VM 22/23/24; control store 4K/8K/16K; "VM and Control Store Settings: Virtual Memory Size: 23 bits = 16MB; Control Store Size: 4K") and 5-65 (`1102` = 22 bits/4K/1.1 MB).
 [O] decode of the dumps: `120C` (4K, 23-bit, 3.7 MB) ; `230C` (8K, 24-bit, 3.7 MB, the SP-option build) ; `220C` (filename says "8kCS_3.7mb": 8K, 23-bit) ; `1306` (4K, 24-bit, 2.1 MB) ; `120A` (4K, 23-bit, 3.2 MB); `1204` (4K, 23-bit, 1.6 MB).
 
-Memory size code = 2 x (1 + number of populated MEB IC rows): **0x02 = 1.1 MB (1152 KB, DCM only), 0x04 = 1.6 MB, 0x06 = 2.1 MB, 0x08 = 2.6 MB, 0x0A = 3.2 MB, 0x0C = 3.7 MB** (0x02, 0x04, 0x0A, 0x0C and 0x06 observed; 0x08 interpolated) [O/I].
+Memory size code = 2 x (1 + number of populated MEB IC rows): **0x02 = 1.1 MB (1152 KB, DCM only), 0x04 = 1.6 MB, 0x06 = 2.1 MB, 0x08 = 2.6 MB, 0x0A = 3.2 MB, 0x0C = 3.7 MB** (0x02, 0x04, 0x0A, 0x0C and 0x06 observed; 0x08 interpolated) [O/I]. The IOP source (mesa-archive `MesaVM.asm`, `VMMDefs.asm`) reads the byte as 256 KB units above the first megabyte, capped at 4 MB, so 0x0C is the 6085-2's 4.0 MB; the SCU labels show usable memory after the display bank [I].
 Menu: "1.1 (standard), 1.6, 2.1, 2.6, 3.2, 3.7 MB"; the MEB board's "Memory Matrix Label" letters (none/A/B/C/D) give 1.6/2.1/2.6/3.2/3.7; no label => no MEB => 1.1 MB (DIAG-HB 4-64, 5-56; SVC 6-31) [S].
 Real sizes: 1152, 1664, 2176, 2688, 3200, 3712 KB (hardware doc section 3). **Version 3.0 diagnostics (6085-2)** offer only "2.0 MB / 4.0 MB" memory settings (DIAG-HB fig 5-46A; the DCM-2 has 4.0 MB) [S]; the encoding for those is unknown.
 VM rules (DIAG-HB 4-60, 5-60): keep **23 bits** with PC option or LP option; **24 bits** with SP option; larger is not faster (map uses real memory: matters at 1.1 MB). Control store: 4K default; SP option and Versatec Expert System need **8K**; 6085-2 requires **16K**.

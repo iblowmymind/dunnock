@@ -47,6 +47,8 @@ const KEY_UP: u8 = 0x80;
 /// Everything the 80186 reaches over its buses.
 pub struct Io {
     pub mem: IopMemory,
+    /// A 6085-2 (Duke): IOP-2 machine ID, 10 MHz board clock.
+    pub duke: bool,
     /// The PC Emulation option board (when the configuration fits one).
     pub pce: pce::PceBoard,
     pub pic_master: I8259,
@@ -157,9 +159,19 @@ impl Io {
         self.pic_master.set_irq_line(3, self.kbd.rx_ready());
         let rs = self.mpsc.interrupt();
         lv(&mut self.pic_master, 4, rs);
+        // The options 8259 (ports 60h/62h) cascades into slave IR6
+        // (RAMData.asm: options0ICB at slave vector 6; HardOpie.asm).
+        let op = self.pic_options.has_pending().is_some();
+        lv(&mut self.pic_slave, 6, op);
         let sp = self.pic_slave.has_pending().is_some();
         lv(&mut self.pic_master, 5, sp);
         lv(&mut self.pic_master, 6, pcb.slave_int_pending());
+    }
+
+    /// The 16-bit input port (80h): machine ID and status, with the 6085-2's
+    /// echo of control-register bit 0800h on bit 1000h.
+    fn input_port_hi(&self) -> u16 {
+        self.input_port | if self.duke && self.control_reg & 0x0800 != 0 { 0x1000 } else { 0 }
     }
 
     fn host_prom_read(&self, port: u16) -> u8 {
@@ -339,6 +351,7 @@ impl IopBus<'_> {
             }
             0x70 | 0x72 | 0x74 => io.ppi[((port - 0x70) / 2) as usize],
             0x80 => io.input_port as u8,
+            0x81 => (io.input_port_hi() >> 8) as u8,
             0x90..=0x9f => io.host_prom_read(port & !1),
             0xd0 => {
                 io.pic_slave.lower_irq(0);
@@ -543,7 +556,7 @@ impl Bus186 for IopBus<'_> {
             return 0;
         }
         match port {
-            0x80 => self.io.input_port | self.io.eeprom.input_port_bits(),
+            0x80 => self.io.input_port_hi() | self.io.eeprom.input_port_bits(),
             0xb0 => {
                 self.port_read(0xb0);
                 0
@@ -593,6 +606,8 @@ impl Bus186 for IopBus<'_> {
 
 pub struct Daybreak {
     pub iop: I80186,
+    /// Fifths of a board clock left over from the 6085-2's 10 MHz CPU.
+    clock_frac: u32,
     /// The PC option board's 80186 (runs only while it owns the bus).
     pub pc: I80186,
     /// The PC's last trapped IN, until it resumes (for the log).
@@ -635,10 +650,14 @@ pub struct Daybreak {
 impl Daybreak {
     pub fn new(cfg: &Config) -> io::Result<Daybreak> {
         let dir = cfg.rom_dir.join("6085");
-        let rom_path = cfg.boot_rom.clone().unwrap_or_else(|| dir.join("iop-v2-1988.bin"));
+        let duke = cfg.model == crate::machine::Model::Duke;
+        // The 6085's IOP boots from a 16 KB EPROM; the 6085-2's IOP-2 from a
+        // 32 KB one (ROB2Duke, built from the same B2 sources).
+        let default_rom = if duke { "iop-duke-b2.bin" } else { "iop-v2-1988.bin" };
+        let rom_path = cfg.boot_rom.clone().unwrap_or_else(|| dir.join(default_rom));
         let rom = std::fs::read(&rom_path).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", rom_path.display())))?;
-        if rom.len() != memory::EPROM_SIZE {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}: boot ROM must be 16384 bytes", rom_path.display())));
+        if rom.len() != memory::EPROM_SIZE && rom.len() != 2 * memory::EPROM_SIZE {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}: boot ROM must be 16384 or 32768 bytes", rom_path.display())));
         }
         let mut eeprom = I93C46::new();
         // The configuration EEPROM: an image file if one is given, otherwise
@@ -687,7 +706,11 @@ impl Daybreak {
             prev_reset: 0,
             cs_reg: 0,
             mesa_latch: false,
-            input_port: 0x0060,
+            // Machine ID (port 80h bits 6-5): 11 = Daybreak; the 6085-2 reads
+            // 10 and echoes control bit 0800h on input bit 1000h (MesaUpDn.asm
+            // ReadMachineType / CheckDahlia).
+            input_port: if duke { 0x0040 } else { 0x0060 },
+            duke,
             retrace_accum: 0,
             retraces: 0,
             prev_fdc_int: false,
@@ -727,6 +750,13 @@ impl Daybreak {
                 }
             }
         }
+        if duke && cfg.eeprom.is_none() {
+            // The 6085-2's fixed hardware: a 16K control store (the installer
+            // refuses less) and 4.0 MB on the DCM-2 (memory code 0Ch = 12
+            // units of 256 KB above the first megabyte, MesaVM.asm).
+            sys.set_field(sysconfig::field_by_key("control_store"), 4);
+            sys.set_field(sysconfig::field_by_key("memory"), 12);
+        }
         if cfg.eeprom.is_none() {
             io.eeprom.load(&sys.image());
         } else if let Some(p) = &cfg.eeprom {
@@ -746,11 +776,12 @@ impl Daybreak {
         io.pce = pce::PceBoard::new(sys.flag(pc_field));
         let large = sysconfig::FIELDS.iter().find(|f| f.key == "display_large").unwrap();
         io.display.type_size = (io.display.type_size & !1) | (!sys.flag(large)) as u8;
-        // Control store: 1 = 4K, 2 = 8K, 3 = 16K (6085-2).
+        // Control store: one-hot 1 = 4K, 2 = 8K, 4 = 16K (6085-2; 3 before
+        // Oct 1988), EEpromDefs.mesa.
         let cs_field = sysconfig::FIELDS.iter().find(|f| f.key == "control_store").unwrap();
         let cs_kwords = match sys.field(cs_field) {
             1 => 4,
-            3 => 16,
+            3 | 4 => 16,
             _ => 8,
         };
         if let Some(fd) = &cfg.floppy {
@@ -762,6 +793,7 @@ impl Daybreak {
         let mut iop = I80186::new();
         iop.reset();
         let mut m = Daybreak {
+            clock_frac: 0,
             iop,
             pc: {
                 let mut pc = I80186::new();
@@ -904,11 +936,23 @@ impl Daybreak {
             self.io.pce.reset_cpu = false;
             self.pc.reset();
         }
-        let clocks = if self.io.pce.running {
+        let cpu_clocks = if self.io.pce.running {
             self.step_pc()
         } else {
             let mut bus = IopBus { io: &mut self.io, cp: &mut self.cp, cs: &mut self.cs };
             self.iop.step(&mut bus)
+        };
+        // The 6085-2 runs its 80186 and the Mesa-bus 8254 from a 10 MHz clock
+        // (Pilot: 1280 us per hundred pulses and 40 ms ticks, against the
+        // 6085's 1600 and 50, ProcessorHeadDove.mesa). Everything else keeps
+        // the board's 8 MHz time base, so `clocks` counts 125 ns units.
+        let clocks = if self.io.duke {
+            self.clock_frac += cpu_clocks * 4;
+            let c = self.clock_frac / 5;
+            self.clock_frac %= 5;
+            c
+        } else {
+            cpu_clocks
         };
         self.iop_instructions += 1;
         if let Some(d) = self.io.dma_done.take() {
@@ -954,7 +998,7 @@ impl Daybreak {
                 io.pce.running = false;
             }
         }
-        self.cp.advance_pit(clocks);
+        self.cp.advance_pit(if self.io.duke { cpu_clocks } else { clocks });
         {
             let mut mem = CpMemory { top: self.io.mem.top, ram: &mut self.io.mem.dram, parity: &mut self.io.mem.parity };
             self.cp.run_cycles(clocks, &self.cs, &mut mem);
