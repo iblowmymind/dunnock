@@ -258,3 +258,15 @@ Mirror: `https://www.mirrorservice.org/sites/www.bitsavers.org/pdf/xerox/` (tree
 * The processor service manual stops at printed page 6-73 (check chart 6.31 "XSIS 1108 Fault Isolation" is not included).
 * ViewPoint/Star application manuals and the 6085/Daybreak documents are not 8010 hardware sources and were not read for this section; the 6085 section above stays as it was.
 
+
+## Xerox source archive (mesa-archive)
+
+[yokwe/mesa-archive](https://github.com/yokwe/mesa-archive) holds the AMesa 14/15 and APilot 15 file sets: Mesa and Pilot
+sources, the microcode for the 8010 (DLion tools, Burdock), the 6085 (Dove IOP assembly, Daybreak microcode tools) and the
+6085-2 (Duke microcode, Duke diagnostics microcode, the IOP-2 ROM build `ROB2Duke.hex`). Used for: the 6085-2 emulation
+(`docs/6085-II.md` section 12), the 8010 CPE `Bank_` encoding (`BankSwitching.doc`), the 6085 EEPROM control-store codes
+(`EEpromDefs.mesa`), the 8274 interrupt handling (`IOPKernl.asm`, `RS232Hdl.asm`), the options 8259 cascade (`RAMData.asm`),
+Pilot 15's physical volume (`PhysicalVolumeFormat.mesa`, `PhysicalVolumeImplA/B.mesa`, `DiskHeadLabeledDukeA.mesa`) and
+Pilot's MP codes (`PilotMP.mesa`). The B2 ROM sources rebuild Dunnock's 6085 V2 ROM byte for byte.
+Floppies for the 6085-2: bitsavers `bits/Xerox/6085/VP_3.x/6085-2_XWS_3.2.zip` and, for the XWS Basic Workstation Data
+#1-#3 floppies it lacks, `VP_3.x/vp3.x_masters/20211127.zip` (`...048`, `...082`) and `20211128.zip` (`...018`).

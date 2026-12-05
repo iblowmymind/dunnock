@@ -214,6 +214,8 @@ Dunnock registers: 84-87, E8 (FDC), 88-89 (as USART), A0-A8 (DMA), 8D, 8F, D0, E
 ### 6.2 Trident controller (HSIO-L)  [S] HWREF p. 4, p. 36
 Up to four Trident T-300 (237.8 MB, 30 ms, 9.6 MHz) or T-80 drives behind the "HSIO-L / HSIO-LD / LargeDiskController" board; uses the extended 10-click round, `KCmd<-`/`KStrobe`. The hardware manual's Trident chapter 5.2 is "(To be added)". Microcode in the Darkstar tree: `TridentDLion.mc`, `TridentBootDLion.mc`, `TridentInitial.mc`. AltBoot 7/8/9 = diagnostic Trident 1/2/3; `1109_80mb_disk_jumper.JPG` shows the jumper setting of an 1109 80 MB disk. [S/O] Not emulated by Darkstar or Dunnock.
 
+What the Xerox sources settle (mesa-archive `DLionMicrocodeTools/CPMI.mesa`, Darkstar's `TridentDLion.mc`/`TridentInitial.mc`): KCmd is fY IOOut 0D and KStrobe fZ In 4 (both no-ops in Dunnock), 30 sectors a track (`vSecsPerTrack`, and Pilot's `FormatPilotDiskImpl` "changed to 30 sectors"), 19 heads (T-300) or 5 (T-80) found by probing head 5, a 2-word header, 10-word label and 256-word data field per sector, the disk task is still task 4, IOP BootDevice 6-9 = Trident 0-3, Pilot device types t300/t80 = PilotDisk+130/+131. What they do not give, and why Dunnock still has no Trident: the KCmd/KCtl/KStatus bit assignments (`Dandelion.df`/`Trident.df` are in neither tree and HWREF 5.2 was never written; the type probe's "KStatus bits 9 and 10" contradicts XwdDisp's bits 5-6), the sync/address-mark format, the cylinder counts, the 10-click round's layout (no source encodes it), and any Trident disk image or formatter to test against. An implementation would be guesswork that nothing could check. [S/I]
+
 ---
 
 ## 7. Floppy disk
