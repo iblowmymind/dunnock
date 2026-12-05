@@ -168,9 +168,10 @@ pub fn new_disk(model: Model, kind: &str, path: &std::path::Path, host_id: u64) 
         Model::Daybreak | Model::Duke => {
             let t = daybreak::sysconfig::drive_type(kind).ok_or_else(|| format!("unknown 6085 disk type {kind} (see --list-disk-types)"))?;
             let seq = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as u32).unwrap_or(1);
-            let mut d = daybreak::format::diag_formatted(t, host_id, seq, path);
+            let duke = model == Model::Duke;
+            let mut d = daybreak::format::diag_formatted(t, host_id, seq, duke, path);
             d.save().map_err(|e| e.to_string())?;
-            Ok(format!("6085 {} pack, formatted with physical volume RD0", t.label))
+            Ok(format!("{} {} pack, formatted with physical volume RD0{}", if duke { "6085-2" } else { "6085" }, t.label, if duke { " (Pilot 15 free labels)" } else { "" }))
         }
     }
 }

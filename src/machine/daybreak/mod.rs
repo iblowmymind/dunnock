@@ -742,7 +742,7 @@ impl Daybreak {
                 // A new pack, as the diagnostics' formatter would leave it.
                 let t = configured.or_else(|| sysconfig::drive_type("m1325")).unwrap();
                 let seq = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as u32).unwrap_or(1);
-                format::diag_formatted(t, cfg.host_id, seq, hd)
+                format::diag_formatted(t, cfg.host_id, seq, duke, hd)
             };
             if sys.disk_auto {
                 if let Some(d) = sysconfig::drive_type_for(io.rdc.drive.geom, io.rdc.drive.code) {

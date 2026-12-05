@@ -16,6 +16,11 @@
 //!   geometry, and an XNS checksum in words 254/255), with a zero label.
 //!   Measured on ST212, TM703 and ST213 packs.
 //!
+//! On the 6085-2, Pilot 15 is "labelless": it verifies every page, the root
+//! page included, against a label that is zero apart from the page number
+//! (seen in the 6085-2 XWS 3.0 installer's verify commands), so a pack made
+//! for a 6085-2 is labelled that way instead.
+//!
 //! Labels are kept in the form the RDC's command block carries them (bytes
 //! swapped within each word); page data is Mesa (big-endian) words.
 
@@ -46,9 +51,10 @@ fn label_bytes(words: [u16; LABEL_WORDS]) -> [u16; LABEL_WORDS] {
     words.map(u16::swap_bytes)
 }
 
-/// The free-page label of page `p`, as stored by the RDC model.
-pub fn free_label(p: usize) -> [u16; LABEL_WORDS] {
-    let mut l = [0xffffu16; LABEL_WORDS];
+/// The free-page label of page `p`, as stored by the RDC model; `labelless`
+/// gives Pilot 15's (6085-2) zero label instead of the FFFF one.
+pub fn free_label(p: usize, labelless: bool) -> [u16; LABEL_WORDS] {
+    let mut l = [if labelless { 0 } else { 0xffffu16 }; LABEL_WORDS];
     l[5] = (p as u16).swap_bytes();
     l[6] = (((p >> 16) & 0x7f) as u16) << 1;
     l
@@ -64,12 +70,12 @@ fn put_words(page: &mut [u8; SECTOR_BYTES], at: usize, words: &[u16]) {
 /// "RD0" created, as the diagnostics' formatter leaves it.  `host_id` is the
 /// processor ID that goes into the volume's unique ID; `sequence` the ID's
 /// sequence number (any value unique to this disk).
-pub fn diag_formatted(t: &DriveType, host_id: u64, sequence: u32, path: &Path) -> RigidDrive {
+pub fn diag_formatted(t: &DriveType, host_id: u64, sequence: u32, labelless: bool, path: &Path) -> RigidDrive {
     let geom: Geometry = t.geometry();
     let mut d = RigidDrive::factory_formatted(geom, Some(t.code), path);
     let free = [0xffu8; SECTOR_BYTES];
     for p in 0..geom.total_sectors() {
-        d.write(p, &free, Some(&free_label(p)));
+        d.write(p, &free, Some(&free_label(p, labelless)));
     }
 
     // The volume's unique ID: processor ID (3 words) and sequence (2 words).
@@ -91,9 +97,13 @@ pub fn diag_formatted(t: &DriveType, host_id: u64, sequence: u32, path: &Path) -
     let mut vol_label = [0u16; LABEL_WORDS];
     vol_label[..5].copy_from_slice(&uid);
     vol_label[7] = 1;
-    d.write(ROOT_PAGE, &root, Some(&label_bytes(vol_label)));
+    // Pilot 15 keeps no label information at all: every page, the volume's
+    // own included, carries only its page number.
+    let root_label = if labelless { free_label(ROOT_PAGE, true) } else { label_bytes(vol_label) };
+    d.write(ROOT_PAGE, &root, Some(&root_label));
     vol_label[5] = 1;
-    d.write(BAD_PAGE_TABLE, &[0u8; SECTOR_BYTES], Some(&label_bytes(vol_label)));
+    let bpt_label = if labelless { free_label(BAD_PAGE_TABLE, true) } else { label_bytes(vol_label) };
+    d.write(BAD_PAGE_TABLE, &[0u8; SECTOR_BYTES], Some(&bpt_label));
 
     // Self-describing disk record.
     {
@@ -104,7 +114,8 @@ pub fn diag_formatted(t: &DriveType, host_id: u64, sequence: u32, path: &Path) -
         w[255] = !w[254];
         let mut page = [0u8; SECTOR_BYTES];
         put_words(&mut page, 0, &w);
-        d.write(SDD_PAGE, &page, Some(&[0u16; LABEL_WORDS]));
+        let sdd_label = if labelless { free_label(SDD_PAGE, true) } else { [0u16; LABEL_WORDS] };
+        d.write(SDD_PAGE, &page, Some(&sdd_label));
     }
     d
 }
@@ -119,7 +130,7 @@ mod tests {
     #[test]
     fn matches_the_formatter() {
         let t = drive_type("st212").unwrap();
-        let d = diag_formatted(t, 0x0000_aa01_2345, 0x04b6_3486, Path::new("/dev/null"));
+        let d = diag_formatted(t, 0x0000_aa01_2345, 0x04b6_3486, false, Path::new("/dev/null"));
         let w = |p: usize| {
             let mut b = [0u8; SECTOR_BYTES];
             d.read_data(p, &mut b);
@@ -141,7 +152,7 @@ mod tests {
     /// The ST213's record, as measured (checksum 4449/BBB6).
     #[test]
     fn st213_sdd() {
-        let d = diag_formatted(drive_type("st213").unwrap(), 0x0000_aa01_2345, 1, Path::new("/dev/null"));
+        let d = diag_formatted(drive_type("st213").unwrap(), 0x0000_aa01_2345, 1, false, Path::new("/dev/null"));
         let mut b = [0u8; SECTOR_BYTES];
         d.read_data(14, &mut b);
         let w: Vec<u16> = (0..256).map(|i| u16::from_be_bytes([b[2 * i], b[2 * i + 1]])).collect();
