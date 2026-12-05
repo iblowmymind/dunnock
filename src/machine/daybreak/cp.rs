@@ -186,7 +186,6 @@ pub struct DaybreakCp {
     watch: Vec<u32>,
     /// DUNNOCK_UTRACE_AT=hexaddr: print the micro trace at the IB load from this real address.
     utrace_at: Option<u32>,
-    /// Experiment (DUNNOCK_LINK_NOCROSS): the MAR page-cross branch is not latched into links.
     /// DUNNOCK_UTRACE_UPC=upc:after_instr: start the register trace at this uPC.
     utrace_upc: Option<(u16, u64)>,
     /// DUNNOCK_MAPWATCH=vpage: report the first Map<- reference to it.
