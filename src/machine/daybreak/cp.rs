@@ -181,6 +181,8 @@ pub struct DaybreakCp {
     watch: Vec<u32>,
     /// DUNNOCK_UTRACE_AT=hexaddr: print the micro trace at the IB load from this real address.
     utrace_at: Option<u32>,
+    /// After `utrace_at` fires: print this many more microinstructions as they run.
+    utrace_after: u32,
     /// Real word address of the last instruction-buffer load (for op_hist).
     last_ib_mar: u32,
     /// DUNNOCK_FLAGHIST=N: the last N map-flag dispatches (uPC, kind, X bus):
@@ -234,6 +236,7 @@ impl DaybreakCp {
             flag_hist: std::env::var("DUNNOCK_FLAGHIST").ok().map(|_| std::collections::VecDeque::new()),
             last_map_va: 0,
             last_ib_mar: 0,
+            utrace_after: 0,
             utrace_at: std::env::var("DUNNOCK_UTRACE_AT").ok().and_then(|v| u32::from_str_radix(v.trim(), 16).ok()),
             watch: std::env::var("DUNNOCK_WATCH").map(|v| v.split(',').filter_map(|a| u32::from_str_radix(a.trim(), 16).ok()).collect()).unwrap_or_default(),
             utrace: std::env::var("DUNNOCK_UTRACE").ok().map(|_| std::collections::VecDeque::new()),
@@ -656,6 +659,7 @@ impl DaybreakCp {
                     self.last_ib_mar = self.mar;
                     if self.utrace_at == Some(self.mar) {
                         self.utrace_at = None;
+                        self.utrace_after = std::env::var("DUNNOCK_UTRACE_AFTER").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
                         if let Some(t) = &self.utrace {
                             eprintln!("microinstructions before the IB load from {:05x} (uPC pc16 X Y @MAR):", self.mar);
                             for (i, (pc, p, x, y, _, a)) in t.iter().enumerate() {
@@ -777,6 +781,10 @@ impl DaybreakCp {
             NiaMod::IbDispatch => (m.inia & 0xf0f) | nia_modifier,
             NiaMod::IbRefillTrap => (m.inia & 0x0ff) | nia_modifier,
         };
+        if self.utrace_after > 0 {
+            self.utrace_after -= 1;
+            eprintln!("  after: {:03x} pc16={} X={:04x} Y={:04x} MAR={:05x} R5={:04x} rh5={:02x} R6={:04x} rh6={:02x}", self.tpc, self.pc16 as u8, self.xbus, self.ybus, self.mar, self.alu.r[5], self.rh[5], self.alu.r[6], self.rh[6]);
+        }
         if let Some(t) = self.utrace.as_mut() {
             if t.len() >= 150 {
                 t.pop_front();

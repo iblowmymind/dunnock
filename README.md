@@ -16,7 +16,7 @@ a configuration file.
 | Machine | State |
 |---|---|
 | 8010 Dandelion | Boots ViewPoint from rigid disk to the desktop, passes the power-on diagnostics (including the RTC test), boots the 8" installer floppy; Interlisp-D and XDE packs boot as well. |
-| 6085 Daybreak | Installs ViewPoint 2.0 from its floppies and boots it from the rigid disk to the desktop's Workstation Administration window; runs the boot ROM's self-tests and boot-icon selection (15" and 19" monitors), the Offline Diagnostics (including the System Configuration Utility and the rigid disk Formatter), and the Medley 1.1 installer and Lisp System Tool (Tajo 12.3), which loads the Lisp sysout from its 15 floppies; booting that Lisp volume does not work yet (see [docs/6085-software.md](docs/6085-software.md)). |
+| 6085 Daybreak | Installs ViewPoint 2.0 from its floppies and boots it from the rigid disk to the desktop's Workstation Administration window; runs the boot ROM's self-tests and boot-icon selection (15" and 19" monitors), the Offline Diagnostics (including the System Configuration Utility and the rigid disk Formatter), and the Medley 1.1 installer and Lisp System Tool (Tajo 12.3), which loads the Lisp sysout from its 15 floppies (booting that Lisp volume does not work yet); installs and runs XSIS Smalltalk-80 DV6 under XDE/Tajo (see [docs/6085-software.md](docs/6085-software.md)). |
 | 6085-II Duke | Reserved; see [docs/6085-II.md](docs/6085-II.md) for what is known. |
 
 ![ViewPoint 2.0 on the emulated 6085](docs/img/6085-viewpoint-2.0.png)
@@ -120,6 +120,7 @@ date_time = 1987-12-04 10:00:00   # used by mode = fixed
 rs232 = listen:2323          # RS232C (6085 port A; 8010 comm option): none, listen:PORT, connect:HOST:PORT, file:PATH
 [6085]
 disk_type = auto             # or a key from --list-disk-types
+installed_memory = auto      # memory fitted; 'memory' is what the EEPROM describes
 memory = 3.7                 # 1.1 1.6 2.1 2.6 3.2 3.7 (MB)
 display_large = true         # 19" (false = 15")
 keyboard = us

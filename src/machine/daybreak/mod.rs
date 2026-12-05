@@ -643,7 +643,10 @@ impl Daybreak {
         // The hardware the configuration describes: installed memory (MEB
         // rows) and the monitor's size-sense pin (ECCC bit 0 = 15-inch).
         let mem_field = sysconfig::FIELDS.iter().find(|f| f.key == "memory").unwrap();
-        io.mem.top = memory::installed_bytes(sys.field(mem_field)).min(io.mem.dram.len());
+        // Fitted memory: as described, unless the configuration fits more
+        // (or less) than the EEPROM tells the software.
+        let fitted = cfg.installed_memory.unwrap_or_else(|| sys.field(mem_field));
+        io.mem.top = memory::installed_bytes(fitted).min(io.mem.dram.len());
         let large = sysconfig::FIELDS.iter().find(|f| f.key == "display_large").unwrap();
         io.display.type_size = (io.display.type_size & !1) | (!sys.flag(large)) as u8;
         // Control store: 1 = 4K, 2 = 8K, 3 = 16K (6085-2).

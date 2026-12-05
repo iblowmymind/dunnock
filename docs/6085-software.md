@@ -150,16 +150,27 @@ file `ST80-DV6-Installation.doveScript` on the installer floppy (Othello
 commands: `Germ Othello Dove.germ`, `Initial RD0 DiskInitialDove.db`,
 `Pilot Othello ST80MesaDove.db`, then the Othello and Tajo boot files).
 
-**Open problem.**  On Dunnock `ST80` stops with "Must reboot with less
-memory for Pilot." before printing its memory report ("Hidden memory for
-ST80: N Kbytes = M segments for objects.  Pilot memory: P segments.").
-Smalltalk's object memory is real memory that Pilot does not use.  On the
-6085, Pilot's share is decided by the IOP's `MesaVM.asm` (listing in
-bitsavers `8010_dandelion/smalltalk/Dlion_stklst.pdf`, pp. 515-522): it
-reads the memory descriptors from the EEPROM (`eePromLowMem`,
-`eePromHighMem`; it searches memory only if the EEPROM is bad) and maps
-every described bank, except the display bank, the map itself and the IO
-region, into the virtual memory map, from which Pilot learns its memory.
+**Memory.**  Smalltalk's object memory is real memory that Pilot does not
+use.  On the 6085, Pilot's share is decided by the IOP's `MesaVM.asm`
+(listing in bitsavers `8010_dandelion/smalltalk/Dlion_stklst.pdf`,
+pp. 515-522): it reads the memory descriptors from the EEPROM and maps every
+described bank (except the display bank, the map and the IO region) into
+the virtual memory map, from which Pilot learns its memory.  Memory that is
+fitted but not described stays hidden from Pilot, and `ST80` reports it as
+"Hidden memory for ST80"; with everything described it stops with "Must
+reboot with less memory for Pilot."  So describe less than is fitted:
+
+```
+dunnock --type 6085 --hd st.rd --set 6085.memory=2.6 --set 6085.installed_memory=3.7
+```
+
+(`[6085] installed_memory` is the memory fitted; `memory` is what the
+EEPROM says, as the System Configuration Utility sets it.)  Then boot Tajo
+from Othello (`Boot`, `Tajo`), open the Executive and run
+`ST80/m~c ST80-DV6`:
+
+![Smalltalk-80 DV6 on the emulated 6085](img/6085-smalltalk-80.png)
+
 The same listing has the 8010 Smalltalk's `ST80MemImplA.mesa` (object
 memory from `ST80Pilot.imageSize` / `memoryHoleSize`) and fragments of
 `InitDaybreak.mc` (map at real 40000h, IO region at 52000h).

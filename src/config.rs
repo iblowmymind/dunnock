@@ -457,6 +457,11 @@ pub struct Config {
     /// Configuration Utility stores in the 93C46 EEPROM).  Dunnock builds the
     /// EEPROM from it at power-up.
     pub daybreak: SysConfig,
+    /// 6085: memory actually fitted, as a memory-size code (None = what the
+    /// EEPROM describes).  Fitting more than the EEPROM describes leaves the
+    /// rest outside Pilot's map, which is how Smalltalk-80 gets its object
+    /// memory ("Must reboot with less memory for Pilot").
+    pub installed_memory: Option<u16>,
     /// 6085: use this EEPROM image instead of building one from `daybreak`.
     pub eeprom: Option<PathBuf>,
     /// 6085: boot ROM image overriding the default in `rom_dir`.
@@ -494,6 +499,7 @@ impl Default for Config {
             slow_phosphor: false,
             boot: BootDevice::Default,
             daybreak: SysConfig::default(),
+            installed_memory: None,
             eeprom: None,
             boot_rom: None,
             boot_keys: Vec::new(),
@@ -648,6 +654,13 @@ impl Config {
             ("boot", "device") => self.boot = BootDevice::from_key(v).ok_or_else(bad)?,
             ("6085", "eeprom") => self.eeprom = path(v),
             ("6085", "boot_rom") => self.boot_rom = path(v),
+            ("6085", "installed_memory") => {
+                self.installed_memory = if v.trim().eq_ignore_ascii_case("auto") {
+                    None
+                } else {
+                    Some(crate::machine::daybreak::sysconfig::memory_code(v).ok_or_else(bad)?)
+                }
+            }
             ("6085", k) => self.daybreak.set(k, v)?,
             _ => return Err(format!("unknown setting {section}.{key}")),
         }
@@ -699,6 +712,11 @@ impl Config {
         if self.boot_rom.is_some() {
             let _ = writeln!(s, "boot_rom = {}", p(&self.boot_rom));
         }
+        let _ = writeln!(
+            s,
+            "installed_memory = {}",
+            self.installed_memory.and_then(crate::machine::daybreak::sysconfig::memory_key).unwrap_or("auto")
+        );
         self.daybreak.write(&mut s);
         s
     }

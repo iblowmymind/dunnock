@@ -159,6 +159,16 @@ const BOOT_DIAGS: &[(u16, &str, &str)] = &[(0, "short", "Short"), (1, "long", "L
 const HW_VERSIONS: &[(u16, &str, &str)] = &[(1, "b0", "B0/B1"), (2, "b2", "B2")];
 const KEYBOARDS: &[(u16, &str, &str)] = &[(0, "none", "No keyboard"), (1, "us", "U.S."), (2, "european", "European"), (3, "japanese", "Japanese"), (4, "lear-siegler", "Lear-Siegler")];
 const FLOPPIES: &[(u16, &str, &str)] = &[(0, "none", "Not present"), (4, "360k", "360 KB"), (6, "1.2m", "1.2 MB"), (8, "tape", "Cartridge tape")];
+/// The memory-size code for a size written as in `MEMORY` ("1.1" .. "3.7").
+pub fn memory_code(size: &str) -> Option<u16> {
+    MEMORY.iter().find(|(_, k, _)| k.eq_ignore_ascii_case(size.trim())).map(|(c, _, _)| *c)
+}
+
+/// The size key for a memory-size code.
+pub fn memory_key(code: u16) -> Option<&'static str> {
+    MEMORY.iter().find(|(c, _, _)| *c == code).map(|(_, k, _)| *k)
+}
+
 const MEMORY: &[(u16, &str, &str)] = &[(2, "1.1", "1.1 MB (standard)"), (4, "1.6", "1.6 MB"), (6, "2.1", "2.1 MB"), (8, "2.6", "2.6 MB"), (10, "3.2", "3.2 MB"), (12, "3.7", "3.7 MB")];
 const VM_SIZES: &[(u16, &str, &str)] = &[(1, "22", "22 bits = 8 MB"), (2, "23", "23 bits = 16 MB"), (3, "24", "24 bits = 32 MB")];
 const CS_SIZES: &[(u16, &str, &str)] = &[(1, "4k", "4K"), (2, "8k", "8K")];
