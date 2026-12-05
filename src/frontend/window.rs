@@ -843,7 +843,7 @@ impl App {
                     }
                 });
             }
-            ui.small("none, printer or printer:PAPER (pages go to the print dialog as PDF), listen:PORT (connect with nc localhost PORT), connect:HOST:PORT or file:PATH");
+            ui.small("none, printer or printer:PAPER (a draft printer), 4045 or 4045:PAPER (a 4045 Laser CP in Diablo 630 emulation; pages go to the print dialog as PDF), listen:PORT (connect with nc localhost PORT), connect:HOST:PORT or file:PATH");
         }
     }
 

@@ -8,6 +8,7 @@
 //! is deleted once the dialog is done. Without a system print dialog (Linux,
 //! or a headless run) the PDF is saved on the Desktop instead.
 
+pub mod diablo;
 pub mod pdf;
 pub mod text;
 
@@ -61,6 +62,22 @@ pub enum Page {
     /// Lines of text in a fixed-pitch face at `cpi` characters per inch and
     /// `lpi` lines per inch, starting at the top-left margin.
     Text { lines: Vec<String>, cpi: f32, lpi: f32 },
+    /// Characters placed one by one (a printer that positions its print
+    /// head, such as the 4045 in Diablo 630 emulation).
+    Glyphs { glyphs: Vec<Glyph> },
+}
+
+/// One character on a [`Page::Glyphs`] page, in a fixed-pitch face.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Glyph {
+    /// Left edge and baseline, in points from the sheet's top-left corner.
+    pub x: f32,
+    pub y: f32,
+    pub ch: char,
+    /// Point size (Courier: the character pitch is 0.6 of it).
+    pub size: f32,
+    pub bold: bool,
+    pub underline: bool,
 }
 
 /// A finished print job.

@@ -155,6 +155,37 @@ mod platform {
                         let dh = (*height as f32 / dpi * ly) as i32;
                         StretchDIBits(dc, -ox as i32, -oy as i32, dw, dh, 0, 0, *width as i32, *height as i32, dib.as_ptr() as _, &bmi as *const Bmi as *const BITMAPINFO, DIB_RGB_COLORS, SRCCOPY);
                     }
+                    Page::Glyphs { glyphs } => {
+                        // Baseline-aligned text, one font per size/weight/underline.
+                        SetTextAlign(dc, TA_BASELINE | TA_LEFT);
+                        let face = wide("Courier New");
+                        let mut fonts: Vec<((u32, bool, bool), HFONT)> = Vec::new();
+                        let mut old: HGDIOBJ = std::ptr::null_mut();
+                        for g in glyphs {
+                            let key = ((g.size * 100.0) as u32, g.bold, g.underline);
+                            let font = match fonts.iter().find(|(k, _)| *k == key) {
+                                Some((_, f)) => *f,
+                                None => {
+                                    let f = CreateFontW(-(g.size * ly / 72.0) as i32, 0, 0, 0, if g.bold { FW_BOLD } else { FW_NORMAL } as i32, 0, g.underline as u32, 0, ANSI_CHARSET as u32, 0, 0, 0, (FIXED_PITCH | FF_MODERN) as u32, face.as_ptr());
+                                    fonts.push((key, f));
+                                    f
+                                }
+                            };
+                            let prev = SelectObject(dc, font as _);
+                            if old.is_null() {
+                                old = prev;
+                            }
+                            let w: Vec<u16> = g.ch.to_string().encode_utf16().collect();
+                            TextOutW(dc, (g.x / 72.0 * lx - ox) as i32, (g.y / 72.0 * ly - oy) as i32, w.as_ptr(), w.len() as i32);
+                        }
+                        if !old.is_null() {
+                            SelectObject(dc, old);
+                        }
+                        for (_, f) in fonts {
+                            DeleteObject(f as _);
+                        }
+                        SetTextAlign(dc, TA_TOP | TA_LEFT);
+                    }
                     Page::Text { lines, cpi, lpi } => {
                         let size = 72.0 / (cpi * 0.6);
                         let face = wide("Courier New");

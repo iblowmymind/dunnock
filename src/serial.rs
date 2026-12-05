@@ -8,6 +8,8 @@
 //! * `printer[:PAPER]`    a character printer: output is laid out on pages
 //!                        (Letter unless PAPER names another size) and printed
 //!                        through the print pipeline when the host goes quiet
+//! * `4045[:PAPER]`       a Xerox 4045 Laser CP in Diablo 630 emulation
+//!                        (ViewPoint's Local Character Printing 630)
 //!
 //! All sockets are non-blocking; the machine polls the link from its
 //! emulation loop.
@@ -22,6 +24,7 @@ pub enum Link {
     Connect { addr: String, stream: Option<TcpStream>, retry_at: Instant },
     File(std::fs::File),
     Printer(crate::print::text::TextPrinter),
+    Laser(crate::print::diablo::DiabloPrinter),
 }
 
 impl Link {
@@ -38,9 +41,9 @@ impl Link {
                 _ => Err(format!("expected connect:HOST:PORT, got '{s}'")),
             },
             Some(("file", p)) if !p.is_empty() => Ok(()),
-            Some(("printer", p)) => crate::print::Paper::by_name(p).map(|_| ()).ok_or_else(|| format!("unknown paper size in '{s}'")),
-            None if s.eq_ignore_ascii_case("printer") => Ok(()),
-            _ => Err(format!("expected none, listen:PORT, connect:HOST:PORT, file:PATH or printer[:PAPER], got '{s}'")),
+            Some(("printer" | "4045", p)) => crate::print::Paper::by_name(p).map(|_| ()).ok_or_else(|| format!("unknown paper size in '{s}'")),
+            None if s.eq_ignore_ascii_case("printer") || s == "4045" => Ok(()),
+            _ => Err(format!("expected none, listen:PORT, connect:HOST:PORT, file:PATH, printer[:PAPER] or 4045[:PAPER], got '{s}'")),
         }
     }
 
@@ -49,6 +52,10 @@ impl Link {
         let s = spec.trim();
         if s.is_empty() || s.eq_ignore_ascii_case("none") {
             return Ok(Link::None);
+        }
+        if s == "4045" || s.starts_with("4045:") {
+            let paper = s.split_once(':').and_then(|(_, p)| crate::print::Paper::by_name(p)).unwrap_or(crate::print::Paper::LETTER);
+            return Ok(Link::Laser(crate::print::diablo::DiabloPrinter::new("4045 Laser CP", paper)));
         }
         if s.eq_ignore_ascii_case("printer") || s.to_ascii_lowercase().starts_with("printer:") {
             let paper = s.split_once(':').and_then(|(_, p)| crate::print::Paper::by_name(p)).unwrap_or(crate::print::Paper::LETTER);
@@ -117,6 +124,10 @@ impl Link {
             p.write(data);
             return;
         }
+        if let Link::Laser(p) = self {
+            p.write(data);
+            return;
+        }
         let failed = match self.stream() {
             Some(s) => s.write_all(data).is_err(),
             None => false,
@@ -131,6 +142,10 @@ impl Link {
         if let Link::Printer(p) = self {
             p.poll();
             return Vec::new();
+        }
+        if let Link::Laser(p) = self {
+            p.poll();
+            return p.take_replies(max.max(1));
         }
         let mut buf = vec![0u8; max.max(1)];
         let r = match self.stream() {

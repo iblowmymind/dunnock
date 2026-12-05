@@ -61,9 +61,11 @@ pub fn write(job: &Job) -> Vec<u8> {
     let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", page_id(i))).collect();
     w.obj(2, format!("<< /Type /Pages /Kids [{}] /Count {n} >>", kids.join(" ")).as_bytes());
     w.obj(3, b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>");
+    let bold_id = page_id(n);
+    w.obj(bold_id, b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold /Encoding /WinAnsiEncoding >>");
     for (i, page) in job.pages.iter().enumerate() {
         let (pid, cid, iid) = (page_id(i), page_id(i) + 1, page_id(i) + 2);
-        let mut resources = String::from("/Font << /F1 3 0 R >>");
+        let mut resources = format!("/Font << /F1 3 0 R /F2 {bold_id} 0 R >>");
         let content = match page {
             Page::Raster { width, height, dpi, bits } => {
                 let (sw, sh) = (*width as f32 * 72.0 / dpi, *height as f32 * 72.0 / dpi);
@@ -76,6 +78,25 @@ pub fn write(job: &Job) -> Vec<u8> {
                 );
                 resources.push_str(&format!(" /XObject << /Im1 {iid} 0 R >>"));
                 format!("q {sw:.3} 0 0 {sh:.3} 0 {y:.3} cm /Im1 Do Q")
+            }
+            Page::Glyphs { glyphs } => {
+                let mut s = String::from("BT\n");
+                let mut font = (0u8, 0.0f32);
+                for g in glyphs.iter().filter(|g| g.ch != ' ') {
+                    let f = if g.bold { 2 } else { 1 };
+                    if font != (f, g.size) {
+                        s.push_str(&format!("/F{f} {:.2} Tf\n", g.size));
+                        font = (f, g.size);
+                    }
+                    s.push_str(&format!("1 0 0 1 {:.2} {:.2} Tm {} Tj\n", g.x, ph - g.y, pdf_string(&g.ch.to_string())));
+                }
+                s.push_str("ET\n");
+                for g in glyphs.iter().filter(|g| g.underline) {
+                    let uy = ph - g.y - g.size * 0.15;
+                    s.push_str(&format!("{:.2} w {:.2} {uy:.2} m {:.2} {uy:.2} l S\n", g.size * 0.06, g.x, g.x + g.size * 0.6));
+                }
+                w.obj(iid, b"null");
+                s
             }
             Page::Text { lines, cpi, lpi } => {
                 // Courier is 0.6 em wide.

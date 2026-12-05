@@ -124,7 +124,7 @@ mode = offset                # host (host local time), offset, fixed
 offset = -28y                # signed y mo d h m s; -28y keeps weekdays (Y2K)
 date_time = 1987-12-04 10:00:00   # used by mode = fixed
 [serial]
-rs232 = listen:2323          # RS232C (6085 port A; 8010 comm option): none, printer[:PAPER], listen:PORT, connect:HOST:PORT, file:PATH
+rs232 = listen:2323          # RS232C (6085 port A; 8010 comm option): none, printer[:PAPER], 4045[:PAPER], listen:PORT, connect:HOST:PORT, file:PATH
 dce = printer                # 6085 DCE port (8274 channel B, the local printer port): same choices
 [6085]
 disk_type = auto             # or a key from --list-disk-types
@@ -149,7 +149,12 @@ dumped EEPROM image instead.
 **Printing.** Every emulated printer feeds one pipeline: a serial port set to
 `printer` (or `printer:A4`, `printer:Legal`, ...) acts as a draft or
 daisy-wheel printer (the 8010's draft printer on its RS232C port, the 6085's
-local draft and character printers on the DCE port). Its pages become a PDF
+local draft and character printers on the DCE port). `4045` (or
+`4045:A4`, ...) is a Xerox 4045 Laser CP on its serial interface in Diablo 630
+emulation, the printer ViewPoint's Local Character Printing 630 drives: it
+places characters by position (HMI/VMI, half-line feeds, absolute tabs,
+overstrikes) with underline and bold, answers the 630's ETX/ACK handshake and
+status requests, and understands the 4045's job commands.  Pages become a PDF
 at the job's paper size, and the system print dialog opens (macOS, Windows),
 where the user prints it or saves it as a PDF; the temporary PDF is deleted
 afterwards. Where there is no system print dialog (Linux, headless runs) the
