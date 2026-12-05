@@ -120,6 +120,9 @@ pub struct I8272 {
     present_cyl: u8,
     st0: u8,
     reset_senses: u8,
+    /// The last command executed (for logging).
+    last_cmd: [u8; 9],
+    last_cmd_len: usize,
     seek_pending: bool,
     no_media: bool,
     srt_hut: u8,
@@ -212,6 +215,8 @@ impl I8272 {
             present_cyl: 0,
             st0: 0,
             reset_senses: 0,
+            last_cmd: [0; 9],
+            last_cmd_len: 0,
             seek_pending: false,
             no_media: false,
             srt_hut: 0,
@@ -257,7 +262,7 @@ impl I8272 {
     /// The INT pin (slave 8259 IR4; raise on its rising edge).
     /// The last command's bytes and its result bytes (for logging).
     pub fn last_command(&self) -> (&[u8], &[u8]) {
-        (&self.cmd[..self.cmd_len.min(9)], &self.result[..self.res_len.min(7)])
+        (&self.last_cmd[..self.last_cmd_len.min(9)], &self.result[..self.res_len.min(7)])
     }
 
     pub fn interrupt(&self) -> bool {
@@ -390,6 +395,14 @@ impl I8272 {
     fn execute(&mut self, dma: Option<&mut dyn FdcDma>) {
         let op = self.cmd[0] & 0x1F;
         self.command_count += 1;
+        self.last_cmd = self.cmd;
+        self.last_cmd_len = self.cmd_len;
+        // The ready-change statuses a reset leaves are reported only until
+        // the host issues another command (Xerox's floppy handler specifies
+        // and recalibrates before its single Sense Interrupt Status).
+        if op != 0x08 {
+            self.reset_senses = 0;
+        }
         let unit = self.cmd[1] & 3;
         let head = (self.cmd[1] >> 2) & 1;
 
