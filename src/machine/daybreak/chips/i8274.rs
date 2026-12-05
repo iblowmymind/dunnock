@@ -12,9 +12,11 @@
 
 use std::collections::VecDeque;
 
-/// Time to send one character. Shorter than a real line's (about 1 ms at
-/// 9600 baud): the host end takes characters as fast as they come.
-const TX_CHAR_NS: u64 = 50_000;
+/// Time to send one character: ten bits at 9600 baud. The IOP's handlers
+/// count on it: the 6085's PC-emulation UART handler checks RR0 right after
+/// its end-of-interrupt and, if the next character's interrupt is already
+/// pending there, leaves the 8259's in-service bit set.
+const TX_CHAR_NS: u64 = 1_041_667;
 
 #[derive(Clone, Debug, Default)]
 pub struct Channel {

@@ -38,6 +38,10 @@ enum Esc {
     Merge,
 }
 
+/// Where print position (0, 0) lands on the sheet, in points: a quarter
+/// inch in from the top and left edges, outside the laser's unprintable border.
+const PAGE_OFFSET: f32 = 18.0;
+
 pub struct DiabloPrinter {
     name: String,
     pub paper: Paper,
@@ -141,9 +145,9 @@ impl DiabloPrinter {
         if c != ' ' {
             let size = self.hmi.max(1) as f32;
             self.glyphs.push(Glyph {
-                x: self.x as f32 * 0.6,
+                x: PAGE_OFFSET + self.x as f32 * 0.6,
                 // Baseline: the line's top plus most of a line of 12-point type.
-                y: self.y as f32 * 1.5 + size * 0.8,
+                y: PAGE_OFFSET + self.y as f32 * 1.5 + size * 0.8,
                 ch: c,
                 size,
                 bold: self.bold,
@@ -151,7 +155,7 @@ impl DiabloPrinter {
             });
         } else if self.underline {
             let size = self.hmi.max(1) as f32;
-            self.glyphs.push(Glyph { x: self.x as f32 * 0.6, y: self.y as f32 * 1.5 + size * 0.8, ch: ' ', size, bold: false, underline: true });
+            self.glyphs.push(Glyph { x: PAGE_OFFSET + self.x as f32 * 0.6, y: PAGE_OFFSET + self.y as f32 * 1.5 + size * 0.8, ch: ' ', size, bold: false, underline: true });
         }
         self.advance();
         if let Some(r) = self.right {
@@ -372,9 +376,9 @@ mod tests {
         assert_eq!(job.pages.len(), 2);
         let g = glyphs(&job.pages[0]);
         assert_eq!(g.len(), 4);
-        assert_eq!((g[0].ch, g[0].x), ('A', 0.0));
-        assert!(g[1].ch == 'B' && (g[1].x - 7.2).abs() < 1e-3);
-        assert!(g[2].ch == 'C' && g[2].underline && g[2].x == 0.0);
+        assert_eq!((g[0].ch, g[0].x), ('A', PAGE_OFFSET));
+        assert!(g[1].ch == 'B' && (g[1].x - PAGE_OFFSET - 7.2).abs() < 1e-3);
+        assert!(g[2].ch == 'C' && g[2].underline && g[2].x == PAGE_OFFSET);
         assert!(g[3].ch == 'D' && g[3].bold && g[3].y > g[2].y);
         assert_eq!(glyphs(&job.pages[1]).len(), 4);
     }
