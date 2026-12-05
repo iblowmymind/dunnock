@@ -31,6 +31,12 @@ use std::path::Path;
 const ROOT_PAGE: usize = 0;
 const BAD_PAGE_TABLE: usize = 1;
 const SDD_PAGE: usize = 14;
+/// Pilot 15's physical volume root: version 7, room for (5 - 1) pages of
+/// bad page numbers and (5 - 1) pages, less a 4-word header, of data-lost
+/// page numbers (long words).
+const PV15_VERSION: u16 = 7;
+const PV15_MAX_BAD_PAGES: u16 = 4 * 256 / 2;
+const PV15_MAX_DATA_LOST: u16 = (4 * 256 - 4) / 2;
 
 /// The self-describing-disk record's word 2 and word 8 for the drive types
 /// they have been measured on (Offline Diagnostics 2.0.2 Format Rigid Disk).
@@ -97,13 +103,31 @@ pub fn diag_formatted(t: &DriveType, host_id: u64, sequence: u32, labelless: boo
     let mut vol_label = [0u16; LABEL_WORDS];
     vol_label[..5].copy_from_slice(&uid);
     vol_label[7] = 1;
-    // Pilot 15 keeps no label information at all: every page, the volume's
-    // own included, carries only its page number.
-    let root_label = if labelless { free_label(ROOT_PAGE, true) } else { label_bytes(vol_label) };
-    d.write(ROOT_PAGE, &root, Some(&root_label));
-    vol_label[5] = 1;
-    let bpt_label = if labelless { free_label(BAD_PAGE_TABLE, true) } else { label_bytes(vol_label) };
-    d.write(BAD_PAGE_TABLE, &[0u8; SECTOR_BYTES], Some(&bpt_label));
+    if labelless {
+        // Pilot 15 (6085-2) keeps no label information (every page carries
+        // only its page number) and its physical volume is version 7
+        // (PhysicalVolumeFormat.mesa, 15-May-86): a 5-page root (descriptor
+        // plus bad page list) at page 0 and the same descriptor again, with a
+        // data-lost list, at the page after the drive's initial microcode
+        // (cylinder 0, last head, sector 0; DiskHeadLabeledDukeA.mesa
+        // GetDriveInfo). Pilot accepts the volume when both copies agree
+        // (PhysicalVolumeImplB.mesa CompareDuplicateAndMainPVRootPages).
+        put_words(&mut root, 1, &[PV15_VERSION, 3]);
+        put_words(&mut root, 72, &[PV15_MAX_BAD_PAGES, 0, 0, 0, PV15_MAX_DATA_LOST, 0]);
+        let dup = if t.heads > 2 { (t.heads as usize - 1) * t.sectors as usize } else { t.sectors as usize };
+        d.write(ROOT_PAGE, &root, Some(&free_label(ROOT_PAGE, true)));
+        d.write(dup, &root, Some(&free_label(dup, true)));
+        let mut lost = [0u8; SECTOR_BYTES];
+        put_words(&mut lost, 0, &[0, 0, PV15_MAX_DATA_LOST, 0]);
+        for i in 1..5 {
+            d.write(ROOT_PAGE + i, &[0u8; SECTOR_BYTES], Some(&free_label(ROOT_PAGE + i, true)));
+            d.write(dup + i, if i == 1 { &lost } else { &[0u8; SECTOR_BYTES] }, Some(&free_label(dup + i, true)));
+        }
+    } else {
+        d.write(ROOT_PAGE, &root, Some(&label_bytes(vol_label)));
+        vol_label[5] = 1;
+        d.write(BAD_PAGE_TABLE, &[0u8; SECTOR_BYTES], Some(&label_bytes(vol_label)));
+    }
 
     // Self-describing disk record.
     {

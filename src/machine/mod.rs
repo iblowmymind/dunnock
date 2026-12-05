@@ -171,7 +171,7 @@ pub fn new_disk(model: Model, kind: &str, path: &std::path::Path, host_id: u64) 
             let duke = model == Model::Duke;
             let mut d = daybreak::format::diag_formatted(t, host_id, seq, duke, path);
             d.save().map_err(|e| e.to_string())?;
-            Ok(format!("{} {} pack, formatted with physical volume RD0{}", if duke { "6085-2" } else { "6085" }, t.label, if duke { " (Pilot 15 free labels)" } else { "" }))
+            Ok(if duke { format!("6085-2 {} pack, formatted for Pilot 15 (labelless, no volume yet)", t.label) } else { format!("6085 {} pack, formatted with physical volume RD0", t.label) })
         }
     }
 }
