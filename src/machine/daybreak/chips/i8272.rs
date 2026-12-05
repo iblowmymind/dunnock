@@ -119,11 +119,13 @@ pub struct I8272 {
     int: bool,
     present_cyl: u8,
     st0: u8,
-    reset_senses: u8,
+    /// Per drive: the status Sense Interrupt Status reports next (a reset
+    /// leaves a ready change, C0h + unit, on every drive; a finished seek or
+    /// recalibrate replaces its drive's with seek end).
+    pending: [Option<u8>; 4],
     /// The last command executed (for logging).
     last_cmd: [u8; 9],
     last_cmd_len: usize,
-    seek_pending: bool,
     no_media: bool,
     srt_hut: u8,
     hlt_nd: u8,
@@ -214,10 +216,9 @@ impl I8272 {
             int: false,
             present_cyl: 0,
             st0: 0,
-            reset_senses: 0,
+            pending: [None; 4],
             last_cmd: [0; 9],
             last_cmd_len: 0,
-            seek_pending: false,
             no_media: false,
             srt_hut: 0,
             hlt_nd: 0,
@@ -253,8 +254,7 @@ impl I8272 {
         self.exec.clear();
         self.exec_idx = 0;
         self.present_cyl = 0;
-        self.reset_senses = 4;
-        self.seek_pending = false;
+        self.pending = [Some(0xC0), Some(0xC1), Some(0xC2), Some(0xC3)];
         self.due_ns = None;
         self.int = true;
     }
@@ -397,12 +397,6 @@ impl I8272 {
         self.command_count += 1;
         self.last_cmd = self.cmd;
         self.last_cmd_len = self.cmd_len;
-        // The ready-change statuses a reset leaves are reported only until
-        // the host issues another command (Xerox's floppy handler specifies
-        // and recalibrates before its single Sense Interrupt Status).
-        if op != 0x08 {
-            self.reset_senses = 0;
-        }
         let unit = self.cmd[1] & 3;
         let head = (self.cmd[1] >> 2) & 1;
 
@@ -437,15 +431,9 @@ impl I8272 {
             }
             0x08 => {
                 self.int = false;
-                if self.reset_senses > 0 {
-                    self.result[0] = 0xC0 | (4 - self.reset_senses);
-                    self.result[1] = 0;
-                    self.reset_senses -= 1;
-                    self.start_result(2);
-                } else if self.seek_pending {
-                    self.result[0] = self.st0;
-                    self.result[1] = self.present_cyl;
-                    self.seek_pending = false;
+                if let Some(unit) = (0..4).find(|&u| self.pending[u].is_some()) {
+                    self.result[0] = self.pending[unit].take().unwrap();
+                    self.result[1] = if unit == 0 { self.present_cyl } else { 0 };
                     self.start_result(2);
                 } else {
                     self.result[0] = 0x80;
@@ -778,7 +766,7 @@ impl I8272 {
     /// the steps (SPECIFY's step rate) and the head settling time.
     fn seek_done(&mut self, steps: u64) {
         if !self.timed {
-            self.seek_pending = true;
+            self.pending[(self.st0 & 3) as usize] = Some(self.st0);
             self.int = true;
             return;
         }
@@ -795,7 +783,7 @@ impl I8272 {
             if now >= t {
                 self.due_ns = None;
                 if self.due_is_seek {
-                    self.seek_pending = true;
+                    self.pending[(self.st0 & 3) as usize] = Some(self.st0);
                 } else if self.phase == Phase::Waiting {
                     self.start_result(7);
                 }
@@ -900,6 +888,22 @@ mod tests {
         cmd(&mut f, &[0x03, 0xDF, 0x02], None);
         assert_eq!(f.specify(), (0xDF, 0x02));
         assert_eq!(f.read_main_status(), MSR_RQM);
+    }
+
+    #[test]
+    fn recalibrate_after_reset_keeps_other_drives_ready_changes() {
+        // Xerox's IOP floppy handler resets, specifies and recalibrates
+        // before sensing: drive 0 reports seek end, the others their ready
+        // changes (the PC emulation relies on a two-byte result there).
+        let mut f = I8272::new();
+        f.set_disk(Some(disk()));
+        f.reset();
+        cmd(&mut f, &[0x03, 0xDF, 0x02], None);
+        cmd(&mut f, &[0x07, 0x00], None);
+        cmd(&mut f, &[0x08], None);
+        assert_eq!(results(&mut f), vec![0x20, 0]);
+        cmd(&mut f, &[0x08], None);
+        assert_eq!(results(&mut f), vec![0xC1, 0]);
     }
 
     #[test]
