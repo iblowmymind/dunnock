@@ -109,13 +109,34 @@ like a retryable error and the boot stopped at MP 0201.)
 
 **Open problem.**  Lisp then starts (MP 1188, display enabled) and stops at
 MP **9321**, "Unknown UFN: attempt to execute an unimplemented opcode ...
-often a microcode bug": a CP emulation gap still to be found.  The opcode
-history (`DUNNOCK_OPHIST=60`) shows a `RETURN` (10h) followed by opcode 00
-at the return address: Lisp returns into a page of zeros.  At that point
-about 6,870 virtual pages are mapped and the rest of the 9,908-page sysout
-is vacant (map at real 40000h, vacant = 0060h), yet no page-fault disk I/O
-happens after Lisp starts, so the next thing to check is how a vacant
-page reaches the microcode's fault path on an instruction fetch.
+often a microcode bug".  What is known (traced with the switches below):
+
+* The loader is right: every resident virtual page holds the file page the
+  sysout's page map (PMT at file page 6F3h, PMP from 6FBh; the interface
+  page is file page 2) assigns to it.
+* A `RETURN` goes to the frame's saved pc and lands on a 00 byte.  That pc
+  was saved wrong by the caller's `FN0`: the call executed at virtual
+  page 1440h, one page past the function header at 14:3F48, and saved
+  pc 0Ch instead of 20Ch - exactly one page short.
+* The call microcode (uPC 291) reads the code page from U register 22h,
+  which still holds the old page.  U22 is written only by some of the four
+  exits (2d0/2d8/2da/2df) of the shared page-cross handler (12f..bee,
+  414): the fetch crossing into a new page arrives with link 0 = A (the
+  refill dispatch's page-cross bit included, as Darkstar and Doovke latch
+  it) and takes 2da, which updates R6 but not U22; a jump back across a
+  page arrives with link F and takes 2df, which writes U22.  Latching the
+  link without that bit sends the fetch crossing to 2d8 and loops, and
+  latching all links without their modifiers fails earlier (MP 9016), so
+  the link latch is probably right and the stale U22 has another cause.
+
+Debug switches used (all off unless set): `DUNNOCK_OPHIST=N` (last N
+opcode dispatches with the IB word address), `DUNNOCK_MAPHIST` (last 400
+`Map<-` references with the entry read), `DUNNOCK_FLAGHIST` (map-flag
+dispatches), `DUNNOCK_UTRACE` (last 150 microinstructions, printed at the
+first opcode 00 or at `DUNNOCK_UTRACE_AT=addr`), `DUNNOCK_WATCH=addr,...`
+(CP writes to real word addresses; `DUNNOCK_WATCH_VAL=v` dumps the trace
+when that value is written), `DUNNOCK_DUMP_CS=path` (control store at
+exit), `DUNNOCK_DUMP_MEM=sec:path` and the console `dumpmem PATH`.
 
 ## Smalltalk-80 DV6 (1186, Dec 1987)
 

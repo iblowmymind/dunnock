@@ -1141,8 +1141,29 @@ impl Machine for Daybreak {
     fn shutdown(&mut self) {
         if let Some(h) = &self.cp.op_hist {
             eprintln!("last {} opcode dispatches (uPC: opcode):", h.len());
-            for (i, (pc, op)) in h.iter().enumerate() {
-                eprint!("{pc:03x}:{op:02x}{}", if i % 16 == 15 { "\n" } else { " " });
+            for (i, (pc, op, ib)) in h.iter().enumerate() {
+                eprint!("{pc:03x}:{op:02x}@{ib:05x}{}", if i % 8 == 7 { "\n" } else { " " });
+            }
+            eprintln!();
+        }
+        if let Ok(p) = std::env::var("DUNNOCK_DUMP_CS") {
+            let mut out = Vec::new();
+            for w in &self.cs.words {
+                out.extend_from_slice(&w.to_le_bytes());
+            }
+            let _ = std::fs::write(p, out);
+        }
+        if let Some(h) = &self.cp.map_hist {
+            eprintln!("last {} Map<- references (uPC vpage=entry):", h.len());
+            for (i, (pc, va, e)) in h.iter().enumerate() {
+                eprint!("{pc:03x}:{va:05x}={e:04x}{}", if i % 8 == 7 { "\n" } else { " " });
+            }
+            eprintln!();
+        }
+        if let Some(h) = &self.cp.flag_hist {
+            eprintln!("last {} map-flag dispatches (uPC kind xbus; kind 0 XRefBr 1 XwdDisp 2 XWtOKDisp):", h.len());
+            for (i, (pc, k, x, va)) in h.iter().enumerate() {
+                eprint!("{pc:03x}:{k}:{x:04x}@{va:05x}{}", if i % 8 == 7 { "\n" } else { " " });
             }
             eprintln!();
         }

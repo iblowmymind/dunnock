@@ -173,7 +173,23 @@ pub struct DaybreakCp {
     pub instructions: u64,
     /// Recent macro-opcode dispatches (DUNNOCK_OPHIST=N): (uPC of the
     /// dispatching microinstruction, opcode byte).
-    pub op_hist: Option<std::collections::VecDeque<(u16, u8)>>,
+    pub op_hist: Option<std::collections::VecDeque<(u16, u8, u32)>>,
+    /// DUNNOCK_UTRACE: the last 150 microinstructions (uPC, pc16, X, Y),
+    /// printed when opcode 00 is first dispatched.
+    pub utrace: Option<std::collections::VecDeque<(u16, bool, u16, u16, u64, u32)>>,
+    /// DUNNOCK_WATCH=hexaddr[,hexaddr]: report CP writes to these real word addresses.
+    watch: Vec<u32>,
+    /// DUNNOCK_UTRACE_AT=hexaddr: print the micro trace at the IB load from this real address.
+    utrace_at: Option<u32>,
+    /// Real word address of the last instruction-buffer load (for op_hist).
+    last_ib_mar: u32,
+    /// DUNNOCK_FLAGHIST=N: the last N map-flag dispatches (uPC, kind, X bus):
+    /// kind 0 XRefBr, 1 XwdDisp, 2 XWtOKDisp (YIODisp).
+    pub flag_hist: Option<std::collections::VecDeque<(u16, u8, u16, u32)>>,
+    /// DUNNOCK_MAPHIST: the last 400 `Map<-` references (uPC, virtual page, entry).
+    pub map_hist: Option<std::collections::VecDeque<(u16, u32, u16)>>,
+    /// The virtual page of the last `Map<-` (for flag_hist).
+    last_map_va: u32,
     op_hist_len: usize,
     /// Microinstruction address histogram (DUNNOCK_UPC_HIST).
     pub upc_hist: Option<Vec<u64>>,
@@ -215,6 +231,13 @@ impl DaybreakCp {
             mint: false,
             mint_pending: None,
             op_hist: std::env::var("DUNNOCK_OPHIST").ok().map(|_| std::collections::VecDeque::new()),
+            flag_hist: std::env::var("DUNNOCK_FLAGHIST").ok().map(|_| std::collections::VecDeque::new()),
+            last_map_va: 0,
+            last_ib_mar: 0,
+            utrace_at: std::env::var("DUNNOCK_UTRACE_AT").ok().and_then(|v| u32::from_str_radix(v.trim(), 16).ok()),
+            watch: std::env::var("DUNNOCK_WATCH").map(|v| v.split(',').filter_map(|a| u32::from_str_radix(a.trim(), 16).ok()).collect()).unwrap_or_default(),
+            utrace: std::env::var("DUNNOCK_UTRACE").ok().map(|_| std::collections::VecDeque::new()),
+            map_hist: std::env::var("DUNNOCK_MAPHIST").ok().map(|_| std::collections::VecDeque::new()),
             op_hist_len: std::env::var("DUNNOCK_OPHIST").ok().and_then(|v| v.parse().ok()).unwrap_or(200),
             mint_delay_clocks: std::env::var("DUNNOCK_MINT_DELAY").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
             timer_int: false,
@@ -471,6 +494,15 @@ impl DaybreakCp {
                     if m.load_map {
                         let va = ((self.rh[m.rb as usize] as u32) << 16) | self.ybus as u32;
                         self.mar = ((self.map_base & 0xf) << 16) | ((va >> 8) & 0xffff);
+                        self.last_map_va = va >> 8;
+                        if self.map_hist.is_some() {
+                            let e = mem.read(self.mar);
+                            let h = self.map_hist.as_mut().unwrap();
+                            if h.len() >= 400 {
+                                h.pop_front();
+                            }
+                            h.push_back((self.tpc, va >> 8, e));
+                        }
                     } else {
                         let hi = if m.afn | 3 == crate::cp::micro::func::R_OR_S { b_old & 0xff00 } else { !b_old & 0xff00 };
                         let splice = (self.ybus & 0x00ff) | hi;
@@ -492,6 +524,22 @@ impl DaybreakCp {
                         self.pit_write(self.ybus);
                         self.io_ref_pending = false;
                     } else if !page_cross_cancel {
+                        if !self.watch.is_empty() && self.watch.contains(&self.mar) {
+                            let last: Vec<String> = self.op_hist.as_ref().map(|h| h.iter().rev().take(6).map(|(p, o, a)| format!("{p:03x}:{o:02x}@{a:05x}")).collect()).unwrap_or_default();
+                            eprintln!("WATCH write {:05x} <- {:04x} at uPC {:03x} (instr {}) recent ops {:?}", self.mar, self.ybus, self.tpc, self.instructions, last);
+                            if std::env::var("DUNNOCK_WATCH_VAL").ok().and_then(|v| u16::from_str_radix(v.trim(), 16).ok()) == Some(self.ybus) {
+                                if let Some(t) = &self.utrace {
+                                    for (i, (pc, p, x, y, _, a)) in t.iter().enumerate() {
+                                        eprint!("{pc:03x}:{}:{x:04x}:{y:04x}@{a:05x}{}", *p as u8, if i % 6 == 5 { "\n" } else { " " });
+                                    }
+                                    eprintln!();
+                                    for (pc, _, _, _, w, _) in t.iter().rev().take(30) {
+                                        let d = crate::cp::micro::MicroOp::decode(*w);
+                                        eprintln!("{pc:03x}: rA{} rB{} asrc{} afn{} aD{} cin{} ensu{} mem{} fSy{} fSz{} fX{:x} fY{:x} fZ{:x} inia {:03x} su_r{} su_w{} uaddr{:02x}", d.ra, d.rb, d.asrc, d.afn, d.ad, d.cin as u8, d.ensu as u8, d.mem as u8, d.fsy, d.fsz, d.fx, d.fy, d.fz, d.inia, d.su_read as u8, d.su_write as u8, d.uaddr);
+                                    }
+                                }
+                            }
+                        }
                         mem.write(self.mar, self.ybus);
                     }
                 }
@@ -508,6 +556,20 @@ impl DaybreakCp {
         }
 
         if m.fsy == fsy::DISP_BR {
+            if let Some(h) = self.flag_hist.as_mut() {
+                let kind = match m.fy {
+                    fyd::XREF_BR => Some(0),
+                    fyd::XWD_DISP => Some(1),
+                    fyd::YIO_DISP => Some(2),
+                    _ => None,
+                };
+                if let Some(k) = kind {
+                    if h.len() >= 400 {
+                        h.pop_front();
+                    }
+                    h.push_back((self.tpc, k, self.xbus, self.last_map_va));
+                }
+            }
             let b = match m.fy {
                 fyd::NEG_BR => self.alu.neg as u16,
                 fyd::ZERO_BR => self.alu.zero as u16,
@@ -566,7 +628,23 @@ impl DaybreakCp {
                                 if h.len() >= self.op_hist_len {
                                     h.pop_front();
                                 }
-                                h.push_back((self.tpc, self.ib_front));
+                                h.push_back((self.tpc, self.ib_front, self.last_ib_mar));
+                            }
+                            if self.ib_front == 0 {
+                                if let Some(t) = self.utrace.take() {
+                                    eprintln!("microinstructions before opcode 00 at IB word {:05x} (uPC pc16 X Y):", self.last_ib_mar);
+                                    for (i, (pc, p, x, y, _, a)) in t.iter().enumerate() {
+                                        eprint!("{pc:03x}:{}:{x:04x}:{y:04x}@{a:05x}{}", *p as u8, if i % 6 == 5 { "\n" } else { " " });
+                                    }
+                                    eprintln!();
+                                    let mut seen = std::collections::BTreeSet::new();
+                                    for (pc, _, _, _, w, _) in t.iter().rev().take(40) {
+                                        if seen.insert(*pc) {
+                                            let d = crate::cp::micro::MicroOp::decode(*w);
+                                            eprintln!("{pc:03x}: rA{} rB{} asrc{} afn{} aD{} cin{} mem{} fSy{} fSz{} fX{:x} fY{:x} fZ{:x} inia {:03x}", d.ra, d.rb, d.asrc, d.afn, d.ad, d.cin as u8, d.mem as u8, d.fsy, d.fsz, d.fx, d.fy, d.fz, d.inia);
+                                        }
+                                    }
+                                }
                             }
                             self.ib_front = self.ib[(self.ib_ptr as usize) & 1];
                             self.ib_ptr = self.ib_ptr.dec();
@@ -575,6 +653,21 @@ impl DaybreakCp {
                 }
                 0x6 => {
                     // LoadIB
+                    self.last_ib_mar = self.mar;
+                    if self.utrace_at == Some(self.mar) {
+                        self.utrace_at = None;
+                        if let Some(t) = &self.utrace {
+                            eprintln!("microinstructions before the IB load from {:05x} (uPC pc16 X Y @MAR):", self.mar);
+                            for (i, (pc, p, x, y, _, a)) in t.iter().enumerate() {
+                                eprint!("{pc:03x}:{}:{x:04x}:{y:04x}@{a:05x}{}", *p as u8, if i % 6 == 5 { "\n" } else { " " });
+                            }
+                            eprintln!();
+                            for (pc, _, _, _, w, _) in t.iter().rev().take(14) {
+                                let d = crate::cp::micro::MicroOp::decode(*w);
+                                eprintln!("{pc:03x}: rA{} rB{} asrc{} afn{} aD{} cin{} ensu{} mem{} fSy{} fSz{} fX{:x} fY{:x} fZ{:x} inia {:03x} su_r{} su_w{} uaddr{:02x}", d.ra, d.rb, d.asrc, d.afn, d.ad, d.cin as u8, d.ensu as u8, d.mem as u8, d.fsy, d.fsz, d.fx, d.fy, d.fz, d.inia, d.su_read as u8, d.su_write as u8, d.uaddr);
+                            }
+                        }
+                    }
                     if m.load_ibptr1 {
                         if self.ib_ptr != IbState::Empty {
                             self.ib[0] = (self.xbus >> 8) as u8;
@@ -684,6 +777,12 @@ impl DaybreakCp {
             NiaMod::IbDispatch => (m.inia & 0xf0f) | nia_modifier,
             NiaMod::IbRefillTrap => (m.inia & 0x0ff) | nia_modifier,
         };
+        if let Some(t) = self.utrace.as_mut() {
+            if t.len() >= 150 {
+                t.pop_front();
+            }
+            t.push_back((self.tpc, self.pc16, self.xbus, self.ybus, m.word, self.mar));
+        }
         self.tpc = nia;
 
         // IB-empty errors trap to 0 at the start of the next click ("the trap always
