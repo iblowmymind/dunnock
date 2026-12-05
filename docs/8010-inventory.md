@@ -97,8 +97,8 @@ Dunnock files: `src/machine/dandelion/{cp,devices,disk,display,ethernet,fdc,iopd
 | Ethernet controller | 10 Mbit/s; EOData/EIData/EOCtl/EICtl/EStatus/EStrobe; 16-word FIFO; CRC; 9.6 us IPG; 51.2 us defer; loopback; half-duplex buffer | HWREF p. 5; SCH-OPT sheets 1-10; Notes/Ethernet.txt | emulated (`ethernet.rs`; loopback by delay hack; no underrun/collision timing) |
 | Transceiver | 50 ohm coax, 2.5 m tap spacing, 500 m segment | ESVC p. 1-5..1-7 | n/a (pcap / NetHub link) |
 | LSEP controller | one-word ping-pong video buffer + UART + baud generator, Raven microcode, ports 90-97 | HWREF p. 5; SCH-OPT sheets 11-14; SYSDEFS | partial: PCtl wake chain (`--print-server`), no UART/video shifter |
-| RS232C / RS366 | Z80A-SIO/2 + RS366 dialer register at 98-9C, RST6.5 | SCH-OPT sheets 15-17; SYSDEFS; PSVC Tag 3 | missing |
-| Character printer port | 8251A at 88/89 (Diablo 630 / TTY); Lear Siegler terminal | HWREF p. 4 | partial (`Usart` as maintenance TTY output) |
+| RS232C / RS366 | Z80A-SIO/2 + RS366 dialer register at 98-9C, RST6.5 | SCH-OPT sheets 15-17; SYSDEFS; PSVC Tag 3 | partial: Z80-SIO channel A (RS232C) linked to the host by `[serial] rs232`, interrupts on RST6.5 while a link is set; RS366 dialer missing |
+| Character printer port | 8251A at 88/89 (Diablo 630 / TTY); Lear Siegler terminal | HWREF p. 4 | emulated: 8251 output goes to `[serial] dce` (default a draft printer feeding the PDF print pipeline) and the headless console |
 | Magnetic tape controller | task-1 device, `POData`/`PCtl`; chapter "to be added" | HWREF p. 36, 92 | missing |
 | Parallel port | CPE-FP board only | PSVC Tag 27 | missing |
 
@@ -126,7 +126,7 @@ Dunnock files: `src/machine/dandelion/{cp,devices,disk,display,ethernet,fdc,iopd
 Source MPC (1,400 entries), PSVC ch. 6. 0000-0010 AltBoot selection; 0060-0099 floppy pre-boot tests; 0100-0299 load sequence (100-135 phase 0, 150-185 phase 1, 200-240 rigid phase 2, 249-285 floppy phase 2); 0300-0399 boot diagnostics; 0400-0499 EI utility diagnostics; 0500-0599 IOP operational software; 0600-0699 EI memory diagnostics; 0700-0799 EI disk microcode diagnostics; 0800-0899 PI printer diagnostics; 0900-0999 Pilot/Mesa (CP OS software execution); 1000-1199 / 1300-1499 / 1600-1799 EI disk Mesa for 10 / 42 / 29 MB; 2000-2190 server terminal on-line diagnostics; 3000-3886 floppy on-line; 4200-4203 Ethernet; 4500-4598 RS232C/RS366; 5500-5558 LSEP; 7000-7004 applications; 7500-7503 file check; 8000 running; 9000-9951 Lisp. Dunnock's 8010 front-end shows the code in the status line (`mp_code`). Example: 0323/0007 = RTC test failure (emulation speed).
 
 ## 12. Most important gaps in Dunnock (ordered by likely impact)
-1. ~~No RST5.5/RST6.5~~ RST5.5 now follows CPAttn (Dec 2026); RST6.5 awaits an RS232C board. [I]
+1. ~~No RST5.5/RST6.5~~ RST5.5 follows CPAttn and RST6.5 the RS232C SIO (Dec 2026). [I]
 2. **SA4008 (29 MB) and Trident (80/300 MB) disks** and the **extended 10-click round**: cannot run installations that boot from those drives; images in `bitsavers/bits/Xerox/8010` for 29 MB machines would need the SA4000 28-sector format (Darkstar format fixes 16 sectors, 5325 words/track). [I]
 3. **CPE / `Bank<-` (16K control store), DES, parallel port** and **memory above 768 KW**: needed for the XSIS 1108/1109 and Cedar-style configurations. [S/I]
 4. **Option board**: RS232C/RS366 (Communication server), LSEP (print server hardware beyond the wake chain), Alto PPI/Burdock, mag tape. [S]
