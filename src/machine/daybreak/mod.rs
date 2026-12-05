@@ -1130,7 +1130,8 @@ impl Daybreak {
             Escape => "STOP",
             Delete => "DELETE",
             RAlt => "EXPAND",
-            LAlt => "KEYBOARD\n(META)",
+            LAlt => "META",
+            LCtrl | RCtrl => "KEYBOARD\n(CTRL)",
             Right => "OPEN\n(HELP)",
             Left => "PROPS\n(EDIT)",
             Up => "COPY",
@@ -1184,7 +1185,8 @@ impl Daybreak {
             Escape => 84,             // STOP
             Delete => 85,             // DELETE
             RAlt => 63,               // DEFINE/EXPAND ("EXPAND")
-            LAlt => 46,               // KEYBOARD ("META (ALT)")
+            LAlt => 46,               // META (the 1186's left Alt)
+            LCtrl | RCtrl => 58,      // KEYBOARD: Ctrl in PC Emulation (pcetrain: <KEYBOARD> = Ctrl)
             Right => 93,              // OPEN ("HELP")
             Left => 94,               // PROPS ("EDIT")
             Up => 89,                 // COPY

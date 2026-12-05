@@ -251,7 +251,8 @@ board: the IOP's accesses, the PC's traps and IN results),
 | Esc | STOP | STOP |
 | `` ` `` (left of 1) | ESC (a symbol key on the 6085) | `` ` `` |
 | Backspace / Delete | BACK SPACE / DELETE | BACK SPACE / DELETE |
-| Right Alt / Left Alt | DEFINE/EXPAND (EXPAND) / KEYBOARD (META (ALT)) | DEFN/EXPAND / KEYBOARD |
+| Right Alt / Left Alt | DEFINE/EXPAND (EXPAND) / META (ALT) | DEFN/EXPAND / KEYBOARD |
+| Ctrl | KEYBOARD (station 58; Ctrl under PC Emulation) | – |
 | → ← ↑ ↓ | OPEN (HELP), PROPS (EDIT), COPY, MOVE | OPEN, PROPS, COPY, MOVE |
 | PgUp / PgDn / End / Home | FIND / SAME / SKIP/NEXT (NEXT) / UNDO | FIND / SAME / SKIP/NEXT / UNDO |
 | Tab, Caps Lock, Return | TAB, LOCK, RETURN | TAB, LOCK, RETURN |
