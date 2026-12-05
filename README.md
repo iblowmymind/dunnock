@@ -134,6 +134,8 @@ memory = 3.7                 # 1.1 1.6 2.1 2.6 3.2 3.7 (MB)
 display_large = true         # 19" (false = 15")
 keyboard = us
 boot_device = rigid
+pc_board = true              # PC Emulation option board
+option1 = none               # lp (LPO) or sp (SPO, which also needs control_store = 8k)
 ...
 ```
 
