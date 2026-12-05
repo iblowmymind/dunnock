@@ -66,6 +66,10 @@ pub trait Machine: Send {
     fn raw_key(&mut self, _code: u8, _down: bool) {}
     /// Write the machine's memories to PATH.* files (debugging aid).
     fn dump_memory(&mut self, _path: &str) {}
+    /// Debugging: `len` bytes of the I/O processor's address space at `addr`.
+    fn peek(&mut self, _addr: u32, _len: usize) -> Vec<u8> {
+        Vec::new()
+    }
     fn mouse_move(&mut self, dx: i32, dy: i32);
     /// Absolute pointer position in framebuffer coordinates, for machines whose
     /// guest software can be steered to it; default falls back to relative motion.

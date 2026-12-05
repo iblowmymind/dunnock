@@ -31,6 +31,8 @@ pub enum Command {
     ScanState(u8, bool),
     /// Write the machine's memories to PATH.* (`dumpmem PATH`).
     DumpMemory(String),
+    /// `peek SEG:OFF LEN` or `peek ADDR LEN` (hex): IOP memory, printed.
+    Peek(u32, usize),
     Screenshot(String),
     Mouse(i32, i32),
     Click(crate::input::MouseButton),
@@ -58,6 +60,16 @@ pub fn parse(line: &str) -> Option<Command> {
         "keyup" if !arg.is_empty() => Command::KeyState(arg.to_string(), false),
         "scan" => Command::Scan(arg.parse().ok()?),
         "dumpmem" if !arg.is_empty() => Command::DumpMemory(arg.to_string()),
+        "peek" => {
+            let mut it = arg.split_whitespace();
+            let a = it.next()?;
+            let addr = match a.split_once(':') {
+                Some((s, o)) => (u32::from_str_radix(s, 16).ok()? << 4) + u32::from_str_radix(o, 16).ok()?,
+                None => u32::from_str_radix(a, 16).ok()?,
+            };
+            let len = it.next().and_then(|l| usize::from_str_radix(l, 16).ok()).unwrap_or(0x40);
+            Command::Peek(addr, len)
+        }
         "scandown" => Command::ScanState(arg.parse().ok()?, true),
         "scanup" => Command::ScanState(arg.parse().ok()?, false),
         "screenshot" | "shot" if !arg.is_empty() => Command::Screenshot(arg.to_string()),
@@ -225,6 +237,13 @@ pub fn apply(m: &mut dyn Machine, c: Command) -> bool {
         }
         Command::Reset => m.reset(),
         Command::DumpMemory(p) => m.dump_memory(&p),
+        Command::Peek(addr, len) => {
+            let bytes = m.peek(addr, len);
+            for (i, row) in bytes.chunks(16).enumerate() {
+                let hex: Vec<String> = row.iter().map(|b| format!("{b:02x}")).collect();
+                eprintln!("{:05x}: {}", addr as usize + i * 16, hex.join(" "));
+            }
+        }
         Command::Status => eprintln!("[{:8.1}s] {}", m.now_ns() as f64 / 1e9, m.status()),
         Command::Quit => return false,
         Command::EndOfInput => {}

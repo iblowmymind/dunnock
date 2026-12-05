@@ -864,7 +864,7 @@ impl Daybreak {
             if self.watch_pcs.contains(&pc) {
                 let sp = ((self.iop.sregs[2] as u32) << 4) + self.iop.regs[4] as u32;
                 let st: Vec<String> = (0..6).map(|i| format!("{:04x}", self.io.mem.read8(sp + 2 * i) as u16 | (self.io.mem.read8(sp + 2 * i + 1) as u16) << 8)).collect();
-                eprintln!("[{:.4}s] PC {pc:05x} AX={:04x} BX={:04x} CX={:04x} DX={:04x} DI={:04x} stack {}", self.now_ns as f64 / 1e9, self.iop.regs[0], self.iop.regs[3], self.iop.regs[1], self.iop.regs[2], self.iop.regs[7], st.join(" "));
+                eprintln!("[{:.4}s] PC {pc:05x} AX={:04x} BX={:04x} CX={:04x} DX={:04x} DI={:04x} ES={:04x} DS={:04x} stack {}", self.now_ns as f64 / 1e9, self.iop.regs[0], self.iop.regs[3], self.iop.regs[1], self.iop.regs[2], self.iop.regs[7], self.iop.sregs[0], self.iop.sregs[3], st.join(" "));
             }
         }
         if self.io.pce.log {
@@ -1238,6 +1238,10 @@ impl Machine for Daybreak {
         if let Some(c) = Self::key_code(key) {
             self.keys.push_back((0, if down { c } else { c | KEY_UP }));
         }
+    }
+
+    fn peek(&mut self, addr: u32, len: usize) -> Vec<u8> {
+        (0..len as u32).map(|i| self.io.mem.read8(addr + i)).collect()
     }
 
     fn dump_memory(&mut self, p: &str) {
