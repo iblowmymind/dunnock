@@ -943,6 +943,21 @@ impl App {
                 }
             }
         });
+        ui.add_space(6.0);
+        ui.heading("Laser printer option");
+        ui.horizontal(|ui| {
+            ui.label("Board:");
+            let cur = sys.laser_option();
+            egui::ComboBox::from_id_salt("laser").width(300.0).selected_text(cur.label()).show_ui(ui, |ui| {
+                for o in sysconfig::LaserOption::ALL {
+                    if ui.selectable_label(cur == o, o.label()).clicked() {
+                        sys.set_laser_option(o);
+                    }
+                }
+            });
+        })
+        .response
+        .on_hover_text("The LPO and SPO are mutually exclusive. The SPO needs the 8K control store, so choosing it sets that too.");
         let mut group = "";
         for f in FIELDS {
             if f.group != group {
@@ -980,6 +995,7 @@ impl App {
                 }
             });
         }
+        sys.normalize();
         ui.add_space(6.0);
         ui.heading("RAM bad pages");
         ui.horizontal(|ui| {

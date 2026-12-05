@@ -259,7 +259,80 @@ pub fn checksum(words: &[u16]) -> u16 {
     c as u16
 }
 
+/// The laser printer option fitted in the universal option slots: the
+/// LPO drives a 4045 laser printer, the SPO a 4045 and a scanner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaserOption {
+    None,
+    Lpo,
+    Spo,
+}
+
+impl LaserOption {
+    pub const ALL: [LaserOption; 3] = [LaserOption::None, LaserOption::Lpo, LaserOption::Spo];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LaserOption::None => "None",
+            LaserOption::Lpo => "LPO: 4045 laser printer",
+            LaserOption::Spo => "SPO: 4045 laser printer and scanner",
+        }
+    }
+}
+
+const OPTION_SLOTS: [&str; 3] = ["option1", "option2", "option3"];
+
+fn field_by_key(key: &str) -> &'static Field {
+    FIELDS.iter().find(|f| f.key == key).expect("field")
+}
+
 impl SysConfig {
+    /// The LPO or SPO board in the option slots (an SPO wins if both are
+    /// described: they are mutually exclusive).
+    pub fn laser_option(&self) -> LaserOption {
+        let kinds: Vec<u16> = OPTION_SLOTS.iter().map(|k| self.field(field_by_key(k))).collect();
+        if kinds.contains(&2) {
+            LaserOption::Spo
+        } else if kinds.contains(&1) {
+            LaserOption::Lpo
+        } else {
+            LaserOption::None
+        }
+    }
+
+    /// Fit `opt` in option slot 1 (and clear LP/SP from the other slots).
+    /// The SPO needs the 8K control store.
+    pub fn set_laser_option(&mut self, opt: LaserOption) {
+        for k in OPTION_SLOTS {
+            let f = field_by_key(k);
+            if matches!(self.field(f), 1 | 2) {
+                self.set_field(f, 0);
+            }
+        }
+        let code = match opt {
+            LaserOption::None => return,
+            LaserOption::Lpo => 1,
+            LaserOption::Spo => 2,
+        };
+        self.set_field(field_by_key("option1"), code);
+        self.normalize();
+    }
+
+    /// Enforce the hardware rules: one of LPO and SPO at most (the SPO
+    /// wins), and an SPO forces the 8K control store.
+    pub fn normalize(&mut self) {
+        let opt = self.laser_option();
+        if opt == LaserOption::Spo {
+            for k in OPTION_SLOTS {
+                let f = field_by_key(k);
+                if self.field(f) == 1 {
+                    self.set_field(f, 0);
+                }
+            }
+            self.set_field(field_by_key("control_store"), 2);
+        }
+    }
+
     pub fn get(&self, word: usize) -> u16 {
         self.words[word - 1]
     }
@@ -481,6 +554,22 @@ impl SysConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spo_excludes_lpo_and_forces_8k() {
+        let mut c = SysConfig::default();
+        c.set("control_store", "4k").unwrap();
+        c.set_laser_option(LaserOption::Lpo);
+        assert_eq!(c.laser_option(), LaserOption::Lpo);
+        assert_eq!(c.field_text(field_by_key("control_store")), "4k");
+        c.set("option2", "sp").unwrap();
+        c.normalize();
+        assert_eq!(c.laser_option(), LaserOption::Spo);
+        assert_eq!(c.field_text(field_by_key("option1")), "none");
+        assert_eq!(c.field_text(field_by_key("control_store")), "8k");
+        c.set_laser_option(LaserOption::None);
+        assert_eq!(c.laser_option(), LaserOption::None);
+    }
 
     #[test]
     fn checksum_matches_dumped_eeproms() {

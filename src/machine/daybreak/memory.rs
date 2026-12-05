@@ -123,6 +123,33 @@ impl IopMemory {
         }
     }
 
+    /// Main-memory index of PC address `a` (PC option board): the PC's 1 MB
+    /// is eight 128 KB windows mapped by E010h-E017h.
+    #[inline]
+    fn pc_translate(&self, a: u32) -> Option<usize> {
+        let reg = self.map[((a >> 17) & 7) as usize];
+        if reg == NIL_MAP {
+            return None;
+        }
+        let i = ((((reg & 0x7f) as usize) << 17) | (a as usize & 0x1ffff)) & (self.dram.len() - 1);
+        (i < self.top).then_some(i)
+    }
+
+    #[inline]
+    pub fn pc_read8(&self, a: u32) -> u8 {
+        match self.pc_translate(a & 0xfffff) {
+            Some(i) => self.dram[i],
+            None => 0xff,
+        }
+    }
+
+    #[inline]
+    pub fn pc_write8(&mut self, a: u32, v: u8) {
+        if let Some(i) = self.pc_translate(a & 0xfffff) {
+            self.dram[i] = v;
+        }
+    }
+
     #[inline]
     pub fn read8(&self, a: u32) -> u8 {
         let a = a & 0xfffff;

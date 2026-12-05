@@ -9,6 +9,7 @@ pub mod cp;
 pub mod display;
 pub mod format;
 pub mod memory;
+pub mod pce;
 pub mod rdc;
 pub mod sysconfig;
 
@@ -46,6 +47,8 @@ const KEY_UP: u8 = 0x80;
 /// Everything the 80186 reaches over its buses.
 pub struct Io {
     pub mem: IopMemory,
+    /// The PC Emulation option board (when the configuration fits one).
+    pub pce: pce::PceBoard,
     pub pic_master: I8259,
     pub pic_slave: I8259,
     pub pic_options: I8259,
@@ -235,6 +238,51 @@ impl EnetMemory for EnetMem<'_> {
     }
 }
 
+/// The PC option board's 80186 on the shared bus: memory through map
+/// registers E010h-E017h, every I/O instruction trapped to the IOP.
+struct PcBus<'a> {
+    io: &'a mut Io,
+}
+
+impl Bus186 for PcBus<'_> {
+    #[inline]
+    fn mem_read8(&mut self, a: u32) -> u8 {
+        self.io.mem.pc_read8(a)
+    }
+    #[inline]
+    fn mem_write8(&mut self, a: u32, v: u8) {
+        if (0xb0000..0xc0000).contains(&a) {
+            self.io.pce.display_write(a);
+        }
+        self.io.mem.pc_write8(a, v)
+    }
+    fn io_read8(&mut self, port: u16) -> u8 {
+        self.io.pce.trap(pce::Trap { port, is_in: true, word: false, data: 0 });
+        0xff
+    }
+    fn io_write8(&mut self, port: u16, v: u8) {
+        // A byte on an odd port travels on the high data lane.
+        let data = if port & 1 != 0 { (v as u16) << 8 } else { v as u16 };
+        self.io.pce.trap(pce::Trap { port, is_in: false, word: false, data });
+    }
+    fn io_read16(&mut self, port: u16) -> u16 {
+        self.io.pce.trap(pce::Trap { port, is_in: true, word: true, data: 0 });
+        0xffff
+    }
+    fn io_write16(&mut self, port: u16, v: u16) {
+        self.io.pce.trap(pce::Trap { port, is_in: false, word: true, data: v });
+    }
+    fn cascade_ack(&mut self, pin: usize) -> u8 {
+        let pic = &mut self.io.pce.pic;
+        match (pin, pic.has_pending()) {
+            (0, Some(line)) => pic.acknowledge(line),
+            // Spurious: the 8259 answers with its IR7 vector.
+            (0, None) => pic.vector_base().wrapping_add(7),
+            _ => 12 + (pin as u8 & 1),
+        }
+    }
+}
+
 struct IopBus<'a> {
     io: &'a mut Io,
     cp: &'a mut DaybreakCp,
@@ -304,9 +352,15 @@ impl IopBus<'_> {
                 0
             }
             0xa0 => 0,
+            0xf0..=0xff => {
+                if port & 0x08 != 0 {
+                    io.pce.allow_pc(io.now_s, io.trace_pc);
+                }
+                0
+            }
             // The expansion channel (option slot C5): no PCO, LPO or SPO
             // board is fitted, so nothing drives the data bus.
-            0x100..=0x1ff => 0xff,
+            0x100..=0x1ff => io.pce.read(port, io.now_s, io.trace_pc),
             // Memory status registers of MCC #1-#3 (MCC #3 only with an MEB).
             0xed20..=0xed25 => {
                 let m = ((port - 0xed20) / 2) as usize;
@@ -352,6 +406,10 @@ impl IopBus<'_> {
         }
         if Rdc::handles(port) {
             io.rdc.write(port, v as u16, &mut io.mem);
+            return;
+        }
+        if (0x100..=0x1ff).contains(&port) {
+            io.pce.write(port, v, io.now_s, io.trace_pc);
             return;
         }
         match port {
@@ -412,12 +470,17 @@ impl IopBus<'_> {
                 if v & 0x04 != 0 && io.prev_reset & 0x04 == 0 {
                     io.fdc.reset();
                 }
+                if (v ^ io.prev_reset) & 0x80 != 0 {
+                    io.pce.note(if v & 0x80 == 0 { "reset asserted" } else { "reset released" }, io.now_s);
+                    io.pce.set_reset(v & 0x80 == 0);
+                }
                 if (v ^ io.prev_reset) & 0x40 != 0 {
                     self.cp.set_reset(v & 0x40 == 0);
                 }
                 io.prev_reset = v;
             }
             0xc1 => io.reset_bits((io.reset_reg & 0x00ff) | (v as u16) << 8),
+            0xf0..=0xff if port & 0x08 != 0 => io.pce.allow_pc(io.now_s, io.trace_pc),
             0xb0 => {
                 io.cs_reg = (io.cs_reg & 0xff00) | v as u16;
                 self.cp.write_cs_reg(io.cs_reg);
@@ -454,6 +517,11 @@ impl Bus186 for IopBus<'_> {
             return self.io.rdc.read(port) as u16;
         }
         if (0xf0..=0xff).contains(&port) {
+            // Arbiter commands decode address bits: 02h HoldIOP, 04h AllowRDC,
+            // 08h AllowPC (the kernel's idle loop reads FCh = both).
+            if port & 0x08 != 0 {
+                self.io.pce.allow_pc(self.io.now_s, self.io.trace_pc);
+            }
             return 0;
         }
         match port {
@@ -507,6 +575,8 @@ impl Bus186 for IopBus<'_> {
 
 pub struct Daybreak {
     pub iop: I80186,
+    /// The PC option board's 80186 (runs only while it owns the bus).
+    pub pc: I80186,
     pub cp: DaybreakCp,
     pub cs: ControlStore,
     pub io: Io,
@@ -573,6 +643,7 @@ impl Daybreak {
         let link = crate::net::open_link(&cfg.network_spec(), mac);
         let mut io = Io {
             mem,
+            pce: pce::PceBoard::new(false),
             pic_master: I8259::new(),
             pic_slave: I8259::new(),
             pic_options: I8259::new(),
@@ -614,6 +685,7 @@ impl Daybreak {
         };
         // The rigid disk: a new pack takes the configured drive type.
         let mut sys = cfg.daybreak.clone();
+        sys.normalize();
         if let Some(hd) = &cfg.hard_disk {
             let (c, h, s) = sys.disk_geometry();
             let configured = sysconfig::drive_type_for(rdc::Geometry { cylinders: c as usize, heads: h as usize, sectors: s as usize }, Some(sys.get(sysconfig::word::DISK_CODE)));
@@ -647,6 +719,8 @@ impl Daybreak {
         // (or less) than the EEPROM tells the software.
         let fitted = cfg.installed_memory.unwrap_or_else(|| sys.field(mem_field));
         io.mem.top = memory::installed_bytes(fitted).min(io.mem.dram.len());
+        let pc_field = sysconfig::FIELDS.iter().find(|f| f.key == "pc_board").unwrap();
+        io.pce = pce::PceBoard::new(sys.flag(pc_field));
         let large = sysconfig::FIELDS.iter().find(|f| f.key == "display_large").unwrap();
         io.display.type_size = (io.display.type_size & !1) | (!sys.flag(large)) as u8;
         // Control store: 1 = 4K, 2 = 8K, 3 = 16K (6085-2).
@@ -666,6 +740,11 @@ impl Daybreak {
         iop.reset();
         let mut m = Daybreak {
             iop,
+            pc: {
+                let mut pc = I80186::new();
+                pc.reset();
+                pc
+            },
             cp: DaybreakCp::new(),
             cs: {
                 let mut cs = ControlStore::default();
@@ -724,6 +803,40 @@ impl Daybreak {
         Ok(m)
     }
 
+    /// One instruction of the PC option board's 80186, which owns the bus
+    /// while the IOP waits in its AllowPC read. An I/O instruction ends its
+    /// turn: the cycle is latched for the IOP (master IR7), and an IN is
+    /// completed by an NMI when the PC next runs.
+    fn step_pc(&mut self) -> u32 {
+        let int0 = self.io.pce.pic.has_pending().is_some();
+        self.pc.set_int_pin(0, int0);
+        let clocks = {
+            let mut bus = PcBus { io: &mut self.io };
+            self.pc.step(&mut bus)
+        };
+        // The IOP's own timers keep counting while it is held.
+        self.iop.tick_peripherals(clocks);
+        if let Some(t) = self.io.pce.trapped.take() {
+            self.io.pce.running = false;
+            if t.is_in {
+                self.pc.raise_nmi();
+            }
+            self.io.pic_master.raise_irq(7);
+            if self.io.pce.log && self.io.pce.traps < 2000 {
+                eprintln!(
+                    "{:12.6}s PC {:05x} trap {} {:04x}{} {:04x}",
+                    self.now_ns as f64 / 1e9,
+                    self.pc.pc(),
+                    if t.is_in { "IN " } else { "OUT" },
+                    t.port,
+                    if t.word { "w" } else { " " },
+                    t.data
+                );
+            }
+        }
+        clocks
+    }
+
     /// One IOP instruction plus the CP cycles and device time it covers.
     #[inline]
     pub fn step(&mut self) -> u32 {
@@ -735,6 +848,10 @@ impl Daybreak {
                 eprintln!("[{:.4}s] PC {pc:05x} AX={:04x} BX={:04x} CX={:04x} DX={:04x} DI={:04x} stack {}", self.now_ns as f64 / 1e9, self.iop.regs[0], self.iop.regs[3], self.iop.regs[1], self.iop.regs[2], self.iop.regs[7], st.join(" "));
             }
         }
+        if self.io.pce.log {
+            self.io.trace_pc = self.iop.pc();
+            self.io.now_s = self.now_ns as f64 / 1e9;
+        }
         if let Some(t) = self.trace_from {
             if self.now_ns >= t {
                 self.io.trace_io = true;
@@ -745,7 +862,13 @@ impl Daybreak {
         self.io.dma_src = ((pcb.peek16(0xc2) as u32 & 0xf) << 16) | pcb.peek16(0xc0) as u32;
         self.io.dma_dst = ((pcb.peek16(0xc6) as u32 & 0xf) << 16) | pcb.peek16(0xc4) as u32;
         self.io.dma_count = pcb.peek16(0xc8);
-        let clocks = {
+        if self.io.pce.reset_cpu {
+            self.io.pce.reset_cpu = false;
+            self.pc.reset();
+        }
+        let clocks = if self.io.pce.running {
+            self.step_pc()
+        } else {
             let mut bus = IopBus { io: &mut self.io, cp: &mut self.cp, cs: &mut self.cs };
             self.iop.step(&mut bus)
         };
@@ -786,6 +909,13 @@ impl Daybreak {
             }
         }
         io.sync_irqs(&self.iop.pcb);
+        if io.pce.fitted {
+            io.pce.tick(self.now_ns);
+            // Any pending IOP interrupt takes the bus back from the PC.
+            if io.pce.running && (io.pic_master.has_pending().is_some() || io.pce.in_reset) {
+                io.pce.running = false;
+            }
+        }
         self.cp.advance_pit(clocks);
         {
             let mut mem = CpMemory { top: self.io.mem.top, ram: &mut self.io.mem.dram, parity: &mut self.io.mem.parity };
