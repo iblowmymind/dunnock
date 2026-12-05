@@ -25,8 +25,8 @@ Hardware notes, inventories and the emulation status of each machine are in
 [docs/](docs/): `8010-hardware.md`, `8010-inventory.md`,
 `8010-darkstar-gaps.md`, `6085-hardware.md`, `6085-inventory.md`,
 `6085-emulation-status.md`, `6085-configuration.md`, `6085-rigid-disks.md`,
-`6085-software.md` (installing ViewPoint and Medley), `6085-II.md` and
-`sources.md`.
+`6085-software.md` (installing ViewPoint and Medley), `6085-pce.md` (the PC
+Emulation option board), `6085-II.md` and `sources.md`.
 
 ### What is emulated
 
