@@ -40,3 +40,23 @@ jobs:
       - run: cargo test --locked --release --all-targets --jobs 2
       - name: Headless build (no GUI)
         run: cargo build --locked --release --no-default-features --jobs 2
+
+  build:
+    name: Build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # The platform code (print dialogs, native menus) only compiles here.
+      - run: cargo build --locked --release --bin dunnock --jobs 2

@@ -577,6 +577,8 @@ pub struct Daybreak {
     pub iop: I80186,
     /// The PC option board's 80186 (runs only while it owns the bus).
     pub pc: I80186,
+    /// The PC's last trapped IN, until it resumes (for the log).
+    pc_pending_in: Option<pce::Trap>,
     pub cp: DaybreakCp,
     pub cs: ControlStore,
     pub io: Io,
@@ -745,6 +747,7 @@ impl Daybreak {
                 pc.reset();
                 pc
             },
+            pc_pending_in: None,
             cp: DaybreakCp::new(),
             cs: {
                 let mut cs = ControlStore::default();
@@ -808,6 +811,13 @@ impl Daybreak {
     /// turn: the cycle is latched for the IOP (master IR7), and an IN is
     /// completed by an NMI when the PC next runs.
     fn step_pc(&mut self) -> u32 {
+        if let Some(t) = self.pc_pending_in.take() {
+            // The IOP's answer, in the BIOS mailbox at F000:D004 (D006 = FFh: word).
+            let m = |a: u32| self.io.mem.pc_read8(a);
+            let v = m(0xfd004) as u16 | (m(0xfd005) as u16) << 8;
+            let word = m(0xfd006) == 0xff;
+            eprintln!("{:12.6}s PC IN  {:04x} = {}", self.now_ns as f64 / 1e9, t.port, if word { format!("{v:04x}") } else { format!("{:02x}", v & 0xff) });
+        }
         let int0 = self.io.pce.pic.has_pending().is_some();
         self.pc.set_int_pin(0, int0);
         let clocks = {
@@ -820,9 +830,12 @@ impl Daybreak {
             self.io.pce.running = false;
             if t.is_in {
                 self.pc.raise_nmi();
+                if self.io.pce.log && !matches!(t.port, 0x20 | 0x61) {
+                    self.pc_pending_in = Some(t);
+                }
             }
             self.io.pic_master.raise_irq(7);
-            if self.io.pce.log && self.io.pce.traps < 2000 {
+            if self.io.pce.log && !matches!(t.port, 0x20 | 0x61) && self.io.pce.traps < 200_000 {
                 eprintln!(
                     "{:12.6}s PC {:05x} trap {} {:04x}{} {:04x}",
                     self.now_ns as f64 / 1e9,
