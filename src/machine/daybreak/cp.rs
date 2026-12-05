@@ -533,12 +533,12 @@ impl DaybreakCp {
 
         let b_old = self.alu.r[m.rb as usize];
         let a_old = self.alu.r[m.ra as usize];
-        let mar_cycle = m.mar_map_mdr && self.cycle == 1 && !m.load_map && !self.io_ref_pending;
-        let (sr, ss) = if mar_cycle { self.alu.sources(&m, self.xbus) } else { (0, 0) };
-        self.ybus = self.alu.exec(&m, self.xbus, cin, false);
-        if mar_cycle && self.splice_flags {
-            self.alu.splice_flags(&m, sr, ss);
-        }
+        // During MAR<- the upper 2901 slices run the forced function aF|3 on
+        // (0, B), as on the Dandelion: the upper byte of F (and of a register
+        // written from it) is B's or its complement, and the carry comes from
+        // those slices.  Lisp's CAR/CDR depend on both.
+        let mar_cycle = m.mar_map_mdr && self.cycle == 1 && !m.load_map && !self.io_ref_pending && self.splice_flags;
+        self.ybus = self.alu.exec(&m, self.xbus, cin, mar_cycle);
 
         let page_cross_cancel = self.page_cross;
         self.page_cross = false;

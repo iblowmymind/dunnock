@@ -125,10 +125,26 @@ an interrupt source of its own: it feeds the IBDisp divert and `MesaIntBr`,
 shows as bit 2 (X[13]) of `<-IntStat` and is cleared by reading IntStat.
 Pilot's microcode uses it too (once per boot).
 
-**Open problem.**  With that fixed, Lisp runs for minutes and draws its
-screen, but the screen contents are garbled and it stops at MP **9305**
-("Invalid address": a pointer that does not refer to allocated virtual
-memory).
+**MAR<- and the forced upper slices.**  Lisp then stopped at MP **9305**
+("Invalid address").  A `CDR` (uPC 45e..4a8) took the "indirect" path for
+a cell whose cdr code was 79h, which means "the cdr is held in the cell at
+page offset F2h", and dereferenced the car.  The CDR microcode separates
+code 0 from codes 1..7Fh with a `CarryBr` on a MAR<- instruction (a27), and
+then rebuilds the holder cell's offset from a register that the same MAR<-
+wrote.  Both depend on the Dandelion's MAR<- rule, which the Daybreak
+shares: the upper byte of the ALU (slices 2 and 3) runs the forced function
+aF|3 on (0, B), so the upper byte of F, and of any register written from
+it, is B's (or ~B's), and the carry is those slices' carry.  Dunnock already
+formed the address that way but let the register write and the carry come
+from the ordinary ALU result.  Pilot never depends on either.  Also: with
+the RAMA destination the address comes from the A register (Y = A), which
+the CAR/CDR code uses to address the cell from one register while writing
+another.
+
+With these, Medley 1.1 (12-Jan-89) boots to the Exec and asks for the name
+of a system init file:
+
+![Medley on the emulated 6085](img/6085-medley.png)
 
 Debug switches used (all off unless set): `DUNNOCK_OPHIST=N` (last N
 opcode dispatches with the IB word address), `DUNNOCK_MAPHIST` (last 400
@@ -140,7 +156,11 @@ when that value is written), `DUNNOCK_DUMP_CS=path` (control store at
 exit), `DUNNOCK_UTRACE_UPC=upc:instr` (register trace from the first time
 that uPC runs after that instruction count: the 60 instructions before and
 `DUNNOCK_UTRACE_AFTER=n` after), `DUNNOCK_UWATCH=22,2b[:instr]` (writes to
-those U registers), `DUNNOCK_DUMP_MEM=sec:path` and the console `dumpmem PATH`.
+those U registers), `DUNNOCK_OPCOUNT` (macro-opcode counts at
+exit), `DUNNOCK_MAPWATCH=vpage` (the first `Map<-` reference to a page, with
+recent opcodes and microinstructions), `DUNNOCK_FEAT=path` (every
+microinstruction situation met: cycle, memory op, ALU destination and
+function, special functions, IB state), `DUNNOCK_DUMP_MEM=sec:path` and the console `dumpmem PATH`.
 
 ## Smalltalk-80 DV6 (1186, Dec 1987)
 

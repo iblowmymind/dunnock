@@ -52,41 +52,6 @@ fn overflow_not_xor(r: u32, s: u32, cin: bool) -> bool {
 }
 
 impl Alu {
-    /// The R and S operands `m` selects, with D input `d`.
-    pub fn sources(&self, m: &MicroOp, d: u16) -> (u32, u32) {
-        let ra = self.r[m.ra as usize] as u32;
-        let rb = self.r[m.rb as usize] as u32;
-        let q = self.q as u32;
-        let d = d as u32;
-        match m.asrc {
-            src::AQ => (ra, q),
-            src::AB => (ra, rb),
-            src::ZQ => (0, q),
-            src::ZB => (0, rb),
-            src::ZA => (0, ra),
-            src::DA => (d, ra),
-            src::DQ => (d, q),
-            _ => (d, 0),
-        }
-    }
-
-    /// The Daybreak's MAR<-: its upper slices run the forced function aF|3
-    /// as on the Dandelion, so the carry and overflow seen by the next
-    /// branch come from them, fed by the low byte's page carry.  (The
-    /// address itself is formed by the processor.)  `r`, `s` are the
-    /// operands from `sources` before the instruction ran.
-    pub fn splice_flags(&mut self, m: &MicroOp, r: u32, s: u32) {
-        if m.afn | 3 == func::R_OR_S {
-            let mid = carry_or(r >> 8, s >> 8, self.pg_carry);
-            self.carry = carry_or(r >> 12, s >> 12, mid);
-            self.overflow = self.carry;
-        } else {
-            let mid = carry_not_xor(r >> 8, s >> 8, self.pg_carry);
-            self.carry = carry_not_xor(r >> 12, s >> 12, mid);
-            self.overflow = overflow_not_xor(r >> 12, s >> 12, mid);
-        }
-    }
-
     /// Run the ALU for microinstruction `m` with D input `d`.
     ///
     /// `mar_splice` selects the DLion's MAR<- behaviour: the upper byte of F is

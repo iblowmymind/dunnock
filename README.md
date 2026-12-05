@@ -16,7 +16,7 @@ a configuration file.
 | Machine | State |
 |---|---|
 | 8010 Dandelion | Boots ViewPoint from rigid disk to the desktop, passes the power-on diagnostics (including the RTC test), boots the 8" installer floppy; Interlisp-D and XDE packs boot as well. |
-| 6085 Daybreak | Installs ViewPoint 2.0 from its floppies and boots it from the rigid disk to the desktop's Workstation Administration window; runs the boot ROM's self-tests and boot-icon selection (15" and 19" monitors), the Offline Diagnostics (including the System Configuration Utility and the rigid disk Formatter), and the Medley 1.1 installer and Lisp System Tool (Tajo 12.3), which loads the Lisp sysout from its 15 floppies (booting that Lisp volume does not work yet); installs and runs XSIS Smalltalk-80 DV6 under XDE/Tajo (see [docs/6085-software.md](docs/6085-software.md)). |
+| 6085 Daybreak | Installs ViewPoint 2.0 from its floppies and boots it from the rigid disk to the desktop's Workstation Administration window; runs the boot ROM's self-tests and boot-icon selection (15" and 19" monitors), the Offline Diagnostics (including the System Configuration Utility and the rigid disk Formatter), and the Medley 1.1 installer and Lisp System Tool (Tajo 12.3), which loads the Lisp sysout from its 15 floppies, and boots that Lisp volume to the Medley Exec; installs and runs XSIS Smalltalk-80 DV6 under XDE/Tajo (see [docs/6085-software.md](docs/6085-software.md)). |
 | 6085-II Duke | Reserved; see [docs/6085-II.md](docs/6085-II.md) for what is known. |
 
 ![ViewPoint 2.0 on the emulated 6085](docs/img/6085-viewpoint-2.0.png)
