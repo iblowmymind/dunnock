@@ -152,7 +152,7 @@ impl Dandelion {
     pub fn new(cfg: &Config) -> io::Result<Dandelion> {
         let rom_dir = cfg.rom_dir.join("8010");
         let rom = load_proms(&rom_dir).or_else(|_| load_proms(&cfg.rom_dir))?;
-        let kw = cfg.memory_kw.clamp(128, 768);
+        let kw = cfg.memory_kw.clamp(128, crate::config::MAX_MEMORY_KW);
         let link = crate::net::open_link(&cfg.network_spec(), cfg.host_mac());
         let mut dev = Devices::new(
             memory::Memory::new(kw),
@@ -187,6 +187,8 @@ impl Dandelion {
         }
         let mut m = Dandelion { iop: I8085::new(), cp: DlionCp::new(), dev, iop_debt: 0, floppy_wp: cfg.floppy_write_protect, trace_from: std::env::var("DUNNOCK_TRACE_PORTS").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| (s * 1e9) as u64) };
         m.cp.print_server = cfg.print_server;
+        m.cp.banks = (cfg.control_store_kw / 4).clamp(1, 4);
+        m.cp.rh_mask = if kw > 1024 { 0x1f } else { 0xf };
         m.start_events();
         Ok(m)
     }

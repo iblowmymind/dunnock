@@ -737,6 +737,7 @@ impl App {
             || e.tod_offset != self.cfg.tod_offset
             || e.tod_date_time != self.cfg.tod_date_time
             || e.print_server != self.cfg.print_server
+            || e.control_store_kw != self.cfg.control_store_kw
             || e.fast_disks != self.cfg.fast_disks
             || e.installed_memory != self.cfg.installed_memory;
         let model_changed = e.model != self.cfg.model;
@@ -769,8 +770,17 @@ impl App {
             if self.edit.model == Model::Dandelion {
                 ui.label("Memory size:");
                 egui::ComboBox::from_id_salt("mem").selected_text(format!("{}KW", self.edit.memory_kw)).show_ui(ui, |ui| {
-                    for kw in (128..=768).step_by(128) {
-                        ui.selectable_value(&mut self.edit.memory_kw, kw, format!("{kw}KW"));
+                    for kw in (128..=crate::config::MAX_MEMORY_KW).step_by(128) {
+                        let label = if kw > 768 { format!("{kw}KW (XSIS 1108)") } else { format!("{kw}KW") };
+                        ui.selectable_value(&mut self.edit.memory_kw, kw, label);
+                    }
+                });
+                ui.end_row();
+                ui.label("Control store:");
+                egui::ComboBox::from_id_salt("cs").selected_text(format!("{}K", self.edit.control_store_kw)).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.edit.control_store_kw, 4, "4K (standard CP)");
+                    for kw in [8, 12, 16] {
+                        ui.selectable_value(&mut self.edit.control_store_kw, kw, format!("{kw}K (extended CP)"));
                     }
                 });
                 ui.end_row();

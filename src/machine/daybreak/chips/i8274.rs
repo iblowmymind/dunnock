@@ -94,16 +94,18 @@ impl Channel {
 pub struct I8274 {
     pub a: Channel,
     pub b: Channel,
+    /// DUNNOCK_8274_LOG: log register accesses.
+    pub log: bool,
 }
 
 impl I8274 {
     pub fn new() -> I8274 {
-        I8274::default()
+        I8274 { log: std::env::var_os("DUNNOCK_8274_LOG").is_some(), ..I8274::default() }
     }
 
     pub fn reset(&mut self) {
         let (oa, ob) = (std::mem::take(&mut self.a.output), std::mem::take(&mut self.b.output));
-        *self = I8274::default();
+        *self = I8274 { log: self.log, ..I8274::default() };
         self.a.output = oa;
         self.b.output = ob;
     }

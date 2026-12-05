@@ -16,7 +16,7 @@ pub struct Memory {
 }
 
 impl Memory {
-    /// `kwords` of memory (DLion supports up to 768 KW, 1 MW addressable).
+    /// `kwords` of memory (Xerox's boards go to 768 KW; the XSIS 1108's MCC-P2 to 1792 KW, with a 21st real-address bit).
     pub fn new(kwords: usize) -> Memory {
         let n = kwords * 1024;
         Memory { words: vec![0; n], ecc: vec![0; n], mctl_invert: 0, mar: 0, md: 0, md_valid: true, mstatus: 0 }

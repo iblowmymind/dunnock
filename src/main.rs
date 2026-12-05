@@ -21,7 +21,7 @@ Configuration dialog edits; the options below override it for this run.
   --type M             system type: 8010 (default), 6085, 6085-II
   --hd PATH            rigid disk image
   --floppy PATH        floppy image (.imd or .dmk)
-  --memory KW          8010 memory in kilowords (128..768)
+  --memory KW          8010 memory in kilowords (128..1792; above 768 = XSIS 1108)
   --host-id ID         Ethernet host address, e.g. 00:00:aa:01:23:45
   --net SPEC           none | nethub:HOST:PORT
   --tod TIME           host | OFFSET (e.g. -28y, +1d-3h; y mo d h m s) |

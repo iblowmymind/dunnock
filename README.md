@@ -114,7 +114,8 @@ override it for one run.
 ```
 [system]
 type = 6085                  # 8010, 6085 or 6085-II
-memory = 768                 # 8010 memory in KW
+memory = 768                 # 8010 memory in KW (128..1792; above 768 = XSIS 1108 MCC-P2)
+control_store = 4            # 8010 control store in K words: 4, or 8/12/16 for the extended CP (CPE)
 host_id = 00:00:aa:01:23:45  # Ethernet address / processor ID
 throttle = true
 [disks]

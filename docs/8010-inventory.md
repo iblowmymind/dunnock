@@ -33,7 +33,7 @@ Dunnock files: `src/machine/dandelion/{cp,devices,disk,display,ethernet,fdc,iopd
 | Item | Details | Citation | Dunnock |
 |---|---|---|---|
 | Word format | 16 data + 6 SEC-DED check bits | MEM p. 3; HWREF p. 48 | partial (data only; check bits as per-word flag) |
-| Sizes | 64K, 192K, 256K, 384K, 512K, 640K, 768K words (and XSIS up to 1792K words with MCC-P2); real address max 1,048,576 | HWREF p. 48; PSVC Tables 4-1/4-2 | partial: 128-768 KW in 128 KW steps (as Darkstar); 192K/64K not selectable, >768K missing |
+| Sizes | 64K, 192K, 256K, 384K, 512K, 640K, 768K words (and XSIS up to 1792K words with MCC-P2); real address max 1,048,576 | HWREF p. 48; PSVC Tables 4-1/4-2 | partial: 128-1792 KW in 128 KW steps (above 1 MW with a 21st RH address bit); 192K/64K not selectable |
 | Low 64K display bank | dual-ported: CP + display; uncorrected display reads | MEM pp. 1-3; DISP p. 11-12 | partial (display reads `peek`; no contention) |
 | Map | `MapRef`, 22-bit (MCC, 16K-word map) / 24-bit (MCC-X, 64K map) virtual | MEM p. 1, 4; HWREF p. 3 | emulated by microcode (map lives in RAM) |
 | MStatus | syndrome bits 0-5, single error 6, double error 7, per-task log 8-15 | MEM p. 4 | partial: double error + task log only |
@@ -117,7 +117,7 @@ Dunnock files: `src/machine/dandelion/{cp,devices,disk,display,ethernet,fdc,iopd
 |---|---|---|---|
 | 8010 Star workstation | standard configuration | HW88; STAR | emulated |
 | 8000-series servers (file/print/mail/comm) | Server Terminal (ASCII, 19200/9600) on the TTY port, WS/Server connector panel, IFS panel | PSVC ch. 7, 6.10; DSVC 3-13 | partial (TTY exposed) |
-| XSIS **1108** (Interlisp-D) / **1109** | CPE-FP board (parallel port), MCC-P2 3584 KB, 80 MB disk (Q2080/Trident), different keyboards | PSVC Tags 27-28; fw zip; `1109_*` | partial: Q2080 works, memory capped at 768 KW |
+| XSIS **1108** (Interlisp-D) / **1109** | CPE-FP board (parallel port), MCC-P2 3584 KB, 80 MB disk (Q2080/Trident), different keyboards | PSVC Tags 27-28; fw zip; `1109_*` | partial: Q2080 works, memory to 1792 KW, CPE control-store banks (`system.control_store`); no DES or parallel port |
 | Smalltalk-80 on Dandelion | microcode listings | `smalltalk/*.pdf` (scanned) | not applicable (software) |
 | CP revisions | Tag 4, Tag 25 (extended virtual memory) | PSVC change tags | partial: 22/24-bit map handled by microcode |
 | IOP PROM levels | 2.4 / 3.0 / 3.1 / 1109 80 MB | PSVC Table 3-1; fw zip | partial (3.1 only) |

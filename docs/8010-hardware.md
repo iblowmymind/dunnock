@@ -113,7 +113,7 @@ CPControl (IOP write 0xEC): bit7 IOPWait', bit6 SwTAddr', bit5 IOPAttn, bit4 CPD
 
 ### 2.5 Extended CP ("CPE", 16K control store)  [S] CPE pp. 1-4
 A drop-in replacement CP board by A. West / B. Garner (CSL, Cedar project): 16K words of control store (4K-bank granularity, Inmos IMS1420 4K x 4 RAMs), optional **DES** hardware (AmZ8068) with extra microinstructions, and a planned parallel port. Selected by one **Bank register** loaded by a microinstruction (`Bank<-`); only the emulator uses it - all I/O microcode must be in bank 0 (the hardware forces bank 0 when an I/O task is scheduled); trap/fault handlers must be replicated in each bank. The IOP cannot load the bank register: the Kernel (bank 0) loads it, then the IOP writes control store through task 6's TPC. It runs all standard microcode unchanged. PSVC Tag 25 (CP PWA 140526730) is "required to support Extended Virtual Memory"; Tag 27 gives XSIS a "CPE-FP" board with a **parallel port** (2 x 37-pin connectors, harness W20, `156P12560_1109_CPE-FP.pdf`). Darkstar tree has `ExtraBanksKernel.mc`, `MultiBankStartMesa.mc`, `MoonCSBankTest.mc`, `LoadExtraBanks.asm`, `MoonBankConf.asm`. [S]
-Dunnock: `Bank<-` is a silent no-op; the code comment "a Daybreak function" is contradicted by CPE p. 3 [I]. Missing: CPE banks, DES, parallel port.
+Dunnock: `system.control_store = 4|8|12|16` fits 1-4 banks. `Bank<-` (fZ = 4 with fS(Z) normal) loads the bank register from Ybus bits 0-1 after the ALU; the emulator (task 0) and task 6 (the IOP's control-store port, F8-FD) use it, the I/O tasks and the Kernel run from bank 0; reset clears it; traps don't (`cp.rs` `cs_addr`, tests `bank_register_selects_the_emulators_control_store`, `standard_cp_ignores_bank`). Missing: DES, parallel port; no multi-bank microcode was available to run end to end. [I]
 
 ---
 
@@ -129,7 +129,7 @@ Dunnock: `Bank<-` is a silent no-op; the code comment "a Daybreak function" is c
 * Single-bit errors are corrected silently; double-bit errors in the emulator trap, in I/O tasks they are only logged. The display reads uncorrected data. [S] MEM p. 3, HWREF p. 48.
 * IOP and DMA can't use the display bank while the display is running. [S] OVER 3.
 
-Dunnock: `memory.rs` `Memory` 128..768 KW (words as u16 plus a per-word "perturbation" for ECC tests); real MCC/MSC combos 64 KW, 192 KW and above 768 KW are not selectable. [I]
+Dunnock: `memory.rs` `Memory` 128..1792 KW in 128 KW steps (words as u16 plus a per-word "perturbation" for ECC tests); above 1 MW, `MAR<-` takes a 21st real-address bit from RH (MCC-P2). Real MCC/MSC combos 64 KW and 192 KW are not selectable. [I]
 
 ---
 

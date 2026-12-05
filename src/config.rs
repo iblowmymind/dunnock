@@ -402,6 +402,10 @@ impl std::fmt::Display for DateTime {
 }
 
 /// Seconds between the Xerox epoch (1901-01-01) and the Unix epoch.
+/// The largest 8010 memory: 768 KW on Xerox's own boards; the XSIS 1108's
+/// MCC-P2 fitted 3584 KB (1792 KW).
+pub const MAX_MEMORY_KW: usize = 1792;
+
 const XEROX_EPOCH_OFFSET: i64 = 2_177_452_800;
 
 #[derive(Clone, Debug)]
@@ -421,6 +425,10 @@ pub struct Config {
     pub rom_dir: PathBuf,
     /// 8010: emulate the LSEP print-server wakeup chain (Services print servers).
     pub print_server: bool,
+    /// 8010 control store in K words: 4 (the standard CP) or 8, 12 or 16
+    /// (the extended "CPE" CP of the XSIS 1108/1109 and Cedar Dandelions,
+    /// banked through `Bank<-`).
+    pub control_store_kw: usize,
 
     // [disks]
     pub hard_disk: Option<PathBuf>,
@@ -487,6 +495,7 @@ impl Default for Config {
             start: false,
             rom_dir: default_rom_dir(),
             print_server: false,
+            control_store_kw: 4,
             hard_disk: None,
             floppy: None,
             floppy_write_protect: false,
@@ -620,8 +629,8 @@ impl Config {
             ("system", "type") => self.model = Model::from_name(v).ok_or_else(bad)?,
             ("system", "memory") => {
                 let kw: usize = v.trim_end_matches(|c: char| c.is_alphabetic()).trim().parse().map_err(|_| bad())?;
-                if kw == 0 || kw > 768 || kw % 128 != 0 {
-                    return Err(format!("{section}.{key}: memory must be 128..768 KW in steps of 128"));
+                if kw == 0 || kw > MAX_MEMORY_KW || kw % 128 != 0 {
+                    return Err(format!("{section}.{key}: memory must be 128..{MAX_MEMORY_KW} KW in steps of 128"));
                 }
                 self.memory_kw = kw;
             }
@@ -630,6 +639,13 @@ impl Config {
             ("system", "start") => self.start = parse_bool(v).ok_or_else(bad)?,
             ("system", "rom_dir") => self.rom_dir = PathBuf::from(v),
             ("system", "print_server") => self.print_server = parse_bool(v).ok_or_else(bad)?,
+            ("system", "control_store") => {
+                let kw: usize = v.trim_end_matches(|c: char| c.is_alphabetic()).trim().parse().map_err(|_| bad())?;
+                if !matches!(kw, 4 | 8 | 12 | 16) {
+                    return Err(format!("{section}.{key}: control store must be 4, 8, 12 or 16 K words"));
+                }
+                self.control_store_kw = kw;
+            }
             ("disks", "rigid") => self.hard_disk = path(v),
             ("disks", "floppy") => self.floppy = path(v),
             ("disks", "floppy_write_protect") => self.floppy_write_protect = parse_bool(v).ok_or_else(bad)?,
@@ -699,6 +715,7 @@ impl Config {
         let _ = writeln!(s, "start = {}", self.start);
         let _ = writeln!(s, "rom_dir = {}", self.rom_dir.display());
         let _ = writeln!(s, "print_server = {}", self.print_server);
+        let _ = writeln!(s, "control_store = {}", self.control_store_kw);
         let _ = writeln!(s, "\n[disks]");
         let _ = writeln!(s, "rigid = {}", p(&self.hard_disk));
         let _ = writeln!(s, "floppy = {}", p(&self.floppy));

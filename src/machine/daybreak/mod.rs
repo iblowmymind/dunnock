@@ -330,7 +330,13 @@ impl IopBus<'_> {
             0x50 => io.fdc.read_main_status(),
             0x52 => io.fdc.read_data(),
             0x54 => io.fdc.read_dma_data(),
-            0x40 | 0x42 | 0x44 | 0x46 => io.mpsc.read(port),
+            0x40 | 0x42 | 0x44 | 0x46 => {
+                let v = io.mpsc.read(port);
+                if io.mpsc.log {
+                    eprintln!("{:12.6}s 8274 IN  {port:02x} -> {v:02x}", io.now_s);
+                }
+                v
+            }
             0x70 | 0x72 | 0x74 => io.ppi[((port - 0x70) / 2) as usize],
             0x80 => io.input_port as u8,
             0x90..=0x9f => io.host_prom_read(port & !1),
@@ -442,6 +448,9 @@ impl IopBus<'_> {
                 }
             }
             0x40 | 0x42 | 0x44 | 0x46 => {
+                if io.mpsc.log {
+                    eprintln!("{:12.6}s 8274 OUT {port:02x} <- {v:02x}", io.now_s);
+                }
                 io.mpsc.write(port, v);
                 if std::env::var_os("DUNNOCK_RS232_LOG").is_some() && matches!(port, 0x40 | 0x42) {
                     eprint!("{}", v as char);

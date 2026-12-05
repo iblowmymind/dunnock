@@ -81,7 +81,19 @@ impl Default for IopChannel {
 
 pub struct DlionCp {
     pub alu: Alu,
+    /// Control store: 4K words on the standard CP, up to 16K (four 4K banks)
+    /// on the extended "CPE" CP.
     pub cs: Vec<u64>,
+    /// CPE: 4K-word banks fitted (1 = the standard CP; `Bank<-` is then a no-op).
+    pub banks: usize,
+    /// CPE: the bank register, loaded by `Bank<-` (Ybus bits 0-1). Only the
+    /// emulator (task 0) and task 6, through which the IOP reads and writes
+    /// the control store, see it; the I/O tasks and the Kernel always run
+    /// from bank 0. Traps and faults do not reset it.
+    pub bank: usize,
+    /// Real-address bits taken from RH by MAR<- (4 = 1 MW; 5 with more
+    /// than 1 MW fitted, as on the XSIS 1108's MCC-P2).
+    pub rh_mask: u8,
     pub ops: Vec<MicroOp>,
     pub rh: [u8; 16],
     pub u: [u16; 256],
@@ -133,8 +145,11 @@ impl DlionCp {
     pub fn new() -> Self {
         let mut cp = DlionCp {
             alu: Alu::default(),
-            cs: vec![0; 4096],
-            ops: vec![MicroOp::decode(0); 4096],
+            cs: vec![0; 4 * 4096],
+            banks: 1,
+            bank: 0,
+            rh_mask: 0xf,
+            ops: vec![MicroOp::decode(0); 4 * 4096],
             rh: [0; 16],
             u: [0; 256],
             link: [0; 8],
@@ -179,6 +194,7 @@ impl DlionCp {
         self.task = T_KERNEL;
         self.cycle = 1;
         self.click = 0;
+        self.bank = 0;
         self.mint = false;
         self.ekerr = 0;
         self.err_trap = false;
@@ -231,6 +247,14 @@ impl DlionCp {
         }
     }
 
+    /// The control-store address of `task`'s next microinstruction: the
+    /// bank register applies to the emulator and to task 6 only.
+    #[inline]
+    fn cs_addr(&self, task: usize) -> usize {
+        let bank = if task == T_EMU || task == 6 { self.bank } else { 0 };
+        (bank << 12) | (self.tpc[task] as usize & 0xfff)
+    }
+
     /// Execute one microinstruction (one 137 ns CP cycle).
     pub fn step(&mut self, dev: &mut Devices) {
         if self.chan.iop_wait {
@@ -238,7 +262,7 @@ impl DlionCp {
         }
         self.instructions += 1;
         let task = self.task;
-        let m = self.ops[self.tpc[task] as usize & 0xfff];
+        let m = self.ops[self.cs_addr(task)];
         let mut cin = m.cin;
         let mut invert_pc16 = false;
 
@@ -275,9 +299,6 @@ impl DlionCp {
                         cin = self.pc16;
                     }
                     invert_pc16 = true;
-                }
-                fzn::LOAD_BANK => {
-                    // Bank<- is a Daybreak function; a no-op on the 4K-word DLion.
                 }
                 fzn::ALT_UADDR => self.alt_uaddr = true,
                 fzn::LROT0 | fzn::LROT12 | fzn::LROT8 | fzn::LROT4 if m.a_bypass => {
@@ -351,6 +372,12 @@ impl DlionCp {
         // ---- ALU ----
         self.ybus = self.alu.exec(&m, self.xbus, cin, m.mem && self.cycle == 1);
 
+        // Bank<-: the extended CP's bank register, from Ybus (a no-op on the
+        // standard 4K CP). An unfitted bank wraps onto a fitted one.
+        if m.fsz == fsz::NORM && m.fz == fzn::LOAD_BANK && self.banks > 1 {
+            self.bank = (self.ybus as usize & 3) % self.banks;
+        }
+
         // ---- MAR<-, Map<-, MDR<- ----
         if m.mar_map_mdr {
             match self.cycle {
@@ -359,7 +386,7 @@ impl DlionCp {
                         let va = ((self.rh[m.rb as usize] as u32) << 16) | self.ybus as u32;
                         dev.mem.load_mar(0x10000 + (va >> 8));
                     } else {
-                        dev.mem.load_mar((((self.rh[m.rb as usize] & 0xf) as u32) << 16) | self.ybus as u32);
+                        dev.mem.load_mar((((self.rh[m.rb as usize] & self.rh_mask) as u32) << 16) | self.ybus as u32);
                     }
                     if m.mem && (self.alu.pg_carry ^ (m.afn & 1 == 1)) {
                         self.nia_mod |= 0x2;
@@ -731,7 +758,7 @@ impl DlionCp {
                     | if !c.cp_attn { 0x80 } else { 0 }
             }
             0xf8..=0xfd => {
-                let w = self.cs[self.tpc[6] as usize & 0xfff];
+                let w = self.cs[self.cs_addr(6)];
                 match port - 0xf8 {
                     0 => (w >> 40) as u8,
                     1 => (w >> 32) as u8,
@@ -763,7 +790,7 @@ impl DlionCp {
             0xec => self.write_cp_ctl(v, wake),
             0xee => self.chan.dma_complete_n = false,
             0xf8..=0xfd => {
-                let a = self.tpc[6] as usize & 0xfff;
+                let a = self.cs_addr(6);
                 let val = (!v) as u64;
                 let mut w = self.cs[a];
                 w = match port - 0xf8 {
@@ -837,5 +864,64 @@ fn lrot(v: u16, fz: u8) -> u16 {
         fzn::LROT8 => v.rotate_left(8),
         fzn::LROT4 => v.rotate_left(4),
         _ => v,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine::dandelion::{ethernet::Ethernet, iopdev::TodClock, memory::Memory};
+
+    fn devices() -> Devices {
+        Devices::new(Memory::new(128), vec![0; 0x2000], 0, Ethernet::new(crate::net::open_link("none", [0; 6])), TodClock::new(None))
+    }
+
+    /// `Bank <- Ybus <- R0` (A-bypass off: R0 through the ALU, fZ = Bank<-),
+    /// next address 010.
+    fn load_bank_r0() -> u64 {
+        (0x4u64 << 37) | (1 << 32) | (1 << 26) | (0x8 << 20) | (0x8 << 16) | ((fzn::LOAD_BANK as u64) << 12) | 0x010
+    }
+
+    fn put(cp: &mut DlionCp, a: usize, w: u64) {
+        cp.cs[a] = w;
+        cp.ops[a] = MicroOp::decode(w);
+    }
+
+    #[test]
+    fn bank_register_selects_the_emulators_control_store() {
+        let mut dev = devices();
+        let mut cp = DlionCp::new();
+        cp.banks = 4;
+        put(&mut cp, 0x000, load_bank_r0());
+        cp.task = T_EMU;
+        cp.tpc[T_EMU] = 0;
+        cp.alu.r[0] = 2;
+        cp.chan.iop_wait = false;
+        cp.step(&mut dev);
+        assert_eq!(cp.bank, 2);
+        assert_eq!(cp.cs_addr(T_EMU), 0x2010, "the emulator runs from bank 2");
+        assert_eq!(cp.cs_addr(T_DISK), cp.tpc[T_DISK] as usize, "I/O tasks run from bank 0");
+        assert_eq!(cp.cs_addr(T_KERNEL), cp.tpc[T_KERNEL] as usize, "the Kernel runs from bank 0");
+
+        // The IOP writes the control store through task 6's TPC, in the bank
+        // the Kernel selected.
+        cp.tpc[6] = 0x123;
+        cp.iop_port_write(0xf8, !0xab, &mut dev.wake);
+        assert_eq!(cp.cs[0x2123] >> 40, 0xab);
+        assert_eq!(cp.cs[0x0123], 0);
+    }
+
+    #[test]
+    fn standard_cp_ignores_bank() {
+        let mut dev = devices();
+        let mut cp = DlionCp::new();
+        put(&mut cp, 0x000, load_bank_r0());
+        cp.task = T_EMU;
+        cp.tpc[T_EMU] = 0;
+        cp.alu.r[0] = 2;
+        cp.chan.iop_wait = false;
+        cp.step(&mut dev);
+        assert_eq!(cp.bank, 0);
+        assert_eq!(cp.cs_addr(T_EMU), 0x010);
     }
 }
