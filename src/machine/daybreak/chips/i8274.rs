@@ -12,19 +12,28 @@
 
 use std::collections::VecDeque;
 
+/// Time to send one character. Shorter than a real line's (about 1 ms at
+/// 9600 baud): the host end takes characters as fast as they come.
+const TX_CHAR_NS: u64 = 50_000;
+
 #[derive(Clone, Debug, Default)]
 pub struct Channel {
     wr: [u8; 8],
     pointer: u8,
     rx: VecDeque<u8>,
     tx_int_pending: bool,
+    /// The transmitter is sending a character until this time (ns).
+    tx_busy_until: Option<u64>,
     /// Bytes the guest transmitted, for the host to collect.
     pub output: Vec<u8>,
 }
 
 impl Channel {
     fn rr0(&self) -> u8 {
-        let mut s = 0x04 | 0x08 | 0x20; // Tx buffer empty, DCD, CTS
+        let mut s = 0x08 | 0x20; // DCD, CTS
+        if self.tx_busy_until.is_none() {
+            s |= 0x04; // Tx buffer empty
+        }
         if !self.rx.is_empty() {
             s |= 0x01;
         }
@@ -71,22 +80,39 @@ impl Channel {
         }
     }
 
-    fn write_data(&mut self, v: u8) {
+    /// A character for the transmitter: writing the buffer clears the
+    /// transmit interrupt, which comes back once the character has gone, so
+    /// the interrupt line makes a fresh edge for every character.
+    fn write_data(&mut self, v: u8, now: u64) {
         if self.tx_enabled() {
             self.output.push(v);
         }
         if self.output.len() > 1 << 16 {
             self.output.drain(..1 << 15);
         }
-        self.tx_int_pending = self.wr[1] & 0x02 != 0;
+        self.tx_int_pending = false;
+        self.tx_busy_until = Some(now + TX_CHAR_NS);
+    }
+
+    fn tick(&mut self, now: u64) {
+        if let Some(t) = self.tx_busy_until {
+            if now >= t {
+                self.tx_busy_until = None;
+                self.tx_int_pending = self.wr[1] & 0x02 != 0;
+            }
+        }
     }
 
     fn read_data(&mut self) -> u8 {
         self.rx.pop_front().unwrap_or(0)
     }
 
+    fn rx_interrupt(&self) -> bool {
+        !self.rx.is_empty() && self.rx_enabled() && self.wr[1] & 0x18 != 0
+    }
+
     fn interrupt(&self) -> bool {
-        (self.tx_int_pending) || (!self.rx.is_empty() && self.rx_enabled() && self.wr[1] & 0x18 != 0)
+        self.tx_int_pending || self.rx_interrupt()
     }
 }
 
@@ -96,6 +122,7 @@ pub struct I8274 {
     pub b: Channel,
     /// DUNNOCK_8274_LOG: log register accesses.
     pub log: bool,
+    now: u64,
 }
 
 impl I8274 {
@@ -114,8 +141,34 @@ impl I8274 {
         matches!(port, 0x40 | 0x42 | 0x44 | 0x46)
     }
 
-    pub fn read(&mut self, port: u16) -> u8 {
+    /// RR2 of channel B: the interrupt vector (WR2B), with the cause of the
+    /// highest-priority pending interrupt in it when WR1B "status affects
+    /// vector" is set: V2-V0 in 8086 mode, V4-V2 in the 8085 modes (WR2A
+    /// bits 3-4). Causes: 0 B Tx empty, 2 B Rx character, 4 A Tx empty,
+    /// 6 A Rx character, 7 none pending (ext/status and special receive
+    /// conditions are not raised by this model).
+    fn rr2(&self) -> u8 {
         let vector = self.b.wr[2];
+        if self.b.wr[1] & 0x04 == 0 {
+            return vector;
+        }
+        let (a, b) = (&self.a, &self.b);
+        // WR2A bit 2: 0 = RxA > TxA > RxB > TxB, 1 = RxA > RxB > TxA > TxB.
+        let order: [(bool, u8); 4] = if self.a.wr[2] & 0x04 == 0 {
+            [(a.rx_interrupt(), 6), (a.tx_int_pending, 4), (b.rx_interrupt(), 2), (b.tx_int_pending, 0)]
+        } else {
+            [(a.rx_interrupt(), 6), (b.rx_interrupt(), 2), (a.tx_int_pending, 4), (b.tx_int_pending, 0)]
+        };
+        let code = order.iter().find(|(p, _)| *p).map_or(7, |&(_, c)| c);
+        if self.a.wr[2] & 0x18 == 0x10 {
+            (vector & !0x07) | code
+        } else {
+            (vector & !0x1c) | (code << 2)
+        }
+    }
+
+    pub fn read(&mut self, port: u16) -> u8 {
+        let vector = self.rr2();
         match port {
             0x40 => self.a.read_data(),
             0x42 => self.b.read_data(),
@@ -126,11 +179,18 @@ impl I8274 {
 
     pub fn write(&mut self, port: u16, v: u8) {
         match port {
-            0x40 => self.a.write_data(v),
-            0x42 => self.b.write_data(v),
+            0x40 => self.a.write_data(v, self.now),
+            0x42 => self.b.write_data(v, self.now),
             0x44 => self.a.write_control(v),
             _ => self.b.write_control(v),
         }
+    }
+
+    /// Advance the transmitters to `now` (ns).
+    pub fn tick(&mut self, now: u64) {
+        self.now = now;
+        self.a.tick(now);
+        self.b.tick(now);
     }
 
     /// Characters waiting to be read on channel A (`false`) or B (`true`).
@@ -172,5 +232,32 @@ mod tests {
         m.receive(true, 0x55);
         assert_eq!(m.read(0x46) & 1, 1);
         assert_eq!(m.read(0x42), 0x55);
+    }
+
+    #[test]
+    fn status_affects_vector_reports_the_cause() {
+        let mut m = I8274::new();
+        // As the 6085's IOP sets it up: 8086 mode, non-vectored, vector 0,
+        // status affects vector; channel A Tx interrupts on.
+        m.write(0x44, 0x02);
+        m.write(0x44, 0x14);
+        m.write(0x46, 0x02);
+        m.write(0x46, 0x00);
+        m.write(0x46, 0x01);
+        m.write(0x46, 0x04);
+        m.write(0x44, 0x05);
+        m.write(0x44, 0x68); // Tx enable
+        m.write(0x44, 0x01);
+        m.write(0x44, 0x02); // Tx interrupt enable
+        m.write(0x46, 0x02);
+        assert_eq!(m.read(0x46), 0x07, "nothing pending");
+        m.write(0x40, b'H');
+        assert!(!m.interrupt(), "sending");
+        m.tick(TX_CHAR_NS);
+        assert!(m.interrupt(), "sent");
+        m.write(0x46, 0x02);
+        assert_eq!(m.read(0x46), 0x04, "channel A transmit buffer empty");
+        m.write(0x44, 0x28); // reset Tx interrupt pending
+        assert!(!m.interrupt());
     }
 }

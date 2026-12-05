@@ -43,9 +43,14 @@ pub const SA4_SECTOR_WORDS: usize = 320;
 pub const SA4_WORDS_PER_TRACK: usize = SA4_SECTORS * SA4_SECTOR_WORDS;
 pub const SA4_WORD_NS: u64 = 2466;
 const SEEK_NS: u64 = 25_000_000;
+/// Length of the SA4000's sector pulse, in word times.
+const SECTOR_PULSE_WORDS: usize = 2;
 
+/// A word written as an address mark. The controller syncs on whatever
+/// mark word the microcode wrote: A141/A143 from the Pilot and boot
+/// microcode, FFFF from the SA4000 diagnostics' formatter.
+const AM_FLAG: u32 = 0x10000;
 const HEADER_AM: u32 = 0x1a141;
-const LABEL_DATA_AM: u32 = 0x1a143;
 const FAKE_CRC: u32 = 0x2beef;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -563,12 +568,23 @@ impl ShugartController {
             | (self.write_fault as u16) << 3
             | (!self.drive.ready() as u16) << 4
             | (!self.drive.kind.sa4000() as u16) << 5 // ~SA1000/SA4000
-            | (!self.sector_found as u16) << 6
+            | (!self.sector_status() as u16) << 6
             | (self.index_found as u16) << 7
             | (self.firmware_enable as u16) << 8
             | ((self.drive.cylinder == 0) as u16) << 9
             | (self.seek_complete() as u16) << 10
             | (((!self.head_select) & 0x1f) as u16) << 11)
+    }
+
+    /// KStatus bit 6: on an SA1000 drive the latched header tag (sector
+    /// found); on an SA4000 drive its raw sector line, which pulses at the
+    /// start of each sector (the diagnostics' interface test watches it).
+    fn sector_status(&self) -> bool {
+        if self.drive.kind.sa4000() {
+            (1..=SECTOR_PULSE_WORDS).contains(&(self.drive.word_index % SA4_SECTOR_WORDS))
+        } else {
+            self.sector_found
+        }
     }
 
     pub fn read_ktest(&self) -> u16 {
@@ -697,7 +713,7 @@ impl ShugartController {
             },
             Transfer::Verify => match self.vphase {
                 Phase::WaitAm => {
-                    if self.read_data == HEADER_AM || self.read_data == LABEL_DATA_AM {
+                    if self.read_data & AM_FLAG != 0 {
                         wk = true;
                         self.vphase = Phase::RData;
                         self.crc_error = true;
@@ -723,7 +739,7 @@ impl ShugartController {
             },
             Transfer::Read => match self.rphase {
                 Phase::WaitAm => {
-                    if self.read_data == HEADER_AM || self.read_data == LABEL_DATA_AM {
+                    if self.read_data & AM_FLAG != 0 {
                         wk = true;
                         self.rphase = Phase::RData;
                     }

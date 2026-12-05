@@ -981,6 +981,7 @@ impl Daybreak {
         }
         self.now_ns += clocks as u64 * NS_PER_CLOCK;
         self.io.fdc.poll(self.now_ns);
+        self.io.mpsc.tick(self.now_ns);
         if self.now_ns >= self.rs232_next {
             self.poll_rs232();
         }
