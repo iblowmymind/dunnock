@@ -1,9 +1,8 @@
 # Dunnock
 
 Dunnock is an emulator for the Xerox **8010** ("Dandelion", also sold as the
-1108) and **6085** ("Daybreak", internally "Dove"; also the 1186) workstations,
-written from scratch in Rust.  The **6085-II** ("Duke") is reserved in the
-machine model and configuration but not yet emulated.
+1108), **6085** ("Daybreak", internally "Dove"; also the 1186) and **6085-2**
+("Duke") workstations, written from scratch in Rust.
 
 It was written using the [Darkstar](https://github.com/techfury90/Darkstar)
 emulator (8010) and its `doovke` branch (6085) as references for hardware
@@ -17,7 +16,7 @@ a configuration file.
 |---|---|
 | 8010 Dandelion | Boots ViewPoint from rigid disk to the desktop, passes the power-on diagnostics (including the RTC test), boots the 8" installer floppy; Interlisp-D and XDE packs boot as well. |
 | 6085 Daybreak | Installs ViewPoint 2.0 from its floppies and boots it from the rigid disk to the desktop's Workstation Administration window; runs the boot ROM's self-tests and boot-icon selection (15" and 19" monitors), the Offline Diagnostics (including the System Configuration Utility and the rigid disk Formatter), and the Medley 1.1 installer and Lisp System Tool (Tajo 12.3), which loads the Lisp sysout from its 15 floppies, and boots that Lisp volume to the Medley Exec; installs and runs XSIS Smalltalk-80 DV6 under XDE/Tajo (see [docs/6085-software.md](docs/6085-software.md)); with the PC option board, ViewPoint's PC Emulation boots MS-DOS 3.10 ([docs/6085-pce.md](docs/6085-pce.md)). |
-| 6085-II Duke | Reserved; see [docs/6085-II.md](docs/6085-II.md) for what is known. |
+| 6085-2 Duke | Boots its own IOP-2 ROM (built from the Xerox sources), runs the 6085-2 XWS 3.0 installer (6085-2 menus, Pilot 15), partitions a labelless Pilot 15 pack and installs XWS from the Basic Workstation floppies; see [docs/6085-II.md](docs/6085-II.md). |
 
 ![ViewPoint 2.0 on the emulated 6085](docs/img/6085-viewpoint-2.0.png)
 
@@ -307,7 +306,7 @@ The `roms/` directory holds the firmware: `roms/8010/` the IOP PROMs
 ```
 src/cpu/          Intel 8085 and 80186 (with PCB) cores
 src/cp/           shared 48-bit microword decoder and AM2901 ALU
-src/machine/      dandelion/ (8010), daybreak/ (6085), duke.rs (6085-II stub)
+src/machine/      dandelion/ (8010), daybreak/ (6085 and 6085-2), duke.rs (6085-2 differences)
 src/media/        floppy image model (IMD read/write, DMK read)
 src/frontend/     egui window and stdin console
 src/config.rs     configuration file and settings
