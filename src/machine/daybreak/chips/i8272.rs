@@ -123,6 +123,8 @@ pub struct I8272 {
     /// leaves a ready change, C0h + unit, on every drive; a finished seek or
     /// recalibrate replaces its drive's with seek end).
     pending: [Option<u8>; 4],
+    /// Log the results of transfer commands (DUNNOCK_FDC_LOG).
+    pub log: bool,
     /// The last command executed (for logging).
     last_cmd: [u8; 9],
     last_cmd_len: usize,
@@ -218,6 +220,7 @@ impl I8272 {
             st0: 0,
             pending: [None; 4],
             last_cmd: [0; 9],
+            log: std::env::var_os("DUNNOCK_FDC_LOG").is_some(),
             last_cmd_len: 0,
             no_media: false,
             srt_hut: 0,
@@ -793,6 +796,15 @@ impl I8272 {
     }
 
     fn start_result(&mut self, len: usize) {
+        if self.log && matches!(self.last_cmd[0] & 0x1f, 0x05 | 0x06 | 0x0a | 0x0d) {
+            eprintln!(
+                "FDC {:02x?} at {} kb/s, cylinder {} -> {:02x?}",
+                &self.last_cmd[..self.last_cmd_len.min(9)],
+                if self.high_rate { 500 } else { 250 },
+                self.present_cyl,
+                &self.result[..len.min(7)]
+            );
+        }
         self.res_len = len;
         self.res_idx = 0;
         self.phase = Phase::Result;
