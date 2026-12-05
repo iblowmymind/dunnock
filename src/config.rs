@@ -438,6 +438,9 @@ pub struct Config {
     /// Host end of the 6085's RS232C port A: "none", "listen:PORT",
     /// "connect:HOST:PORT" or "file:PATH" (output only).
     pub rs232: String,
+    /// Host end of the 6085's DCE port (8274 channel B), where the local
+    /// draft and character printers attach; same choices as `rs232`.
+    pub dce: String,
 
     // [time]
     pub tod_mode: TodMode,
@@ -491,6 +494,7 @@ impl Default for Config {
             nethub_host: "localhost".into(),
             nethub_port: 3333,
             rs232: "none".to_string(),
+            dce: "printer".to_string(),
             tod_mode: TodMode::Offset,
             tod_offset: ClockOffset::Y2K,
             tod_date_time: DateTime::new(1979, 12, 10, 0, 0, 0),
@@ -642,6 +646,10 @@ impl Config {
                 crate::serial::Link::check(v).map_err(|e| format!("{section}.{key}: {e}"))?;
                 self.rs232 = v.to_string();
             }
+            ("serial", "dce") => {
+                crate::serial::Link::check(v).map_err(|e| format!("{section}.{key}: {e}"))?;
+                self.dce = v.to_string();
+            }
             ("time", "mode") => {
                 self.tod_mode = TodMode::from_key(v).ok_or_else(bad)?;
                 if matches!(v.to_ascii_lowercase().as_str(), "host-y2k" | "y2k") {
@@ -705,6 +713,7 @@ impl Config {
         let _ = writeln!(s, "nethub_port = {}", self.nethub_port);
         let _ = writeln!(s, "\n[serial]");
         let _ = writeln!(s, "rs232 = {}", self.rs232);
+        let _ = writeln!(s, "dce = {}", self.dce);
         let _ = writeln!(s, "\n[time]");
         let _ = writeln!(s, "mode = {}", self.tod_mode.key());
         let _ = writeln!(s, "offset = {}", self.tod_offset);

@@ -698,6 +698,7 @@ impl App {
             || e.nethub_host != self.cfg.nethub_host
             || e.nethub_port != self.cfg.nethub_port
             || e.rs232 != self.cfg.rs232
+            || e.dce != self.cfg.dce
             || e.tod_mode != self.cfg.tod_mode
             || e.tod_offset != self.cfg.tod_offset
             || e.tod_date_time != self.cfg.tod_date_time
@@ -799,7 +800,16 @@ impl App {
                     ui.colored_label(egui::Color32::RED, "?");
                 }
             });
-            ui.small("none, listen:PORT (connect with nc localhost PORT), connect:HOST:PORT or file:PATH");
+            if self.edit.model != Model::Dandelion {
+                ui.label("DCE port (local printer):");
+                ui.horizontal(|ui| {
+                    ui.text_edit_singleline(&mut self.edit.dce);
+                    if crate::serial::Link::check(&self.edit.dce).is_err() {
+                        ui.colored_label(egui::Color32::RED, "?");
+                    }
+                });
+            }
+            ui.small("none, printer or printer:PAPER (pages go to the print dialog as PDF), listen:PORT (connect with nc localhost PORT), connect:HOST:PORT or file:PATH");
         }
     }
 

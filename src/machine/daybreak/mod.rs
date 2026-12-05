@@ -586,6 +586,8 @@ pub struct Daybreak {
     now_ns: u64,
     /// Host end of RS232C port A (8274 channel A) and its next poll time.
     rs232: crate::serial::Link,
+    /// Host end of the DCE port (8274 channel B): the local printer.
+    dce: crate::serial::Link,
     rs232_next: u64,
     keys: VecDeque<(u64, u8)>,
     mouse_dx: i32,
@@ -767,6 +769,10 @@ impl Daybreak {
             dumped: false,
             rs232: crate::serial::Link::open(&cfg.rs232).unwrap_or_else(|e| {
                 eprintln!("dunnock: {e}");
+                crate::serial::Link::None
+            }),
+            dce: crate::serial::Link::open(&cfg.dce).unwrap_or_else(|e| {
+                eprintln!("dunnock: serial.dce: {e}");
                 crate::serial::Link::None
             }),
             rs232_next: 0,
@@ -979,6 +985,7 @@ impl Daybreak {
         self.rs232_next = self.now_ns + 1_000_000;
         if matches!(self.rs232, crate::serial::Link::None) {
             self.io.mpsc.a.output.clear();
+            self.poll_dce();
             return;
         }
         let out = std::mem::take(&mut self.io.mpsc.a.output);
@@ -986,6 +993,21 @@ impl Daybreak {
         if self.io.mpsc.rx_pending(false) == 0 {
             if let Some(&b) = self.rs232.receive(1).first() {
                 self.io.mpsc.receive(false, b);
+            }
+        }
+        self.poll_dce();
+    }
+
+    /// The DCE port (channel B): the local printer.
+    fn poll_dce(&mut self) {
+        let out = std::mem::take(&mut self.io.mpsc.b.output);
+        if matches!(self.dce, crate::serial::Link::None) {
+            return;
+        }
+        self.dce.send(&out);
+        if self.io.mpsc.rx_pending(true) == 0 {
+            if let Some(&b) = self.dce.receive(1).first() {
+                self.io.mpsc.receive(true, b);
             }
         }
     }
