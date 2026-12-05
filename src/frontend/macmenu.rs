@@ -19,6 +19,8 @@ pub struct MenuState {
     pub hard_disk: Option<String>,
     pub write_protect: bool,
     pub fullscreen: bool,
+    /// With an SPO fitted: the page on the scanner glass, if any.
+    pub scanner: Option<Option<String>>,
 }
 
 pub struct NativeMenu {
@@ -32,6 +34,9 @@ pub struct NativeMenu {
     disk_label: MenuItem,
     disk_unload: MenuItem,
     disk_new: Submenu,
+    scanner: Submenu,
+    scan_label: MenuItem,
+    scan_remove: MenuItem,
     fullscreen: CheckMenuItem,
     state: Option<MenuState>,
 }
@@ -72,6 +77,10 @@ impl NativeMenu {
         let disk_new = Submenu::new("New", true);
         let disk_unload = item(&mut actions, "Unload", MenuAction::DiskUnload, None);
         let disk = Submenu::with_items("Hard Disk", true, &[&disk_label, &disk_load, &disk_new, &disk_unload]).ok()?;
+        let scan_label = MenuItem::new("No page on the glass", false, None);
+        let scan_place = item(&mut actions, "Place Page...", MenuAction::ScanPlace, None);
+        let scan_remove = item(&mut actions, "Remove Page", MenuAction::ScanRemove, None);
+        let scanner = Submenu::with_items("Scanner", false, &[&scan_label, &scan_place, &scan_remove]).ok()?;
         let config = item(&mut actions, "Configuration...", MenuAction::Configuration, cmd(Code::Comma));
         let fullscreen = CheckMenuItem::new("Full Screen", true, false, None);
         actions.insert(fullscreen.id().clone(), MenuAction::FullScreen);
@@ -79,7 +88,7 @@ impl NativeMenu {
         let file = Submenu::with_items(
             "File",
             true,
-            &[&start, &reset, &boot_menu, &PredefinedMenuItem::separator(), &floppy, &disk, &PredefinedMenuItem::separator(), &config, &fullscreen, &shot],
+            &[&start, &reset, &boot_menu, &PredefinedMenuItem::separator(), &floppy, &disk, &scanner, &PredefinedMenuItem::separator(), &config, &fullscreen, &shot],
         )
         .ok()?;
 
@@ -100,6 +109,9 @@ impl NativeMenu {
             disk_label,
             disk_unload,
             disk_new,
+            scanner,
+            scan_label,
+            scan_remove,
             fullscreen,
             state: None,
         })
@@ -122,6 +134,10 @@ impl NativeMenu {
         self.disk_label.set_text(s.hard_disk.as_deref().unwrap_or("No hard drive loaded"));
         self.disk_unload.set_enabled(s.hard_disk.is_some());
         self.fullscreen.set_checked(s.fullscreen);
+        self.scanner.set_enabled(s.scanner.is_some());
+        let page = s.scanner.clone().flatten();
+        self.scan_label.set_text(page.as_deref().unwrap_or("No page on the glass"));
+        self.scan_remove.set_enabled(page.is_some());
         if self.state.as_ref().map(|o| o.model) != Some(s.model) {
             while self.disk_new.remove_at(0).is_some() {}
             for (key, desc) in machine::disk_types(s.model) {

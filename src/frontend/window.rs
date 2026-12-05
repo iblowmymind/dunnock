@@ -106,6 +106,8 @@ pub(crate) enum MenuAction {
     Exit,
     Keyboard,
     About,
+    ScanPlace,
+    ScanRemove,
 }
 
 /// Start the window with `cfg`; returns when the window is closed.
@@ -137,6 +139,7 @@ enum Pick {
     RigidNew(&'static str),
     RomDir,
     Eeprom,
+    ScanPage,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -401,6 +404,7 @@ impl App {
             hard_disk: self.cfg.hard_disk.as_ref().map(|p| file_name(p)),
             write_protect: self.cfg.floppy_write_protect,
             fullscreen: self.fullscreen,
+            scanner: (self.cfg.model != Model::Dandelion && self.cfg.daybreak.laser_option() == sysconfig::LaserOption::Spo).then(|| crate::scan::page().map(|p| p.name)),
         });
         for a in actions {
             self.act(ctx, a);
@@ -462,6 +466,14 @@ impl App {
             MenuAction::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             MenuAction::Keyboard => self.keyboard_open = true,
             MenuAction::About => self.about_open = true,
+            MenuAction::ScanPlace => {
+                self.pick = Some(Pick::ScanPage);
+                self.dialog.pick_file();
+            }
+            MenuAction::ScanRemove => {
+                crate::scan::place(None);
+                self.note("Scanner glass cleared".to_string());
+            }
         }
     }
 
@@ -525,6 +537,20 @@ impl App {
                         ui.close();
                     }
                 });
+                if self.cfg.model != Model::Dandelion && self.cfg.daybreak.laser_option() == sysconfig::LaserOption::Spo {
+                    ui.menu_button("Scanner", |ui| {
+                        let label = crate::scan::page().map(|p| p.name).unwrap_or_else(|| "No page on the glass".into());
+                        ui.label(egui::RichText::new(label).weak());
+                        if ui.button("Place Page...").clicked() {
+                            chosen = Some(MenuAction::ScanPlace);
+                            ui.close();
+                        }
+                        if ui.add_enabled(crate::scan::page().is_some(), egui::Button::new("Remove Page")).clicked() {
+                            chosen = Some(MenuAction::ScanRemove);
+                            ui.close();
+                        }
+                    });
+                }
                 ui.separator();
                 if ui.button("Configuration...").clicked() {
                     chosen = Some(MenuAction::Configuration);
@@ -580,6 +606,14 @@ impl App {
 
     fn picked(&mut self, pick: Pick, path: PathBuf) {
         match pick {
+            Pick::ScanPage => match crate::scan::load(&path) {
+                Ok(p) => {
+                    let (w, h) = p.inches();
+                    self.note(format!("On the scanner: {} ({w:.1} x {h:.1} in)", p.name));
+                    crate::scan::place(Some(p));
+                }
+                Err(e) => self.note(format!("Cannot place {}: {e}", path.display())),
+            },
             Pick::Floppy => {
                 let r = match self.machine.as_mut() {
                     Some(m) => m.insert_floppy(Some(&path)),

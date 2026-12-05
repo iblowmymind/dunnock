@@ -10,6 +10,7 @@ pub mod machine;
 pub mod media;
 pub mod net;
 pub mod print;
+pub mod scan;
 pub mod sched;
 pub mod serial;
 pub mod video;
