@@ -1142,6 +1142,17 @@ impl Machine for Daybreak {
     }
 
     fn shutdown(&mut self) {
+        if let (Some(f), Ok(p)) = (&self.cp.feat, std::env::var("DUNNOCK_FEAT")) {
+            let out: String = f.iter().map(|(k, v)| format!("{k}\t{v:04x}\n")).collect();
+            let _ = std::fs::write(p, out);
+        }
+        if let Some(c) = &self.cp.op_count {
+            eprintln!("opcode dispatch counts (opcode=count):");
+            for (i, n) in c.iter().enumerate().filter(|(_, n)| **n > 0) {
+                eprint!("{i:02x}={n} ");
+            }
+            eprintln!();
+        }
         if let Some(h) = &self.cp.op_hist {
             eprintln!("last {} opcode dispatches (uPC: opcode):", h.len());
             for (i, (pc, op, ib)) in h.iter().enumerate() {

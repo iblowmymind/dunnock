@@ -106,7 +106,7 @@ impl ControlStore {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum NiaMod {
     Normal,
     IbDispatch,
@@ -189,6 +189,10 @@ pub struct DaybreakCp {
     /// Experiment (DUNNOCK_LINK_NOCROSS): the MAR page-cross branch is not latched into links.
     /// DUNNOCK_UTRACE_UPC=upc:after_instr: start the register trace at this uPC.
     utrace_upc: Option<(u16, u64)>,
+    /// DUNNOCK_MAPWATCH=vpage: report the first Map<- reference to it.
+    map_watch: Option<u32>,
+    /// DUNNOCK_FEAT=path: the set of microinstruction situations met (written at exit).
+    pub feat: Option<std::collections::BTreeMap<String, u16>>,
     /// DUNNOCK_UWATCH=22,2b[:from_instr]: report writes to these U registers.
     uwatch: Vec<u8>,
     uwatch_from: u64,
@@ -205,6 +209,8 @@ pub struct DaybreakCp {
     /// The virtual page of the last `Map<-` (for flag_hist).
     last_map_va: u32,
     op_hist_len: usize,
+    /// DUNNOCK_OPCOUNT: how many times each macro-opcode was dispatched.
+    pub op_count: Option<Box<[u64; 256]>>,
     /// Microinstruction address histogram (DUNNOCK_UPC_HIST).
     pub upc_hist: Option<Vec<u64>>,
 }
@@ -249,6 +255,8 @@ impl DaybreakCp {
             last_map_va: 0,
             last_ib_mar: 0,
             utrace_after: 0,
+            feat: std::env::var("DUNNOCK_FEAT").ok().map(|_| Default::default()),
+            map_watch: std::env::var("DUNNOCK_MAPWATCH").ok().and_then(|v| u32::from_str_radix(v.trim(), 16).ok()),
             utrace_pre: std::collections::VecDeque::new(),
             uwatch: std::env::var("DUNNOCK_UWATCH").ok().map(|v| v.split(':').next().unwrap_or("").split(',').filter_map(|x| u8::from_str_radix(x.trim(), 16).ok()).collect()).unwrap_or_default(),
             uwatch_from: std::env::var("DUNNOCK_UWATCH").ok().and_then(|v| v.split(':').nth(1).and_then(|n| n.parse().ok())).unwrap_or(0),
@@ -260,6 +268,7 @@ impl DaybreakCp {
             watch: std::env::var("DUNNOCK_WATCH").map(|v| v.split(',').filter_map(|a| u32::from_str_radix(a.trim(), 16).ok()).collect()).unwrap_or_default(),
             utrace: std::env::var("DUNNOCK_UTRACE").ok().map(|_| std::collections::VecDeque::new()),
             map_hist: std::env::var("DUNNOCK_MAPHIST").ok().map(|_| std::collections::VecDeque::new()),
+            op_count: std::env::var("DUNNOCK_OPCOUNT").ok().map(|_| Box::new([0u64; 256])),
             op_hist_len: std::env::var("DUNNOCK_OPHIST").ok().and_then(|v| v.parse().ok()).unwrap_or(200),
             mint_delay_clocks: std::env::var("DUNNOCK_MINT_DELAY").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
             timer_int: false,
@@ -423,6 +432,19 @@ impl DaybreakCp {
             h[(self.bank * BANK_WORDS + (self.tpc as usize & 0xfff)) & (BANKS * BANK_WORDS - 1)] += 1;
         }
         let m = cs.ops[(self.bank & cs.bank_mask) * BANK_WORDS + (self.tpc as usize & 0xfff)];
+        if let Some(f) = self.feat.as_mut() {
+            let ibrel = (m.fsy == fsy::NORM && (m.fy == 3 || m.fy == 6)) || (m.fsz == fsz::IOX_IN && m.fz >= 0xc) || (m.fsz == fsz::NORM && (m.fz == 1 || m.fz == 2));
+            let key = format!(
+                "c{} mem{} d{} f{} s{} cin{} su{}{}{} y{}:{:x} z{}:{:x} x{} rab{} ib{} nt{:?} pc{} alt{}",
+                self.cycle, m.mem as u8, m.dest, m.afn, m.asrc, m.cin as u8, m.su_read as u8, m.su_write as u8, (m.fsz >= 2) as u8,
+                m.fsy, m.fy, m.fsz, m.fz,
+                if m.fx < 8 { if m.inia & 0x10 == 0 { "Ls".to_string() } else { "Ld".to_string() } } else { format!("{:x}", m.fx) },
+                (m.ra == m.rb) as u8,
+                if ibrel { format!("{:?}", self.ib_ptr) } else { "-".into() },
+                self.nia_type, self.page_cross as u8, self.alt_uaddr as u8
+            );
+            f.entry(key).or_insert((self.bank as u16) << 12 | self.tpc);
+        }
         let mut cin = m.cin;
         let nia_modifier = self.nia_mod;
         self.nia_mod = 0;
@@ -508,6 +530,7 @@ impl DaybreakCp {
         }
 
         let b_old = self.alu.r[m.rb as usize];
+        let a_old = self.alu.r[m.ra as usize];
         self.ybus = self.alu.exec(&m, self.xbus, cin, false);
 
         let page_cross_cancel = self.page_cross;
@@ -520,6 +543,17 @@ impl DaybreakCp {
                         let va = ((self.rh[m.rb as usize] as u32) << 16) | self.ybus as u32;
                         self.mar = ((self.map_base & 0xf) << 16) | ((va >> 8) & 0xffff);
                         self.last_map_va = va >> 8;
+                        if self.map_watch == Some(va >> 8) {
+                            self.map_watch = None;
+                            let ops: Vec<String> = self.op_hist.as_ref().map(|h| h.iter().rev().take(40).map(|(p, o, a)| format!("{p:03x}:{o:02x}@{a:05x}")).collect()).unwrap_or_default();
+                            eprintln!("MAPWATCH vpage {:05x} at uPC {:03x} (instr {}) R0={:04x} R1={:04x} R2={:04x} R3={:04x} R4={:04x} rh2={:02x} recent ops (newest first) {:?}", va >> 8, self.tpc, self.instructions, self.alu.r[0], self.alu.r[1], self.alu.r[2], self.alu.r[3], self.alu.r[4], self.rh[2], ops);
+                            if let Some(t) = &self.utrace {
+                                for (pc, _, x, y, _, a) in t.iter().rev().take(80).rev() {
+                                    eprint!("{pc:03x}:{x:04x}:{y:04x}@{a:05x} ");
+                                }
+                                eprintln!();
+                            }
+                        }
                         if self.map_hist.is_some() {
                             let e = mem.read(self.mar);
                             let h = self.map_hist.as_mut().unwrap();
@@ -529,7 +563,17 @@ impl DaybreakCp {
                             h.push_back((self.tpc, va >> 8, e));
                         }
                     } else {
-                        let hi = if m.afn | 3 == crate::cp::micro::func::R_OR_S { b_old & 0xff00 } else { !b_old & 0xff00 };
+                        // The upper byte of the address is the upper 2901 slices'
+                        // Y output: forced to pass B (or ~B), except that with
+                        // the RAMA destination Y is the A register itself.  Lisp's
+                        // CDR forms an address in R2 and selects it as A this way.
+                        let hi = if m.dest == 2 {
+                            a_old & 0xff00
+                        } else if m.afn | 3 == crate::cp::micro::func::R_OR_S {
+                            b_old & 0xff00
+                        } else {
+                            !b_old & 0xff00
+                        };
                         let splice = (self.ybus & 0x00ff) | hi;
                         self.mar = (((self.rh[m.rb as usize] & 0x1f) as u32) << 16) | splice as u32;
                         if m.mem && (self.alu.pg_carry ^ (m.afn & 1 == 1)) {
@@ -650,6 +694,9 @@ impl DaybreakCp {
                         } else {
                             self.nia_mod |= self.ib_front as u16;
                             self.nia_type = NiaMod::IbDispatch;
+                            if let Some(c) = self.op_count.as_mut() {
+                                c[self.ib_front as usize] += 1;
+                            }
                             if let Some(h) = self.op_hist.as_mut() {
                                 if h.len() >= self.op_hist_len {
                                     h.pop_front();
