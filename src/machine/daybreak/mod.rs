@@ -96,6 +96,8 @@ pub struct Io {
     pub event_log: bool,
     /// Emulated time in seconds, for logs.
     pub now_s: f64,
+    /// DUNNOCK_WATCH_MEM: IOP linear addresses whose writes are logged.
+    pub watch_mem: Vec<u32>,
     pub trace_pc: u32,
 }
 
@@ -501,6 +503,9 @@ impl Bus186 for IopBus<'_> {
     }
     #[inline]
     fn mem_write8(&mut self, a: u32, v: u8) {
+        if self.io.watch_mem.contains(&(a & 0xfffff)) {
+            eprintln!("{:12.6}s IOP {:05x} writes {v:02x} to {:05x}", self.io.now_s, self.io.trace_pc, a & 0xfffff);
+        }
         self.io.mem.write8(a, v)
     }
     fn io_read8(&mut self, port: u16) -> u8 {
@@ -685,6 +690,7 @@ impl Daybreak {
             fdc_log: std::env::var_os("DUNNOCK_FDC_LOG").is_some(),
             event_log: false,
             now_s: 0.0,
+            watch_mem: std::env::var("DUNNOCK_WATCH_MEM").map(|v| v.split(',').filter_map(|x| u32::from_str_radix(x, 16).ok()).collect()).unwrap_or_default(),
             trace_pc: 0,
         };
         // The rigid disk: a new pack takes the configured drive type.
@@ -867,7 +873,7 @@ impl Daybreak {
                 eprintln!("[{:.4}s] PC {pc:05x} AX={:04x} BX={:04x} CX={:04x} DX={:04x} DI={:04x} ES={:04x} DS={:04x} stack {}", self.now_ns as f64 / 1e9, self.iop.regs[0], self.iop.regs[3], self.iop.regs[1], self.iop.regs[2], self.iop.regs[7], self.iop.sregs[0], self.iop.sregs[3], st.join(" "));
             }
         }
-        if self.io.pce.log {
+        if self.io.pce.log || !self.io.watch_mem.is_empty() {
             self.io.trace_pc = self.iop.pc();
             self.io.now_s = self.now_ns as f64 / 1e9;
         }
