@@ -86,11 +86,13 @@ pub struct DlionCp {
     pub cs: Vec<u64>,
     /// CPE: 4K-word banks fitted (1 = the standard CP; `Bank<-` is then a no-op).
     pub banks: usize,
-    /// CPE: the bank register, loaded by `Bank<-` (Ybus bits 0-1). Only the
+    /// CPE: the bank register, loaded by `Bank_` (Ybus bits 0-3). Only the
     /// emulator (task 0) and task 6, through which the IOP reads and writes
     /// the control store, see it; the I/O tasks and the Kernel always run
     /// from bank 0. Traps and faults do not reset it.
     pub bank: usize,
+    /// A Bank_ waiting out the pipeline: (bank, instructions to go).
+    bank_pending: Option<(usize, u8)>,
     /// Real-address bits taken from RH by MAR<- (4 = 1 MW; 5 with more
     /// than 1 MW fitted, as on the XSIS 1108's MCC-P2).
     pub rh_mask: u8,
@@ -148,6 +150,7 @@ impl DlionCp {
             cs: vec![0; 4 * 4096],
             banks: 1,
             bank: 0,
+            bank_pending: None,
             rh_mask: 0xf,
             ops: vec![MicroOp::decode(0); 4 * 4096],
             rh: [0; 16],
@@ -195,6 +198,7 @@ impl DlionCp {
         self.cycle = 1;
         self.click = 0;
         self.bank = 0;
+        self.bank_pending = None;
         self.mint = false;
         self.ekerr = 0;
         self.err_trap = false;
@@ -262,6 +266,14 @@ impl DlionCp {
         }
         self.instructions += 1;
         let task = self.task;
+        if let Some((b, n)) = self.bank_pending {
+            if n == 0 {
+                self.bank = b;
+                self.bank_pending = None;
+            } else {
+                self.bank_pending = Some((b, n - 1));
+            }
+        }
         let m = self.ops[self.cs_addr(task)];
         let mut cin = m.cin;
         let mut invert_pc16 = false;
@@ -372,10 +384,15 @@ impl DlionCp {
         // ---- ALU ----
         self.ybus = self.alu.exec(&m, self.xbus, cin, m.mem && self.cycle == 1);
 
-        // Bank<-: the extended CP's bank register, from Ybus (a no-op on the
-        // standard 4K CP). An unfitted bank wraps onto a fitted one.
-        if m.fsz == fsz::NORM && m.fz == fzn::LOAD_BANK && self.banks > 1 {
-            self.bank = (self.ybus as usize & 3) % self.banks;
+        // Bank_: the extended CP's 4-bit bank register, loaded from Ybus by
+        // fY-Norm 0D, the standard CP's ClrIOPRq ("Bank_ is FYNorm 0D. Beware
+        // the DLion hardware manual lists it as FZ 04", CSL BankSwitching.doc,
+        // 1984). The I/O microcode's ClrIOPRqs must not disturb the
+        // emulator's bank, so only the emulator and the Kernel load it [I].
+        // The new bank takes effect after one extra pipeline stage: a Bank_
+        // in c1 leaves c2 and c3 in the old bank. An unfitted bank wraps.
+        if self.banks > 1 && m.fsy == fsy::NORM && m.fy == fyn::CLR_IOP_RQ && (task == T_EMU || task == T_KERNEL) {
+            self.bank_pending = Some(((self.ybus as usize & 0xf) % self.banks, 2));
         }
 
         // ---- MAR<-, Map<-, MDR<- ----
@@ -876,10 +893,10 @@ mod tests {
         Devices::new(Memory::new(128), vec![0; 0x2000], 0, Ethernet::new(crate::net::open_link("none", [0; 6])), TodClock::new(None))
     }
 
-    /// `Bank <- Ybus <- R0` (A-bypass off: R0 through the ALU, fZ = Bank<-),
-    /// next address 010.
+    /// `Bank _ Ybus _ R0` (R0 through the ALU, fY-Norm 0D = Bank_), next
+    /// address 010.
     fn load_bank_r0() -> u64 {
-        (0x4u64 << 37) | (1 << 32) | (1 << 26) | (0x8 << 20) | (0x8 << 16) | ((fzn::LOAD_BANK as u64) << 12) | 0x010
+        (0x4u64 << 37) | (1 << 32) | (1 << 26) | (0x8 << 20) | ((fyn::CLR_IOP_RQ as u64) << 16) | (0x8 << 12) | 0x010
     }
 
     fn put(cp: &mut DlionCp, a: usize, w: u64) {
@@ -898,7 +915,16 @@ mod tests {
         cp.alu.r[0] = 2;
         cp.chan.iop_wait = false;
         cp.step(&mut dev);
+        // Two more instructions come from the old bank, then the new one.
+        put(&mut cp, 0x010, 0x011);
+        put(&mut cp, 0x011, 0x012);
+        cp.step(&mut dev);
+        cp.step(&mut dev);
+        assert_eq!(cp.bank, 0, "pipeline delay");
+        assert_eq!(cp.tpc[T_EMU], 0x012);
+        cp.step(&mut dev);
         assert_eq!(cp.bank, 2);
+        cp.tpc[T_EMU] = 0x010;
         assert_eq!(cp.cs_addr(T_EMU), 0x2010, "the emulator runs from bank 2");
         assert_eq!(cp.cs_addr(T_DISK), cp.tpc[T_DISK] as usize, "I/O tasks run from bank 0");
         assert_eq!(cp.cs_addr(T_KERNEL), cp.tpc[T_KERNEL] as usize, "the Kernel runs from bank 0");
