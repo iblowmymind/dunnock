@@ -212,6 +212,7 @@ press [BUTTON]   hold a button down     release [BUTTON] let it go
 keydown NAME     hold a key down        keyup NAME       let it go
 screenshot PATH  save the screen        reset            power-cycle
 status           show status            quit             save and exit
+dumpmem PREFIX   write memory images    peek SEG:OFF LEN show 6085 IOP memory (hex)
 ```
 
 With `--seconds 0`, the end of stdin saves the disks and exits, as do SIGINT
@@ -224,7 +225,11 @@ Debugging aids (environment variables): `DUNNOCK_RDC_LOG` (6085 rigid disk
 commands), `DUNNOCK_KBD_LOG` (6085 keyboard UART), `DUNNOCK_PERF` (6085
 per-second counters), `DUNNOCK_EVENT_WINDOW=START:LEN` (6085 interrupt and
 disk timeline), `DUNNOCK_RS232_LOG` (6085 serial output), `DUNNOCK_OPHIST=N` (6085: the last N macro-opcode dispatches, printed at exit), `DUNNOCK_TRACE_IO`,
-`DUNNOCK_TRACE_PORTS` (8010), `DUNNOCK_CP_TRACE_EB`, `DUNNOCK_CP_EVENTS`.
+`DUNNOCK_TRACE_PORTS` (8010), `DUNNOCK_CP_TRACE_EB`, `DUNNOCK_CP_EVENTS`,
+`DUNNOCK_FDC_LOG` (6085 floppy commands), `DUNNOCK_PCE_LOG` (6085 PC option
+board: the IOP's accesses, the PC's traps and IN results),
+`DUNNOCK_WATCH_PC=ADDR,...` (6085: IOP registers at those addresses).
+`DUNNOCK_ROMS` points at the ROM folder.
 
 ### Keyboard mapping
 
