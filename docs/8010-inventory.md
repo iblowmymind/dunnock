@@ -59,7 +59,7 @@ Dunnock files: `src/machine/dandelion/{cp,devices,disk,display,ethernet,fdc,iopd
 | Shugart **SA1004** (10 MB) | 256 cyl x 4 heads, 16 sectors, 8.38 MB, 80 ms, 4.27 MHz; inside cabinet | HWREF p. 4, 72 | emulated (Darkstar image format) |
 | Quantum **Q2040** ("42 MB") | 512 cyl x 8 heads, SA1000-compatible | DSK readme 10.0; SAX; HW88 p. 2-1 | emulated |
 | Quantum **Q2080** (80 MB) | 1172 cyl x 7 heads; support added Nov 1983 in boot microcode | DSK readme 10.0; SAX | emulated |
-| Shugart **SA4008 / "29 MB"** (SA4000 family) | 202 cyl x 8 heads, 28 sectors/track, 23.17 MB formatted, 75 ms, 7.14 MHz, separate console; SA4104 16 heads | HWREF p. 4, 72, 91; DKSVC; HW88 | missing |
+| Shugart **SA4008 / "29 MB"** (SA4000 family) | 202 cyl x 8 heads, 28 sectors/track, 23.17 MB formatted, 75 ms, 7.14 MHz, separate console; SA4104 16 heads | HWREF p. 4, 72, 91; DKSVC; HW88 | emulated (`sa4008`): 28 x 320-word sectors, ~SA1000/SA4000 status, sector pulses (KStatus bit 6 and the FindSect wakeup), sync on any address-mark word; the 29 MB Storage Diagnostic's Fault Analysis passes and the VP 2.0 installer partitions it. Word time 2.47 us instead of 2.24 us (see `disk.rs`). SA4104 missing |
 | **Trident T-300 / T-80** | up to 4 drives, T-300 237.8 MB, 30 ms, 9.6 MHz | HWREF p. 4 | missing |
 | SID portable drives | 10/42 MB removable fixed-disk, 40 lb | HW88 ch. 4 | n/a (same as SA1004/Q2040 images) |
 | Disk change / fault handling | spindle and actuator locks, WriteFault, bad-page error maps, "Rigid Disk Recovery Procedure" | PSVC 3.11, 3.14, 6.26; DKSVC | n/a |
@@ -127,7 +127,7 @@ Source MPC (1,400 entries), PSVC ch. 6. 0000-0010 AltBoot selection; 0060-0099 f
 
 ## 12. Most important gaps in Dunnock (ordered by likely impact)
 1. ~~No RST5.5/RST6.5~~ RST5.5 follows CPAttn and RST6.5 the RS232C SIO (Dec 2026). [I]
-2. **SA4008 (29 MB) and Trident (80/300 MB) disks** and the **extended 10-click round**: cannot run installations that boot from those drives; images in `bitsavers/bits/Xerox/8010` for 29 MB machines would need the SA4000 28-sector format (Darkstar format fixes 16 sectors, 5325 words/track). [I]
+2. **Trident (80/300 MB) disks** and the **extended 10-click round** (the SA4008 is now emulated, image type byte 4 with 8960 words per track). [I]
 3. **CPE / `Bank<-` (16K control store), DES, parallel port** and **memory above 768 KW**: needed for the XSIS 1108/1109 and Cedar-style configurations. [S/I]
 4. **Option board**: RS232C/RS366 (Communication server), LSEP (print server hardware beyond the wake chain), Alto PPI/Burdock, mag tape. [S]
 5. ~~FDC multi-sector/Read Address/Read Track, AltBoot 7-10~~ done (Dec 2026); Trident hardware itself is still missing. [S]

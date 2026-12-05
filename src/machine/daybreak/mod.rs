@@ -421,6 +421,10 @@ impl IopBus<'_> {
             return;
         }
         match port {
+            0x00 | 0x02 if io.mpsc.log => {
+                eprintln!("{:12.6}s PIC OUT {port:02x} <- {v:02x}  irr/isr/imr {:02x}/{:02x}/{:02x}", io.now_s, io.pic_master.irr(), io.pic_master.isr(), io.pic_master.imr());
+                if port == 0 { io.pic_master.write_command(v) } else { io.pic_master.write_data(v) }
+            }
             0x00 => io.pic_master.write_command(v),
             0x02 => io.pic_master.write_data(v),
             0x10 => io.pic_slave.write_command(v),
@@ -982,6 +986,9 @@ impl Daybreak {
         self.now_ns += clocks as u64 * NS_PER_CLOCK;
         self.io.fdc.poll(self.now_ns);
         self.io.mpsc.tick(self.now_ns);
+        if self.io.mpsc.log {
+            self.io.now_s = self.now_ns as f64 / 1e9;
+        }
         if self.now_ns >= self.rs232_next {
             self.poll_rs232();
         }

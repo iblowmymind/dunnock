@@ -36,7 +36,7 @@ traps), the Intel 8085 IOP (RST5.5 from CPAttn, RST7.5 from the floppy) with
 its 8257 DMA, WD1797 floppy controller (including Read Address, Read Track and
 multiple-record transfers) and 8" drive, keyboard/mouse latches, TOD clock,
 maintenance panel, beeper, the SA1000/Quantum rigid disk (SA1004, Q2040,
-Q2080), the display controller, the 10 Mb Ethernet controller and the LSEP
+Q2080) and the SA4000-interface SA4008 (29 MB), the display controller, the 10 Mb Ethernet controller and the LSEP
 print-server wakeup chain (opt-in).
 
 **6085:** the Daybreak Mesa processor (Dandelion-derived microengine, 4K, 8K
@@ -177,14 +177,17 @@ no diagnostics run is needed.
 * **8010** (sa1004, q2040, q2080): every track formatted with the 8010
   Storage Diagnostic 8.0's last test pattern, cylinder 0 rewritten with the
   physical volume "Rd0" and an empty bad page table (word-for-word what its
-  Format command writes, apart from the volume's unique ID).
+  Format command writes, apart from the volume's unique ID). The sa4008
+  gets the same fields in its 28 sectors of 320 words; the 29 Megabyte
+  Storage Diagnostic's Fault Analysis passes on it and the ViewPoint 2.0
+  installer partitions it.
 * **6085** (all 36 types of the System Configuration Utility): every page
   formatted with free-page labels, the physical volume "RD0", an empty bad
   page table and the self-describing-disk page (its two type-specific
   words measured on ST212, TM703 and ST213; the ST212's values elsewhere).
 
 `--list-disk-types` lists them all: 8010 SA1004 (10 MB), Q2040 (40 MB),
-Q2080 (80 MB); 6085 from the 10 MB ST212 to the 190 MB XT2190, and the Fuji
+Q2080 (80 MB), SA4008 (29 MB); 6085 from the 10 MB ST212 to the 190 MB XT2190, and the Fuji
 Xerox list.
 
 ### Command line
