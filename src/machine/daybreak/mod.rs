@@ -106,12 +106,14 @@ pub struct Io {
 impl Io {
     /// A write to the reset-control register (C0/C1).  The controller resets
     /// are active low: the boot ROM releases each device by setting its bit.
-    /// A bit going from 1 to 0 resets b1 the 8274, b8 the rigid disk
-    /// controller and b9 its DMA FIFO.  (b0, the 82586, stays 0 in normal
-    /// operation and is not modelled; b2-b6 are handled by the caller.)
+    /// A bit going from 1 to 0 resets b0 the 82586, b1 the 8274, b8 the rigid
+    /// disk controller and b9 its DMA FIFO.  (b2-b6 are handled by the caller.)
     fn reset_bits(&mut self, new: u16) {
         let fell = self.reset_reg & !new;
         self.reset_reg = new;
+        if fell & 0x0001 != 0 {
+            self.enet.reset();
+        }
         if fell & 0x0002 != 0 {
             self.mpsc.reset();
         }
