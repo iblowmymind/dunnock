@@ -107,11 +107,14 @@ impl Io {
     /// A write to the reset-control register (C0/C1).  The controller resets
     /// are active low: the boot ROM releases each device by setting its bit.
     /// A bit going from 1 to 0 resets b1 the 8274, b8 the rigid disk
-    /// controller and b9 its DMA FIFO.  (b0, the 82586, stays 0 in normal
-    /// operation and is not modelled; b2-b6 are handled by the caller.)
+    /// controller, b9 its DMA FIFO and b0 the 82586, whose next channel
+    /// attention then re-reads the SCP.  (b2-b6 are handled by the caller.)
     fn reset_bits(&mut self, new: u16) {
         let fell = self.reset_reg & !new;
         self.reset_reg = new;
+        if fell & 0x0001 != 0 {
+            self.enet.reset();
+        }
         if fell & 0x0002 != 0 {
             self.mpsc.reset();
         }
@@ -241,14 +244,16 @@ impl FdcDma for FdcDmaPort<'_> {
     }
 }
 
+/// The 82586 is a 24-bit bus master like the disk DMA: the boot ROM points it
+/// at IOP memory (F0xxxx), Pilot's driver at buffers in main memory.
 struct EnetMem<'a>(&'a mut IopMemory);
 
 impl EnetMemory for EnetMem<'_> {
     fn read8(&mut self, a: u32) -> u8 {
-        self.0.read8(a)
+        self.0.dma_read8(a)
     }
     fn write8(&mut self, a: u32, v: u8) {
-        self.0.write8(a, v)
+        self.0.dma_write8(a, v)
     }
 }
 
@@ -697,7 +702,11 @@ impl Daybreak {
             display: Display::new(),
             fb: Framebuffer::new(1216, 925),
             rdc: Rdc::with_timing(!cfg.fast_disks),
-            enet: I82586::new(link),
+            enet: {
+                let mut enet = I82586::new(link);
+                enet.address_mask = 0xFF_FFFF;
+                enet
+            },
             host_prom,
             led: 0,
             control_reg: 0,

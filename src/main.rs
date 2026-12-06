@@ -52,6 +52,8 @@ headless / automation:
   --key NAME@T         press and release key NAME at time T (repeatable)
   --swap PATH@T        change the floppy at time T (repeatable)
   --print-mp           log maintenance-panel code changes
+  --realtime           headless: run at the real machine's speed (for network peers
+                       that keep wall-clock time, e.g. a Dodo boot service)
 
 While running (window or headless), commands can be typed on stdin:
   floppy PATH | eject | type TEXT | key NAME | keydown NAME | keyup NAME | scan CODE | scandown CODE | scanup CODE |
@@ -97,6 +99,7 @@ fn main() {
     }
 
     let mut headless = false;
+    let mut realtime = false;
     let mut seconds = 60.0f64;
     let mut shot: Option<PathBuf> = None;
     let mut shot_every: Option<f64> = None;
@@ -211,6 +214,7 @@ fn main() {
                 }
             }
             "--headless" => headless = true,
+            "--realtime" => realtime = true,
             "--seconds" => seconds = need(&mut i).parse().unwrap_or_else(|_| die("--seconds S")),
             "--screenshot" => shot = Some(need(&mut i).into()),
             "--shot-every" => shot_every = Some(need(&mut i).parse().unwrap_or_else(|_| die("--shot-every S"))),
@@ -247,7 +251,7 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        run_headless(m.as_mut(), seconds, shot, shot_every, print_mp, script);
+        run_headless(m.as_mut(), seconds, shot, shot_every, print_mp, realtime, script);
     } else {
         #[cfg(feature = "gui")]
         dunnock::frontend::window::run(cfg);
@@ -260,6 +264,7 @@ fn run_headless(
     shot: Option<PathBuf>,
     shot_every: Option<f64>,
     print_mp: bool,
+    realtime: bool,
     mut script: Vec<Script>,
 ) {
     script.sort_by(|a, b| a.at.partial_cmp(&b.at).unwrap());
@@ -342,6 +347,12 @@ fn run_headless(
             m.run_for(if d { dunnock::frontend::console::KEY_HOLD_NS } else { dunnock::frontend::console::KEY_GAP_NS });
         } else {
             m.run_for(slice);
+        }
+        if realtime {
+            let ahead = std::time::Duration::from_nanos(m.now_ns()).saturating_sub(start.elapsed());
+            if !ahead.is_zero() {
+                std::thread::sleep(ahead);
+            }
         }
         if print_mp {
             let mp = m.mp_code();

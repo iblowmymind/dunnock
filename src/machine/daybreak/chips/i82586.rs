@@ -9,9 +9,10 @@
 //! * The first CA after reset reads the SCP at 0xFFFF6 (ISCP pointer at +6,
 //!   24 bits), the ISCP (busy byte, SCB offset at +2, SCB base at +4), clears
 //!   the busy byte, writes SCB status = CNA and interrupts.
-//! * **Addresses are masked to the IOP's 20-bit space** ([`I82586::address_mask`],
-//!   default 0xFFFFF): the boot EPROM's SCP holds ISCP = 0xF000A0, which only
-//!   makes sense as 0x000A0.
+//! * **Addresses are masked with [`I82586::address_mask`]** (default 0xFFFFF,
+//!   the IOP's 20-bit space).  The 6085 sets 24 bits and decodes them in its
+//!   [`EnetMemory`]: the boot EPROM's SCP holds ISCP = 0xF000A0 (IOP memory
+//!   0x000A0), while Pilot's driver uses buffers in main memory.
 //! * Later CAs execute the SCB: ACK bits clear the matching status bits; CU
 //!   Start walks the command list (EL ends it, S suspends it, a self-link or
 //!   256 blocks stop it), marking each block C|OK, and sets status CX|CNA;
@@ -108,7 +109,7 @@ pub struct I82586 {
     next_rbd: u16,
     poll_accum: u32,
 
-    /// Physical address mask (the board decodes 20 bits).
+    /// Physical address mask.
     pub address_mask: u32,
     /// Clocks from Channel Attention (or frame reception) to the interrupt.
     pub interrupt_delay_clocks: u32,
@@ -318,7 +319,12 @@ impl I82586 {
 
         mem.write16(self.addr(scb + 2), 0);
         mem.write16(scb, status);
-        self.schedule_interrupt();
+        // INT follows the four event bits: acknowledging them all drops it.
+        if status & STAT_ACK_MASK != 0 {
+            self.schedule_interrupt();
+        } else {
+            self.countdown = None;
+        }
     }
 
     fn run_command_list(&mut self, mem: &mut dyn EnetMemory, first: u16) {

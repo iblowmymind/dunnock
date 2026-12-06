@@ -169,7 +169,8 @@ pub struct DaybreakCp {
     pit0_accum: u64,
     pit_latch1: u16,
     pit_latch2: u16,
-    pit_latched: bool,
+    pit_latched1: bool,
+    pit_latched2: bool,
     pit_msb1: bool,
     pit_msb2: bool,
     /// Vector stack over/underflow errors through the error trap (the microcode has
@@ -289,7 +290,8 @@ impl DaybreakCp {
             pit0_accum: 0,
             pit_latch1: 0,
             pit_latch2: 0,
-            pit_latched: false,
+            pit_latched1: false,
+            pit_latched2: false,
             pit_msb1: false,
             pit_msb2: false,
             stack_traps_vector: false,
@@ -364,20 +366,31 @@ impl DaybreakCp {
         }
     }
 
+    /// Counter 2 is clocked by counter 1's output (mode 2), which falls as
+    /// counter 1 reaches 1: it "carries at 1", and the microcode's @RRIT
+    /// builds the pulse count as `-counter2 : 1 - counter1` (MiscDaybreak.mc).
+    fn pit_counter2(&self) -> u16 {
+        (self.pit32.wrapping_sub(2) >> 16) as u16
+    }
+
     fn pit_read(&mut self) -> u16 {
         match self.io_port {
             0x41 => {
-                let v = if self.pit_latched { self.pit_latch1 } else { self.pit32 as u16 };
+                let v = if self.pit_latched1 { self.pit_latch1 } else { self.pit32 as u16 };
                 let b = if self.pit_msb1 { v >> 8 } else { v & 0xff };
                 if self.pit_msb1 {
-                    self.pit_latched = false;
+                    self.pit_latched1 = false;
                 }
                 self.pit_msb1 = !self.pit_msb1;
                 b
             }
             0x42 => {
-                let v = if self.pit_latched { self.pit_latch2 } else { (self.pit32 >> 16) as u16 };
+                // Each counter's latch holds until that counter is read out.
+                let v = if self.pit_latched2 { self.pit_latch2 } else { self.pit_counter2() };
                 let b = if self.pit_msb2 { v >> 8 } else { v & 0xff };
+                if self.pit_msb2 {
+                    self.pit_latched2 = false;
+                }
                 self.pit_msb2 = !self.pit_msb2;
                 b
             }
@@ -397,8 +410,9 @@ impl DaybreakCp {
         }
         if self.io_port == 0x43 && v & 0xff == 0xdc {
             self.pit_latch1 = self.pit32 as u16;
-            self.pit_latch2 = (self.pit32 >> 16) as u16;
-            self.pit_latched = true;
+            self.pit_latch2 = self.pit_counter2();
+            self.pit_latched1 = true;
+            self.pit_latched2 = true;
             self.pit_msb1 = false;
             self.pit_msb2 = false;
         }
