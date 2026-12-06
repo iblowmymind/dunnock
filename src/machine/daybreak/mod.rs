@@ -576,6 +576,14 @@ impl Bus186 for IopBus<'_> {
             self.io.eeprom.write_config(v);
             return;
         }
+        if port == 0xb0 {
+            // The diagnostics use 16-bit OUTs here, which are atomic on
+            // hardware.  Splitting them into byte writes briefly re-presents
+            // the old high byte and rings the IOP->CP interrupt twice.
+            self.io.cs_reg = v;
+            self.cp.write_cs_reg(v);
+            return;
+        }
         self.port_write(port, v as u8);
         self.port_write(port.wrapping_add(1), (v >> 8) as u8);
     }
