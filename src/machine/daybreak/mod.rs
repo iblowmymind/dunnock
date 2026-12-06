@@ -281,6 +281,10 @@ impl Bus186 for PcBus<'_> {
         if (0xb0000..0xc0000).contains(&a) {
             self.io.pce.display_write(a);
         }
+        // The 80186's upper chip select takes the cycle away from mapped memory.
+        if a >= self.io.pce.ucs_base {
+            return;
+        }
         self.io.mem.pc_write8(a, v)
     }
     fn io_read8(&mut self, port: u16) -> u8 {
@@ -298,6 +302,15 @@ impl Bus186 for PcBus<'_> {
     }
     fn io_write16(&mut self, port: u16, v: u16) {
         self.io.pce.trap(pce::Trap { port, is_in: false, word: true, data: v });
+    }
+    /// The trapper sees the 80186's writes to its own registers too (the
+    /// PCE diagnostic waits for the ones to FFA6h, FFA8h and FF38h).
+    fn pcb_write(&mut self, port: u16, word: bool, v: u16) {
+        if word && port & 0xff == 0xa0 {
+            self.io.pce.ucs_base = (v as u32 & 0xffc0) << 4;
+        }
+        let data = if !word && port & 1 != 0 { v << 8 } else { v };
+        self.io.pce.trap(pce::Trap { port, is_in: false, word, data });
     }
     fn cascade_ack(&mut self, pin: usize) -> u8 {
         let pic = &mut self.io.pce.pic;
@@ -911,6 +924,9 @@ impl Daybreak {
             let v = m(0xfd004) as u16 | (m(0xfd005) as u16) << 8;
             let word = m(0xfd006) == 0xff;
             eprintln!("{:12.6}s PC IN  {:04x} = {}", self.now_ns as f64 / 1e9, t.port, if word { format!("{v:04x}") } else { format!("{:02x}", v & 0xff) });
+        }
+        if std::mem::take(&mut self.io.pce.nmi) {
+            self.pc.raise_nmi();
         }
         let int0 = self.io.pce.pic.has_pending().is_some();
         self.pc.set_int_pin(0, int0);

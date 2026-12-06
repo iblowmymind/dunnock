@@ -484,7 +484,10 @@ impl I80186 {
     #[inline]
     fn out8<B: Bus186 + ?Sized>(&mut self, bus: &mut B, port: u16, v: u8) {
         match self.pcb.io_offset(port) {
-            Some(o) => self.pcb.write8(o, v),
+            Some(o) => {
+                self.pcb.write8(o, v);
+                bus.pcb_write(port, false, v as u16);
+            }
             None => bus.io_write8(port, v),
         }
     }
@@ -492,7 +495,10 @@ impl I80186 {
     #[inline]
     fn out16<B: Bus186 + ?Sized>(&mut self, bus: &mut B, port: u16, v: u16) {
         match self.pcb.io_offset(port) {
-            Some(o) => self.pcb.write16(o, v),
+            Some(o) => {
+                self.pcb.write16(o, v);
+                bus.pcb_write(port, true, v);
+            }
             None => bus.io_write16(port, v),
         }
     }

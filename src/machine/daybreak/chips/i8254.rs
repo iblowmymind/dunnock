@@ -10,8 +10,11 @@
 //!   modulo the period (a loaded value of 0 means 65536), so every mode is
 //!   periodic and BCD is recorded but not honoured;
 //! * mode 3 OUT is high for the first `(period+1)/2` clocks of each period;
+//! * mode 0 OUT goes high at the first terminal count and stays high; a low
+//!   GATE stops the count (the PC option board's diagnostic checks both);
 //! * every other mode sets OUT to `count == 0`, which the modular count
-//!   never reaches, so OUT reads low after the first tick.  The boot-ROM
+//!   never reaches, so OUT reads low after the first tick (mode 2 still
+//!   reports an edge per period).  The boot-ROM
 //!   timer test only needs mode 3's OUT to toggle via the read-back status.
 //!
 //! Clocking: Doovke feeds the counters raw IOP clocks one-for-one
@@ -32,6 +35,7 @@ struct Counter {
     bcd: bool,
     output: bool,
     running: bool,
+    gate: bool,
     null_count: bool,
     write_msb_next: bool,
     read_msb_next: bool,
@@ -52,6 +56,7 @@ impl Counter {
             bcd: false,
             output: false,
             running: false,
+            gate: true,
             null_count: false,
             write_msb_next: false,
             read_msb_next: false,
@@ -248,7 +253,7 @@ impl I8254 {
         }
         let mut edges = 0;
         for (i, c) in self.c.iter_mut().enumerate() {
-            if !c.running {
+            if !c.running || (c.mode == 0 && !c.gate) {
                 continue;
             }
             let period = c.period();
@@ -263,9 +268,15 @@ impl I8254 {
                 if (wrapped && period >= 2) || (c.output && !before) {
                     edges |= 1 << i;
                 }
+            } else if c.mode == 0 {
+                // OUT goes high at terminal count and stays there.
+                if wrapped && !before {
+                    c.output = true;
+                    edges |= 1 << i;
+                }
             } else {
                 c.output = c.count == 0;
-                if c.output && !before {
+                if (c.output && !before) || (wrapped && c.mode == 2) {
                     edges |= 1 << i;
                 }
             }
@@ -274,6 +285,12 @@ impl I8254 {
     }
 
     /// Current OUT pin of counter `n`.
+    /// The GATE input of counter `n` (high unless wired otherwise); low
+    /// stops a mode 0 count.
+    pub fn set_gate(&mut self, n: usize, high: bool) {
+        self.c[n].gate = high;
+    }
+
     pub fn output(&self, n: usize) -> bool {
         self.c[n].output
     }

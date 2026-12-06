@@ -35,6 +35,8 @@ pub trait Bus186 {
     fn io_read16(&mut self, port: u16) -> u16 {
         self.io_read8(port) as u16 | ((self.io_read8(port.wrapping_add(1)) as u16) << 8)
     }
+    /// A write to the peripheral control block also runs a bus cycle.
+    fn pcb_write(&mut self, _port: u16, _word: bool, _value: u16) {}
     fn io_write16(&mut self, port: u16, value: u16) {
         self.io_write8(port, value as u8);
         self.io_write8(port.wrapping_add(1), (value >> 8) as u8);
