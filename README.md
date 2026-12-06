@@ -4,12 +4,6 @@ Dunnock is an emulator for the Xerox **8010** ("Dandelion", also sold as the
 1108), **6085** ("Daybreak", internally "Dove"; also the 1186) and **6085-2**
 ("Duke") workstations, written from scratch in Rust.
 
-It was written using the [Darkstar](https://github.com/techfury90/Darkstar)
-emulator (8010) and its `doovke` branch (6085) as references for hardware
-behaviour, but it is a new implementation with its own architecture.  Its
-user interface follows Darkstar's: a System menu, a configuration dialog and
-a configuration file.
-
 ## Status
 
 | Machine | State |
@@ -321,6 +315,10 @@ CPUTEST, 8085EXM), a subset of the SingleStepTests 8088 suite for the 80186
 both machines, the EEPROM checksum against all dumped EEPROMs, and the
 formatter's disk layout.
 
-## License
+## Acknowledgments
 
-BSD 2-Clause.
+Dunnock is licensed under the MIT license, see `license`.
+
+"Xerox", "XSoft", "ViewPoint" and "GlobalView" are trademarks of Xerox Corporation, © Xerox Corporation and XSoft. This project is not affiliated with or endorsed by Xerox.
+
+Thank you to [Darkstar](https://github.com/livingcomputermuseum/Darkstar) and [Darkstar-doovke](https://github.com/techfury90/Darkstar/tree/doovke) for providing the base references for this project!
