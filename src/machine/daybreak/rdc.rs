@@ -403,12 +403,16 @@ impl RigidDrive {
         self.formatted[p] = true;
         self.persist(p);
     }
-    pub fn format(&mut self, p: usize) {
+    pub fn format(&mut self, p: usize, label: &[u16]) {
         if p >= self.formatted.len() {
             return;
         }
-        self.data[p * SECTOR_BYTES..(p + 1) * SECTOR_BYTES].fill(0);
-        self.labels[p * LABEL_WORDS..(p + 1) * LABEL_WORDS].fill(0);
+        // The controller fills the data field with a byte count; the
+        // diagnostics' new-disk check reads it back (as words 0100, 0302...).
+        for (i, b) in self.data[p * SECTOR_BYTES..(p + 1) * SECTOR_BYTES].iter_mut().enumerate() {
+            *b = (i ^ 1) as u8;
+        }
+        self.labels[p * LABEL_WORDS..(p + 1) * LABEL_WORDS].copy_from_slice(&label[..LABEL_WORDS]);
         self.formatted[p] = true;
         self.persist(p);
     }
@@ -1137,11 +1141,26 @@ impl Rdc {
                 break;
             }
             for s in 0..g.sectors {
-                self.drive.format(g.page(c, h, s));
+                // Every sector gets the DOB's label, with its own page number.
+                let p = g.page(c, h, s);
+                let mut label = [0u16; LABEL_WORDS];
+                label.copy_from_slice(&self.dob[W_LABEL..W_LABEL + LABEL_WORDS]);
+                label[5] = bswap(p as u16);
+                label[6] = (label[6] & 0xff01) | ((((p >> 16) & 0x7f) as u16) << 1);
+                self.drive.format(p, &label);
             }
         }
-        self.dob[W_CUR_CYL] = bswap(cyl as u16);
-        self.dob[W_STATUS] = Self::status_word(1, cyl);
+        // Like a transfer, a format leaves the DOB at the last sector it
+        // did: the head carries on from there when a cylinder takes two
+        // commands.
+        let last = (g.page(cyl, head, 0) + tracks * g.sectors - 1).min(g.cylinders * g.heads * g.sectors - 1);
+        let (c, h, s) = g.chs(last);
+        self.dob[16] = bswap(c as u16);
+        self.dob[17] = ((s << 8) | h) as u16;
+        self.dob[W_LABEL + 5] = bswap(last as u16);
+        self.dob[W_LABEL + 6] = (self.dob[W_LABEL + 6] & 0xff01) | ((((last >> 16) & 0x7f) as u16) << 1);
+        self.dob[W_CUR_CYL] = bswap(c as u16);
+        self.dob[W_STATUS] = Self::status_word(1, c);
     }
 }
 

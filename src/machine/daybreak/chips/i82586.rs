@@ -305,17 +305,20 @@ impl I82586 {
             _ => {}
         }
 
+        // A frame transmitted in loopback is received while the list runs,
+        // and posts its own status.
+        mem.write16(scb, status);
         match (command >> 8) & 7 {
             1 => {
                 let first = mem.read16(self.addr(scb + 4));
                 self.run_command_list(mem, first);
-                status |= STAT_CX | STAT_CNA;
+                status = mem.read16(scb) | STAT_CX | STAT_CNA;
             }
             2 => {
                 if let Some(next) = self.cu_suspended_at.take() {
                     self.run_command_list(mem, next);
                 }
-                status |= STAT_CX | STAT_CNA;
+                status = mem.read16(scb) | STAT_CX | STAT_CNA;
             }
             4 => {
                 self.cu_suspended_at = None;
@@ -855,5 +858,7 @@ mod tests {
         assert_eq!(m.read8(0x7000), 0x30);
         assert_eq!(m.read8(0x7000 + 19), 0x30 + 19);
         assert_eq!(r16(&mut m, BASE + 0x500), 0xC000 | 20);
+        // The looped-back frame is reported along with the command.
+        assert_eq!(r16(&mut m, scb) & 0xF000, 0xE000);
     }
 }
