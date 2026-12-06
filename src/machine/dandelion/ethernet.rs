@@ -196,6 +196,9 @@ impl Ethernet {
             }
             self.input.clear();
             self.crc.reset();
+            // An abandoned packet must not leave the receiver busy.
+            sched.cancel(self.rx_ev);
+            self.rx_running = false;
         }
         self.update_wakeup(wake);
     }
@@ -327,6 +330,10 @@ impl Ethernet {
             && !self.rx_running
         {
             if let Some(pkt) = self.link.poll() {
+                // The hardware also hands the microcode the 4 CRC bytes; the
+                // head subtracts them from the received length.
+                let mut pkt = pkt;
+                pkt.extend_from_slice(&[0; 4]);
                 for c in pkt.chunks(2) {
                     let w = if c.len() == 2 { (c[0] as u16) << 8 | c[1] as u16 } else { (c[0] as u16) << 8 };
                     self.input.push_back(w);
@@ -375,7 +382,9 @@ impl Ethernet {
         let tx = self.enable_tx && self.fifo.len() < 16 && !self.defer && !self.last_word;
         let defer = self.defer && self.tick_elapsed;
         let rx = !self.rx_mode_n && (self.fifo.len() > 2 || self.last_rword);
-        if tx || defer || rx || self.out_attn || self.in_attn {
+        // TurnOff is how another task gets the Ethernet task's attention
+        // (the boot microcode starts and times out its Ethernet boot that way).
+        if tx || defer || rx || self.out_attn || self.in_attn || !self.turn_off_n {
             *wake |= 1 << T_ETHER;
         } else {
             *wake &= !(1 << T_ETHER);
