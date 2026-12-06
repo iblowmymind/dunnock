@@ -243,6 +243,13 @@ impl I8272 {
         }
     }
 
+    /// The reset line going active: INT drops and stays low until the
+    /// release, whose drive-status interrupt is then a fresh edge.
+    pub fn assert_reset(&mut self) {
+        self.int = false;
+        self.due_ns = None;
+    }
+
     /// Hardware reset (release edge of WriteResetReg bit 2): idle, present
     /// cylinder 0, four pending drive-status senses, INT asserted.  Specify
     /// parameters survive.

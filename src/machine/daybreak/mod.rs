@@ -36,18 +36,26 @@ use std::io;
 use std::path::Path;
 use std::time::Instant;
 
+/// Interval of an idle keyboard's mouse reports.
+const KBD_IDLE_NS: u64 = 450_000_000;
+
 /// IOP clock (and the timebase for everything else on the board).
 pub const CLOCK_HZ: u64 = 8_000_000;
 const NS_PER_CLOCK: u64 = 125;
-/// Display retrace (frame) interrupt: 26.316 ms = 38 Hz.
-const RETRACE_CLOCKS: u32 = 210_526;
+/// Display vertical event interrupt, raised at the end of each of the two
+/// interlaced fields. The frame is 737 lines of 1120 bits at 29.4912 MHz on
+/// the 15-inch monitor and 981 lines of 1520 bits at 54 MHz on the 19-inch
+/// one, so a field takes 13.995 or 13.807 ms. The boot diagnostics (A400)
+/// count 143-144 or 145-146 of them across a two-second delay loop.
+const FIELD_CLOCKS_15: u32 = 111_958;
+const FIELD_CLOCKS_19: u32 = 110_453;
 /// Keyboard release flag.
 const KEY_UP: u8 = 0x80;
 
 /// Everything the 80186 reaches over its buses.
 pub struct Io {
     pub mem: IopMemory,
-    /// A 6085-2 (Duke): IOP-2 machine ID, 10 MHz board clock.
+    /// A 6085-2 (Duke): IOP-2 machine ID, 100 ns microcycle.
     pub duke: bool,
     /// The PC Emulation option board (when the configuration fits one).
     pub pce: pce::PceBoard,
@@ -319,6 +327,13 @@ impl IopBus<'_> {
 
     fn port_read_inner(&mut self, port: u16) -> u8 {
         let io = &mut *self.io;
+        if (0x8000..=0xdfff).contains(&port) {
+            let nia = (io.cs_reg & 0x0400 != 0).then(|| self.cp.nia(self.cs));
+            return self.cs.read_lane(port, nia);
+        }
+        if (0xe010..=0xe01f).contains(&port) {
+            return io.mem.map[(port - 0xe010) as usize];
+        }
         if Display::handles(port) {
             return io.display.read(port);
         }
@@ -503,6 +518,9 @@ impl IopBus<'_> {
                 if v & 0x04 != 0 && io.prev_reset & 0x04 == 0 {
                     io.fdc.reset();
                 }
+                if v & 0x04 == 0 && io.prev_reset & 0x04 != 0 {
+                    io.fdc.assert_reset();
+                }
                 if (v ^ io.prev_reset) & 0x80 != 0 {
                     io.pce.note(if v & 0x80 == 0 { "reset asserted" } else { "reset released" }, io.now_s);
                     io.pce.set_reset(v & 0x80 == 0);
@@ -550,7 +568,7 @@ impl Bus186 for IopBus<'_> {
             return self.io.display.read(port) as u16 | (self.io.display.read(port + 1) as u16) << 8;
         }
         if Rdc::handles(port) {
-            return self.io.rdc.read(port) as u16;
+            return self.io.rdc.read16(port);
         }
         if (0xf0..=0xff).contains(&port) {
             // Arbiter commands decode address bits: 02h HoldIOP, 04h AllowRDC,
@@ -611,7 +629,7 @@ impl Bus186 for IopBus<'_> {
 
 pub struct Daybreak {
     pub iop: I80186,
-    /// Fifths of a board clock left over from the 6085-2's 10 MHz CPU.
+    /// Quarters of a 6085-2 microcycle carried between IOP instructions.
     clock_frac: u32,
     /// The PC option board's 80186 (runs only while it owns the bus).
     pub pc: I80186,
@@ -630,6 +648,8 @@ pub struct Daybreak {
     keys: VecDeque<(u64, u8)>,
     mouse_dx: i32,
     mouse_dy: i32,
+    /// When the keyboard last had something to send.
+    kbd_sent_ns: u64,
     last_render: Option<Instant>,
     dirty_frame: bool,
     trace_from: Option<u64>,
@@ -822,6 +842,7 @@ impl Daybreak {
             keys: VecDeque::new(),
             mouse_dx: 0,
             mouse_dy: 0,
+            kbd_sent_ns: 0,
             last_render: None,
             dirty_frame: true,
             pending_floppy: None,
@@ -951,18 +972,7 @@ impl Daybreak {
             let mut bus = IopBus { io: &mut self.io, cp: &mut self.cp, cs: &mut self.cs };
             self.iop.step(&mut bus)
         };
-        // The 6085-2 runs its 80186 and the Mesa-bus 8254 from a 10 MHz clock
-        // (Pilot: 1280 us per hundred pulses and 40 ms ticks, against the
-        // 6085's 1600 and 50, ProcessorHeadDove.mesa). Everything else keeps
-        // the board's 8 MHz time base, so `clocks` counts 125 ns units.
-        let clocks = if self.io.duke {
-            self.clock_frac += cpu_clocks * 4;
-            let c = self.clock_frac / 5;
-            self.clock_frac %= 5;
-            c
-        } else {
-            cpu_clocks
-        };
+        let clocks = cpu_clocks;
         self.iop_instructions += 1;
         if let Some(d) = self.io.dma_done.take() {
             let pcb = &mut self.iop.pcb;
@@ -987,8 +997,9 @@ impl Daybreak {
             }
         }
         io.retrace_accum += clocks;
-        if io.retrace_accum >= RETRACE_CLOCKS {
-            io.retrace_accum -= RETRACE_CLOCKS;
+        let field = if io.display.type_size & 1 != 0 { FIELD_CLOCKS_15 } else { FIELD_CLOCKS_19 };
+        if io.retrace_accum >= field {
+            io.retrace_accum -= field;
             io.raise_retrace();
             self.dirty_frame = true;
         }
@@ -1007,10 +1018,23 @@ impl Daybreak {
                 io.pce.running = false;
             }
         }
-        self.cp.advance_pit(if self.io.duke { cpu_clocks } else { clocks });
+        // The 6085-2's MPB-2 runs a 100 ns microcycle against the 6085's 125,
+        // and the Mesa-bus 8254 is clocked with it (Pilot: 1280 us per hundred
+        // pulses and 40 ms ticks, against 1600 and 50, ProcessorHeadDove.mesa).
+        // The IOP keeps its 8 MHz: the boot diagnostics time the display's
+        // retrace and the CP against 80186 loops with the 6085's limits.
+        let cp_clocks = if self.io.duke {
+            self.clock_frac += clocks * 5;
+            let c = self.clock_frac / 4;
+            self.clock_frac %= 4;
+            c
+        } else {
+            clocks
+        };
+        self.cp.advance_pit(cp_clocks);
         {
             let mut mem = CpMemory { top: self.io.mem.top, ram: &mut self.io.mem.dram, parity: &mut self.io.mem.parity };
-            self.cp.run_cycles(clocks, &self.cs, &mut mem);
+            self.cp.run_cycles(cp_clocks, &self.cs, &mut mem);
         }
         if let Some((start, len)) = self.event_window {
             if self.now_ns >= start && self.now_ns < start + len {
@@ -1115,6 +1139,20 @@ impl Daybreak {
             self.io.kbd.push_rx(0xff);
             self.io.kbd.push_rx(sm(dx));
             self.io.kbd.push_rx(sm(dy));
+        }
+        // An idle keyboard re-sends the mouse coordinates every 400-500 ms
+        // (IOP-TR ch. 9); the boot diagnostics' system test uses these
+        // interrupts as its time base and reports fault 0080 without them.
+        // The keyboard is silent while held in reset, and cut off from the
+        // UART while that is looped back.
+        let connected = self.io.reset_reg & 0x4020 == 0x0020;
+        if !connected || self.io.kbd.rx_backlog() != 0 {
+            self.kbd_sent_ns = self.now_ns;
+        } else if self.now_ns - self.kbd_sent_ns >= KBD_IDLE_NS {
+            self.kbd_sent_ns = self.now_ns;
+            for b in [0xff, 0, 0] {
+                self.io.kbd.push_rx(b);
+            }
         }
     }
 

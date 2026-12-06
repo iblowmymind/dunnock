@@ -547,5 +547,7 @@ fn clock_counts_are_plausible() {
     let (mut cpu, mut bus) = setup(&[0x90, 0xB8, 1, 0, 0xF7, 0xE3, 0xF7, 0xF3, 0xEB, 0x00]);
     cpu.regs[BX] = 3;
     let c: Vec<u32> = (0..5).map(|_| cpu.step(&mut bus)).collect();
-    assert_eq!(c, vec![3, 4, 36, 38, 14]);
+    // MUL waits a clock for its second byte: the queue is still filling
+    // after reset.
+    assert_eq!(c, vec![3, 4, 37, 38, 14]);
 }

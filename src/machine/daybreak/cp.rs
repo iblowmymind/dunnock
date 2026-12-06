@@ -104,6 +104,138 @@ impl ControlStore {
         op.inia ^= 0x00f;
         self.ops[a] = op;
     }
+
+    /// Read back one byte lane of a microword (the IOP's diagnostics verify
+    /// the control store through the ports they load it by).
+    /// With IOPRdNIA set the store is addressed by the halted processor's
+    /// next-instruction address instead (`nia`), which is how the IOP finds
+    /// out where a test's microcode stopped.
+    pub fn read_lane(&self, port: u16, nia: Option<usize>) -> u8 {
+        let lane = ((port >> 12) & 0xf) as u32 - 8;
+        let a = nia.unwrap_or(self.load_bank * BANK_WORDS + (port & 0xfff) as usize);
+        (self.words[a] >> (40 - 8 * lane)) as u8
+    }
+}
+
+/// The Mesa-bus 8254 (I/O 40h-43h), all three counters in mode 2 with
+/// two-byte counts. Counter 0 is the process timer and interrupts the
+/// processor each time it reloads; counters 1 and 2 form the 32-bit interval
+/// timer, counter 2 being clocked by counter 1's output, which falls as
+/// counter 1 reaches 1. Counters 0 and 1 count 16 us clocks while their gates
+/// are open (I/O 48h/4Ch close and open counter 0's, 50h/54h the other two's).
+#[derive(Clone, Copy)]
+struct MesaPit {
+    /// Quarter IOP clocks towards the next 16 us clock.
+    accum: u32,
+    /// Current counts, 1..=65536.
+    count: [u32; 3],
+    reload: [u32; 3],
+    /// A gate that has just opened reloads the counter on the next clock.
+    reload_next: [bool; 2],
+    gate: [bool; 2],
+    write_lsb: [u8; 3],
+    write_msb: [bool; 3],
+    latch: [Option<u16>; 3],
+    read_msb: [bool; 3],
+}
+
+impl MesaPit {
+    fn new() -> Self {
+        MesaPit {
+            accum: 0,
+            // Until the microcode programs it the process timer runs at its
+            // usual 50 ms.
+            count: [3125, 0x10000, 0x10000],
+            reload: [3125, 0x10000, 0x10000],
+            reload_next: [false; 2],
+            gate: [true; 2],
+            write_lsb: [0; 3],
+            write_msb: [false; 3],
+            latch: [None; 3],
+            read_msb: [false; 3],
+        }
+    }
+
+    /// One 16 us clock; true when counter 0 reloads.
+    fn tick(&mut self) -> bool {
+        let mut interrupt = false;
+        for n in 0..2 {
+            if self.reload_next[n] {
+                self.reload_next[n] = false;
+                self.count[n] = self.reload[n];
+            } else if self.gate[n] {
+                self.count[n] -= 1;
+                if self.count[n] == 0 {
+                    self.count[n] = self.reload[n];
+                    interrupt |= n == 0;
+                } else if n == 1 && self.count[1] == 1 {
+                    self.count[2] -= 1;
+                    if self.count[2] == 0 {
+                        self.count[2] = self.reload[2];
+                    }
+                }
+            }
+        }
+        interrupt
+    }
+
+    fn set_gate(&mut self, n: usize, open: bool) {
+        if open && !self.gate[n] {
+            self.reload_next[n] = true;
+        }
+        self.gate[n] = open;
+    }
+
+    fn control(&mut self, v: u8) {
+        let counter = (v >> 6) as usize;
+        if counter == 3 {
+            // Read-back command: latch the counts of the selected counters.
+            if v & 0x20 == 0 {
+                for n in 0..3 {
+                    if v & (2 << n) != 0 {
+                        self.latch_count(n);
+                    }
+                }
+            }
+        } else if v & 0x30 == 0 {
+            self.latch_count(counter);
+        } else {
+            self.write_msb[counter] = false;
+            self.read_msb[counter] = false;
+            self.latch[counter] = None;
+        }
+    }
+
+    fn latch_count(&mut self, n: usize) {
+        if self.latch[n].is_none() {
+            self.latch[n] = Some(self.count[n] as u16);
+            self.read_msb[n] = false;
+        }
+    }
+
+    /// Counts are loaded at once rather than on the counter's next clock
+    /// (counter 2 only sees a clock once per cycle of counter 1).
+    fn write(&mut self, n: usize, v: u8) {
+        if !self.write_msb[n] {
+            self.write_lsb[n] = v;
+        } else {
+            let c = (v as u32) << 8 | self.write_lsb[n] as u32;
+            self.reload[n] = if c == 0 { 0x10000 } else { c };
+            self.count[n] = self.reload[n];
+        }
+        self.write_msb[n] = !self.write_msb[n];
+    }
+
+    /// Each counter's latch holds until that counter has been read out.
+    fn read(&mut self, n: usize) -> u16 {
+        let v = self.latch[n].unwrap_or(self.count[n] as u16);
+        let b = if self.read_msb[n] { v >> 8 } else { v & 0xff };
+        if self.read_msb[n] {
+            self.latch[n] = None;
+        }
+        self.read_msb[n] = !self.read_msb[n];
+        b
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -142,6 +274,7 @@ pub struct DaybreakCp {
     pub mint: bool,
     mint_pending: Option<u32>,
     pub mint_delay_clocks: u32,
+    iop_int_bit: bool,
     /// Mesa-bus 8254 counter 0 output (interrupt register bit 15, the process tick).
     pub timer_int: bool,
     /// The microcode's own interrupt request (MesaIntRq, interrupt register
@@ -154,25 +287,20 @@ pub struct DaybreakCp {
     /// Mesa processor held in reset by the IOP.
     pub reset_held: bool,
     pub run: bool,
-    prev_running: bool,
+    /// A reset leaves the processor stopped at the boot trap until the IOP
+    /// next lifts Halt (the diagnostics patch the trap handler's exit after
+    /// releasing the reset with Halt already lifted, and expect the new exit
+    /// to be taken). A halt alone resumes where it stopped.
+    boot_trap_pending: bool,
+    boot_trap_armed: bool,
+    run_was: bool,
     /// CP -> IOP interrupt request (SetMPIntIOP); the machine edges it onto the slave PIC.
     pub mesa_int_request: bool,
     pub mesa_int_edge: bool,
     // Mesa-bus I/O (8254)
     io_ref_pending: bool,
     io_port: u8,
-    pit32: u32,
-    pit_accum: u32,
-    pit0_reload: u32,
-    pit0_latch: u32,
-    pit0_hi: bool,
-    pit0_accum: u64,
-    pit_latch1: u16,
-    pit_latch2: u16,
-    pit_latched1: bool,
-    pit_latched2: bool,
-    pit_msb1: bool,
-    pit_msb2: bool,
+    pit: MesaPit,
     /// Vector stack over/underflow errors through the error trap (the microcode has
     /// a StackErr handler).  Doovke only recorded them.
     pub stack_traps_vector: bool,
@@ -270,6 +398,7 @@ impl DaybreakCp {
             map_hist: std::env::var("DUNNOCK_MAPHIST").ok().map(|_| std::collections::VecDeque::new()),
             op_count: std::env::var("DUNNOCK_OPCOUNT").ok().map(|_| Box::new([0u64; 256])),
             op_hist_len: std::env::var("DUNNOCK_OPHIST").ok().and_then(|v| v.parse().ok()).unwrap_or(200),
+            iop_int_bit: false,
             mint_delay_clocks: std::env::var("DUNNOCK_MINT_DELAY").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
             timer_int: false,
             mint_rq: false,
@@ -277,24 +406,15 @@ impl DaybreakCp {
             trap_code: 0,
             reset_held: true,
             run: false,
-            prev_running: false,
+            boot_trap_pending: true,
+            boot_trap_armed: false,
+            run_was: false,
             mesa_int_request: false,
             mesa_int_edge: false,
             io_ref_pending: false,
             io_port: 0,
-            pit32: 0xffff_ffff,
-            pit_accum: 0,
-            pit0_reload: 0,
-            pit0_latch: 0,
-            pit0_hi: false,
-            pit0_accum: 0,
-            pit_latch1: 0,
-            pit_latch2: 0,
-            pit_latched1: false,
-            pit_latched2: false,
-            pit_msb1: false,
-            pit_msb2: false,
-            stack_traps_vector: false,
+            pit: MesaPit::new(),
+            stack_traps_vector: true,
             instructions: 0,
             upc_hist: None,
         }
@@ -302,16 +422,20 @@ impl DaybreakCp {
 
     pub fn reset(&mut self) {
         let keep_vector = self.stack_traps_vector;
-        let (pit32, pit0_reload) = (self.pit32, self.pit0_reload);
+        let pit = self.pit;
         *self = DaybreakCp::new();
         self.stack_traps_vector = keep_vector;
         // The Mesa-bus timer is not reset with the processor.
-        self.pit32 = pit32;
-        self.pit0_reload = pit0_reload;
+        self.pit = pit;
+    }
+
+    /// Control-store address of the next microinstruction.
+    pub fn nia(&self, cs: &ControlStore) -> usize {
+        (self.bank & cs.bank_mask) * BANK_WORDS + (self.tpc as usize & 0xfff)
     }
 
     pub fn running(&self) -> bool {
-        self.run && !self.reset_held
+        self.run && !self.reset_held && (!self.boot_trap_pending || self.boot_trap_armed)
     }
 
     /// IOP write of the control/status register (port 0xB0): b9 = run (Halt'),
@@ -320,8 +444,13 @@ impl DaybreakCp {
         if std::env::var("DUNNOCK_CP_EVENTS").is_ok() && (v & 0x0200 != 0) != self.run {
             eprintln!("CP run bit -> {}  (instr {})", v & 0x0200 != 0, self.instructions);
         }
+        if v & 0x0200 != 0 && !self.run && !self.reset_held {
+            self.boot_trap_armed = true;
+        }
         self.run = v & 0x0200 != 0;
-        if v & 0x0100 != 0 {
+        // The interrupt latch is set by the rising edge of the request bit.
+        let int_was = std::mem::replace(&mut self.iop_int_bit, v & 0x0100 != 0);
+        if self.iop_int_bit && !int_was {
             // The IOP's interrupt reaches the Mesa processor after a short
             // delay (DUNNOCK_MINT_DELAY IOP clocks; 0 = at once).
             if self.mint_delay_clocks == 0 {
@@ -343,7 +472,8 @@ impl DaybreakCp {
         self.reset_held = asserted;
     }
 
-    /// Advance the Mesa-bus 8254 by IOP clocks (8 MHz / 128 = 62.5 kHz input).
+    /// Advance the Mesa-bus 8254 by processor clocks (one per microcycle;
+    /// the timer input is that clock / 128, 62.5 kHz on the 6085).
     pub fn advance_pit(&mut self, clocks: u32) {
         if let Some(n) = self.mint_pending {
             if n <= clocks {
@@ -353,86 +483,67 @@ impl DaybreakCp {
                 self.mint_pending = Some(n - clocks);
             }
         }
-        self.pit_accum += clocks;
-        while self.pit_accum >= 128 {
-            self.pit_accum -= 128;
-            self.pit32 = self.pit32.wrapping_sub(1);
-        }
-        let period = (if self.pit0_reload > 0 { self.pit0_reload } else { 3125 }) as u64 * 128;
-        self.pit0_accum += clocks as u64;
-        while self.pit0_accum >= period {
-            self.pit0_accum -= period;
-            self.timer_int = true;
+        // While the processor runs, the timer is clocked microinstruction by
+        // microinstruction (`step`), which the boot diagnostics' timer test
+        // needs: it checks the counters against delay loops to within a count.
+        if !self.running() {
+            self.pit_clock(clocks * 4);
         }
     }
 
-    /// Counter 2 is clocked by counter 1's output (mode 2), which falls as
-    /// counter 1 reaches 1: it "carries at 1", and the microcode's @RRIT
-    /// builds the pulse count as `-counter2 : 1 - counter1` (MiscDaybreak.mc).
-    fn pit_counter2(&self) -> u16 {
-        (self.pit32.wrapping_sub(2) >> 16) as u16
+    #[inline]
+    fn pit_clock(&mut self, quarter_clocks: u32) {
+        self.pit.accum += quarter_clocks;
+        while self.pit.accum >= 128 * 4 {
+            self.pit.accum -= 128 * 4;
+            if self.pit.tick() {
+                self.timer_int = true;
+            }
+        }
     }
 
     fn pit_read(&mut self) -> u16 {
         match self.io_port {
-            0x41 => {
-                let v = if self.pit_latched1 { self.pit_latch1 } else { self.pit32 as u16 };
-                let b = if self.pit_msb1 { v >> 8 } else { v & 0xff };
-                if self.pit_msb1 {
-                    self.pit_latched1 = false;
-                }
-                self.pit_msb1 = !self.pit_msb1;
-                b
-            }
-            0x42 => {
-                // Each counter's latch holds until that counter is read out.
-                let v = if self.pit_latched2 { self.pit_latch2 } else { self.pit_counter2() };
-                let b = if self.pit_msb2 { v >> 8 } else { v & 0xff };
-                if self.pit_msb2 {
-                    self.pit_latched2 = false;
-                }
-                self.pit_msb2 = !self.pit_msb2;
-                b
-            }
+            0x40..=0x42 => self.pit.read((self.io_port - 0x40) as usize),
             _ => 0,
         }
     }
 
     fn pit_write(&mut self, v: u16) {
-        if self.io_port == 0x40 {
-            if !self.pit0_hi {
-                self.pit0_latch = (v & 0xff) as u32;
-                self.pit0_hi = true;
-            } else {
-                self.pit0_reload = self.pit0_latch | (((v & 0xff) as u32) << 8);
-                self.pit0_hi = false;
-            }
-        }
-        if self.io_port == 0x43 && v & 0xff == 0xdc {
-            self.pit_latch1 = self.pit32 as u16;
-            self.pit_latch2 = self.pit_counter2();
-            self.pit_latched1 = true;
-            self.pit_latched2 = true;
-            self.pit_msb1 = false;
-            self.pit_msb2 = false;
+        match self.io_port {
+            0x40..=0x42 => self.pit.write((self.io_port - 0x40) as usize, v as u8),
+            0x43 => self.pit.control(v as u8),
+            0x48 => self.pit.set_gate(0, false),
+            0x4c => self.pit.set_gate(0, true),
+            0x50 => self.pit.set_gate(1, false),
+            0x54 => self.pit.set_gate(1, true),
+            _ => {}
         }
     }
 
     /// Run up to `n` microinstructions.
     pub fn run_cycles(&mut self, n: u32, cs: &ControlStore, mem: &mut CpMemory) {
         let running = self.running();
-        if running && !self.prev_running {
-            // Leaving reset: the boot trap.
+        if running && self.boot_trap_pending {
+            self.boot_trap_pending = false;
+            self.boot_trap_armed = false;
             self.tpc = 0;
             self.bank = 0;
             self.bank_pending = 0;
             self.cycle = 1;
             self.trap_code = 1;
         }
-        self.prev_running = running;
         if !running {
+            // Halt stops the processor at the end of a click.
+            if self.run_was && self.cycle != 1 {
+                for _ in self.cycle..=3 {
+                    self.step(cs, mem);
+                }
+            }
+            self.run_was = false;
             return;
         }
+        self.run_was = true;
         for _ in 0..n {
             self.step(cs, mem);
         }
@@ -441,6 +552,7 @@ impl DaybreakCp {
     #[inline]
     fn step(&mut self, cs: &ControlStore, mem: &mut CpMemory) {
         self.instructions += 1;
+        self.pit_clock(4);
         if let Some(h) = self.upc_hist.as_mut() {
             h[(self.bank * BANK_WORDS + (self.tpc as usize & 0xfff)) & (BANKS * BANK_WORDS - 1)] += 1;
         }
@@ -471,16 +583,12 @@ impl DaybreakCp {
         if m.fsz == fsz::IOX_IN {
             match m.fz {
                 0x9 => {
-                    // <-IntStat (read-to-clear)
+                    // <-IntStat. Reading does not clear it; ClrIntErr does.
                     self.xbus = ((self.trap_code as u16 & 3) << 6)
                         | (((!(self.ib_ptr as u16)) & 3) << 4)
                         | if self.mint_rq { 4 } else { 0 }
                         | if self.mint { 2 } else { 0 }
                         | self.timer_int as u16;
-                    self.timer_int = false;
-                    self.mint_rq = false;
-                    self.mint = false;
-                    self.trap_code = 0;
                 }
                 0xa => {
                     self.xbus = ((self.trap_code as u16 & 3) << 6)
@@ -610,7 +718,9 @@ impl DaybreakCp {
                     if self.io_ref_pending {
                         self.pit_write(self.ybus);
                         self.io_ref_pending = false;
-                    } else if !page_cross_cancel {
+                    } else if !page_cross_cancel && !self.ib_empty_pending {
+                        // (An IB-empty error in c1 cancels the write, as a page
+                        // cross does.)
                         if !self.watch.is_empty() && self.watch.contains(&self.mar) {
                             let last: Vec<String> = self.op_hist.as_ref().map(|h| h.iter().rev().take(6).map(|(p, o, a)| format!("{p:03x}:{o:02x}@{a:05x}")).collect()).unwrap_or_default();
                             eprintln!("WATCH write {:05x} <- {:04x} at uPC {:03x} (instr {}) recent ops {:?}", self.mar, self.ybus, self.tpc, self.instructions, last);
@@ -689,7 +799,13 @@ impl DaybreakCp {
                     }
                     self.mesa_int_request = true;
                 }
-                0x2 => self.trap_code = 0, // ClrIntErr
+                0x2 => {
+                    // ClrIntErr: clears the error code and the interrupt latches.
+                    self.trap_code = 0;
+                    self.timer_int = false;
+                    self.mint_rq = false;
+                    self.mint = false;
+                }
                 0x4 => self.mint_rq = true, // MesaIntRq
                 0x3 => {
                     // IBDisp
@@ -869,7 +985,7 @@ impl DaybreakCp {
         // Next address (INIA already de-complemented at load time).
         let nia = match nia_type {
             NiaMod::Normal => m.inia | nia_modifier,
-            NiaMod::IbDispatch => (m.inia & 0xf0f) | nia_modifier,
+            NiaMod::IbDispatch => (m.inia & 0xf00) | nia_modifier,
             NiaMod::IbRefillTrap => (m.inia & 0x0ff) | nia_modifier,
         };
         if let Some((u, n)) = self.utrace_upc {

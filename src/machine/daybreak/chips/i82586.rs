@@ -29,7 +29,7 @@
 //! # Added: real frame I/O over a [`PacketLink`]
 //! * IA-Setup, Configure (address-location AL-LOC, loopback, promiscuous,
 //!   broadcast disable), MC-Setup, Transmit, TDR (reports link OK),
-//!   Diagnose (passes), NOP, Dump (completes without writing a dump).
+//!   Diagnose (passes), NOP, Dump (configuration and individual address only).
 //! * Transmit gathers the TBD chain (EOF-terminated); with AL-LOC = 0 the chip
 //!   prepends the destination and length/type from the TCB and its own
 //!   address, in memory byte order.  No padding is added.
@@ -93,6 +93,8 @@ pub struct I82586 {
 
     // Configuration.
     ia: [u8; 6],
+    /// The Configure command's parameter bytes, as last written.
+    config: [u8; 12],
     al_loc: bool,
     loopback: bool,
     promiscuous: bool,
@@ -127,6 +129,9 @@ pub struct I82586 {
     pub interrupts_raised: u64,
 }
 
+/// Configuration after reset (byte count, FIFO limit 8, ..., minimum frame 64).
+const CONFIG_DEFAULT: [u8; 12] = [0x0C, 0x08, 0x00, 0x26, 0x00, 0x60, 0x00, 0xF2, 0x00, 0x00, 0x40, 0xFF];
+
 impl I82586 {
     pub fn new(link: Box<dyn PacketLink>) -> I82586 {
         I82586 {
@@ -139,6 +144,7 @@ impl I82586 {
             ia: [0; 6],
             al_loc: false,
             loopback: false,
+            config: CONFIG_DEFAULT,
             promiscuous: false,
             broadcast_disable: false,
             multicast: Vec::new(),
@@ -175,6 +181,7 @@ impl I82586 {
         self.countdown = None;
         self.al_loc = false;
         self.loopback = false;
+        self.config = CONFIG_DEFAULT;
         self.promiscuous = false;
         self.broadcast_disable = false;
         self.cu_suspended_at = None;
@@ -366,6 +373,9 @@ impl I82586 {
             }
             2 => {
                 let count = (mem.read8(self.addr(p)) & 0x0F) as u32;
+                for i in 0..count.min(12) {
+                    self.config[i as usize] = mem.read8(self.addr(p + i));
+                }
                 if count > 3 {
                     let b3 = mem.read8(self.addr(p + 3));
                     self.al_loc = b3 & 0x08 != 0;
@@ -388,7 +398,23 @@ impl I82586 {
             }
             4 => self.transmit(mem, cb),
             5 => mem.write16(self.addr(p), 0x8000), // TDR: link OK
-            _ => {}                                  // NOP, Dump, Diagnose
+            6 => {
+                // Dump: the configuration and individual address lead the
+                // 170-byte register image; the rest is internal state.
+                let buf = self.off(mem.read16(self.addr(p)));
+                let mut image = [0u8; 170];
+                image[1] = self.config[1] & 0x0F;
+                image[2..12].copy_from_slice(&self.config[2..12]);
+                // The unused bit 3 of bytes 4 and 7 reads as one (the boot
+                // diagnostics compare the dump with 08h and FAh there).
+                image[4] |= 0x08;
+                image[7] |= 0x08;
+                image[12..18].copy_from_slice(&self.ia);
+                for (i, b) in image.iter().enumerate() {
+                    mem.write8(self.addr(buf + i as u32), *b);
+                }
+            }
+            _ => {}                                  // NOP, Diagnose
         }
         true
     }

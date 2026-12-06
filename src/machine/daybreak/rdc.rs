@@ -423,6 +423,7 @@ fn side(path: &Path, ext: &str) -> PathBuf {
 
 const ERR_NONE: u16 = 0x00;
 const ERR_LABEL_VERIFY: u16 = 0x23;
+const ERR_DATA_VERIFY: u16 = 0x33;
 
 const ERR_NOT_FOUND: u16 = 0x81;
 const ERR_LABEL_AM: u16 = 0x21;
@@ -436,6 +437,8 @@ const W_STATUS: usize = 20;
 const W_LABEL: usize = 23;
 /// Clocks between accepting a command or DMA and asserting its interrupt (~50 us).
 const IRQ_DELAY: i32 = 400;
+/// The FIFO between the DMA and the 8X305: 512 words of 17 bits.
+const FIFO_WORDS: usize = 512;
 /// IOP clocks per millisecond (8 MHz).
 const CLOCKS_PER_MS: i32 = 8000;
 
@@ -449,7 +452,21 @@ pub struct Rdc {
     dma_addr: u32,
     dma_count: u16,
     dma_dir: u16,
-    dma_was_reset: bool,
+    /// Am2942 control register, address counter and word counter (the
+    /// counters cover address bits 8-1; the upper bits are in latches).
+    cr: u8,
+    ac: u8,
+    wc: u8,
+    /// The FIFO's contents as the DMA sees them: words with their 17th
+    /// bit.  A memory-to-FIFO transfer fills it and the controller's
+    /// commands empty it, so it holds something for a FIFO-to-memory
+    /// transfer only when the controller has taken nothing (the boot
+    /// diagnostics' FIFO test).
+    fifo: std::collections::VecDeque<(u16, bool)>,
+    /// FIFOIn17 preset (0212h): accompanies the words written to the FIFO.
+    in17: bool,
+    /// FIFOOut17: the 17th bit of the word last read from the FIFO.
+    out17: bool,
     status: u8,
     pub ctlr_int: bool,
     pub dma_int: bool,
@@ -510,7 +527,11 @@ impl Rdc {
     pub fn reset(&mut self) {
         let drive = std::mem::take(&mut self.drive);
         let (ops, log) = (self.ops, self.log);
+        let dma = (self.cr, self.ac, self.wc, self.dma_addr, self.dma_count, self.dma_dir);
+        let fifo = (std::mem::take(&mut self.fifo), self.in17, self.out17);
         *self = Rdc::new();
+        (self.cr, self.ac, self.wc, self.dma_addr, self.dma_count, self.dma_dir) = dma;
+        (self.fifo, self.in17, self.out17) = fifo;
         self.drive = drive;
         self.ops = ops;
         self.log = log;
@@ -523,6 +544,14 @@ impl Rdc {
         self.wfifo.clear();
         self.wpending = None;
         self.data_dma_armed = false;
+        // The Am2942 comes out of reset in mode 3 (control register 011).
+        self.cr = 0x06;
+        self.fifo.clear();
+        self.in17 = false;
+        self.out17 = true;
+        self.dma_dir = 0;
+        self.dma_delay = -1;
+        self.dma_int = false;
     }
 
     pub fn new() -> Rdc {
@@ -531,7 +560,12 @@ impl Rdc {
             dma_addr: 0,
             dma_count: 0,
             dma_dir: 0,
-            dma_was_reset: false,
+            cr: 0,
+            ac: 0,
+            wc: 0,
+            fifo: std::collections::VecDeque::new(),
+            in17: false,
+            out17: true,
             status: 0,
             ctlr_int: false,
             dma_int: false,
@@ -595,38 +629,79 @@ impl Rdc {
     }
 
     pub fn read(&mut self, port: u16) -> u8 {
+        self.read16(port) as u8
+    }
+
+    pub fn read16(&mut self, port: u16) -> u16 {
         match port {
             0x0214 => {
                 self.ctlr_int = false;
-                self.status
+                self.status as u16
             }
-            // DMA status (IOP-TR 5.3.3.5, Fig 5.35): b1 RunSM and b2
-            // EndOfXfer' are set while a started DMA has not completed (the
-            // boot ROM reads them after each page: a page DMA still pending
-            // when the controller has finished the run means the boot file
-            // ended), b5 FIFOFull' after a DMA reset.
+            // DMA status (IOP-TR 5.3.3.5, Fig 5.35): b0 error, b1 RunSM and
+            // b2 EndOfXfer' are set while a started DMA has not completed
+            // (the boot ROM reads them after each page: a page DMA still
+            // pending when the controller has finished the run means the
+            // boot file ended), b3 FIFOOutOfBound' (low when the FIFO is
+            // empty and to be read, or full and to be written), b4
+            // FIFOEmpty', b5 FIFOFull', b6 FIFOOut17, b7 the direction bit.
             0x0210 => {
                 self.dma_int = false;
                 let running = self.data_dma_armed || self.wpending.is_some();
-                (if running { 0x06 } else { 0 }) | (self.dma_error as u8) | if self.dma_was_reset { 0x20 } else { 0 }
+                let (empty, full) = (self.fifo.is_empty(), self.fifo.len() >= FIFO_WORDS);
+                let to_fifo = self.dma_dir == 1;
+                let out_of_bound = if to_fifo { full } else { empty };
+                (if running { 0x06 } else { 0 })
+                    | (self.dma_error as u16)
+                    | (!out_of_bound as u16) << 3
+                    | (!empty as u16) << 4
+                    | (!full as u16) << 5
+                    | (self.out17 as u16) << 6
+                    | (to_fifo as u16) << 7
             }
-            0x0204 => (self.word_count() as i32).wrapping_neg() as u8,
-            0x0206 => (self.dma_addr >> 1) as u8,
+            // The Am2942's registers are on data bits 8-1.
+            0x0202 => (self.cr & 0x0e) as u16,
+            0x0204 => (self.wc as u16) << 1,
+            0x0206 => (self.ac as u16) << 1,
             _ => 0,
         }
     }
 
     pub fn write(&mut self, port: u16, v: u16, mem: &mut IopMemory) {
         match port {
-            0x0200 => self.dma_was_reset = v & 0xff == 0x06,
+            0x0200 => self.cr = v as u8,
             0x0214 => self.command(v as u8, mem),
-            0x0208 => self.dma_addr = (self.dma_addr & 0x1fe) | (((v & 0xfffe) as u32) << 8),
-            0x020a => self.dma_addr = (self.dma_addr & !0x1fe) | (v & 0x1fe) as u32,
-            0x020c => self.dma_count = v,
+            // Writing the upper address bits also loads both counters from
+            // their registers.
+            0x0208 => {
+                self.dma_addr = (self.dma_addr & 0x1fe) | (((v & 0xfffe) as u32) << 8);
+                self.ac = (self.dma_addr >> 1) as u8;
+                self.wc = (self.dma_count >> 1) as u8;
+            }
+            0x020a => {
+                self.dma_addr = (self.dma_addr & !0x1fe) | (v & 0x1fe) as u32;
+                self.ac = (v >> 1) as u8;
+            }
+            0x020c => {
+                self.dma_count = v;
+                self.wc = (v >> 1) as u8;
+            }
+            0x0212 => self.in17 = true,
             0x0210 => self.dma_dir = v & 1,
             0x0216 => self.start_dma(mem),
             _ => {}
         }
+    }
+
+    /// The DOB's status word for a drive that is ready on `cyl`: controller
+    /// status in the first byte, drive status in the second (DskHdFce.def;
+    /// the values are the ones the boot diagnostics accept, MoonDisk.asm).
+    fn status_word(op: u16, cyl: usize) -> u16 {
+        // Not SP-MA-max-count; a verify moves no data, so finds the FIFO empty.
+        let ctlr = if op == 7 { 0x28 } else { 0x08 };
+        // Not write fault, not stored index mark, and not track 000.
+        let drive = 0x0a | if cyl != 0 { 0x04 } else { 0 };
+        ctlr << 8 | drive
     }
 
     fn rd_word(mem: &IopMemory, a: u32) -> u16 {
@@ -642,6 +717,9 @@ impl Rdc {
             eprintln!("RDC cmd {cmd:02x} (stream {})", self.xfer_active);
         }
         let cc = cmd & 3;
+        if cc != 0 {
+            self.fifo.clear();
+        }
         if cc == 1 || cc == 2 {
             self.xfer_active = false;
         }
@@ -680,12 +758,35 @@ impl Rdc {
     }
 
     fn start_dma(&mut self, mem: &mut IopMemory) {
-        self.dma_was_reset = false;
         let n = self.word_count();
+        self.ac = self.ac.wrapping_add(n as u8);
+        self.wc = 0;
         if self.log {
             eprintln!("RDC dma {n} words dir {} (stream {}) addr {:06x}", self.dma_dir, self.xfer_active, self.dma_addr);
         }
         let a = self.dma_addr;
+        // The Am2942 counts address bits 8-1 only: a transfer wraps within
+        // its 256-word block.
+        let word_at = |i: usize| (a & !0x1fe) | ((a as usize + 2 * i) & 0x1fe) as u32;
+        if self.dma_dir == 1 {
+            for i in 0..n {
+                if self.fifo.len() >= FIFO_WORDS {
+                    break;
+                }
+                self.fifo.push_back((Self::rd_word(mem, word_at(i)), self.in17));
+            }
+        } else if !self.xfer_active && !self.fifo.is_empty() {
+            // Nothing took what the IOP put in the FIFO: it comes back.
+            for i in 0..n {
+                let Some((w, b17)) = self.fifo.pop_front() else { break };
+                Self::wr_word(mem, word_at(i), w);
+                self.out17 = b17;
+            }
+            self.wfifo.clear();
+            self.wpending = None;
+            self.dma_delay = IRQ_DELAY;
+            return;
+        }
         if n <= 34 {
             if self.dma_dir == 1 {
                 for w in 0..34 {
@@ -780,12 +881,12 @@ impl Rdc {
         let op = self.dob[21] >> 8;
         self.ops += 1;
         self.dob[W_CUR_CYL] = bswap(cyl as u16);
-        self.dob[W_STATUS] = if cyl != 0 { 0x0400 } else { 0 };
+        self.dob[W_STATUS] = Self::status_word(op, cyl);
         let mut error = false;
         match op {
             0 => {
                 self.dob[W_CUR_CYL] = 0;
-                self.dob[W_STATUS] = 0;
+                self.dob[W_STATUS] = Self::status_word(0, 0);
             }
             2 | 6 => {
                 error = self.read_sector(cyl, head, sector, op == 2);
@@ -797,17 +898,13 @@ impl Rdc {
             // Writes take their data from the FIFO as the DMA delivers it.
             3 | 4 => self.start_stream(op, cyl, head, sector, want, 0),
             5 => error = self.read_label_only(cyl, head, sector),
+            // A verify compares the label with the DOB's and the data with
+            // what the DMA delivers.  A sector that fails before its data
+            // is wanted ends the command at once.
             7 => {
-                let mut at = (cyl, head, sector);
-                for _ in 0..want {
-                    if !self.drive.exists(at.0, at.1, at.2) || !self.drive.is_formatted(self.drive.page(at.0, at.1, at.2)) {
-                        error = true;
-                        break;
-                    }
-                    at = self.drive.geom.next(at);
-                }
-                if error {
-                    self.set_err(W_DATA_ERR, ERR_NOT_FOUND);
+                error = self.verify_label(cyl, head, sector);
+                if !error {
+                    self.start_stream(op, cyl, head, sector, want, 0);
                 }
             }
             1 => self.format_tracks(cyl, head),
@@ -880,8 +977,10 @@ impl Rdc {
 
     /// Write sectors of a running write stream while the FIFO has data.
     fn pump_writes(&mut self, mem: &mut IopMemory) {
-        while self.xfer_active && matches!(self.xfer_op, 3 | 4) {
+        while self.xfer_active && matches!(self.xfer_op, 3 | 4 | 7) {
             let Some(page) = self.wfifo.pop_front() else { break };
+            let taken = self.fifo.len().min(SECTOR_BYTES / 2);
+            self.fifo.drain(..taken);
             if let Some(a) = self.wpending.take() {
                 self.wfifo.push_back(Self::page_from(mem, a));
                 self.dma_delay = self.disk_delay(1);
@@ -889,7 +988,11 @@ impl Rdc {
             self.buf = page;
             self.step_label();
             let (c, h, s) = (self.xfer_cyl, self.xfer_head, self.xfer_sector);
-            let err = self.write_sector(c, h, s, self.xfer_op == 4, self.xfer_op == 3);
+            let err = if self.xfer_op == 7 {
+                self.verify_label(c, h, s) || self.verify_data(c, h, s)
+            } else {
+                self.write_sector(c, h, s, self.xfer_op == 4, self.xfer_op == 3)
+            };
             self.stream_advance(err);
         }
     }
@@ -963,6 +1066,32 @@ impl Rdc {
         false
     }
 
+    /// The label part of a verify.  Returns true on error.
+    fn verify_label(&mut self, c: usize, h: usize, s: usize) -> bool {
+        if !self.drive.exists(c, h, s) || !self.drive.is_formatted(self.drive.page(c, h, s)) {
+            self.not_found();
+            return true;
+        }
+        if self.drive.label(self.drive.page(c, h, s)) != &self.dob[W_LABEL..W_LABEL + LABEL_WORDS] {
+            self.set_err(W_LABEL_ERR, ERR_LABEL_VERIFY);
+            self.set_err(W_LAST_ERR, ERR_LABEL_VERIFY);
+            return true;
+        }
+        false
+    }
+
+    /// The data part of a verify, against `buf`.  Returns true on error.
+    fn verify_data(&mut self, c: usize, h: usize, s: usize) -> bool {
+        let mut b = [0u8; SECTOR_BYTES];
+        self.drive.read_data(self.drive.page(c, h, s), &mut b);
+        if b != self.buf {
+            self.set_err(W_DATA_ERR, ERR_DATA_VERIFY);
+            self.set_err(W_LAST_ERR, ERR_DATA_VERIFY);
+            return true;
+        }
+        false
+    }
+
     fn write_sector(&mut self, c: usize, h: usize, s: usize, store_label: bool, verify_label: bool) -> bool {
         if !self.drive.exists(c, h, s) {
             self.not_found();
@@ -1012,7 +1141,7 @@ impl Rdc {
             }
         }
         self.dob[W_CUR_CYL] = bswap(cyl as u16);
-        self.dob[W_STATUS] = if cyl != 0 { 0x0400 } else { 0 };
+        self.dob[W_STATUS] = Self::status_word(1, cyl);
     }
 }
 

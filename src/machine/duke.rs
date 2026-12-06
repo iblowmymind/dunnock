@@ -9,8 +9,11 @@
 //!   same B2 sources as the 6085's 16 KB V2 ROM).
 //! * Machine ID: port 80h reads bits 6-5 = 10 and echoes control-register
 //!   bit 0800h on input bit 1000h (`MesaUpDn.asm` ReadMachineType: Duke = 4).
-//! * Clock: the 80186 and the Mesa-bus 8254 run from 10 MHz instead of 8
-//!   (Pilot's Duke constants: 1280 us per hundred pulses, 40 ms ticks).
+//! * Clock: the MPB-2 runs a 100 ns microcycle (the 6085: 125), and the
+//!   Mesa-bus 8254 is clocked with it (Pilot's Duke constants: 1280 us per
+//!   hundred pulses, 40 ms ticks). The IOP's 80186 stays at 8 MHz: the boot
+//!   diagnostics (MoonDuke) time the retrace and the CP against 80186
+//!   loops with the 6085's limits.
 //! * MPB-2: 16K control store, four 4K banks (`CPDefs.mesa`); Pilot 15 loads
 //!   12K (`MesaDuke12K.db`). EEPROM control-store code 4 (one-hot).
 //! * DCM-2: 4.0 MB, EEPROM memory code 0Ch.

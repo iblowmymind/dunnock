@@ -27,8 +27,8 @@
 //!
 //! [`I80186::step`] executes one instruction (or takes one interrupt, or runs
 //! a slice of a `REP` string instruction) and returns the CPU clocks it took,
-//! using 80186 data sheet timings (approximate: no prefetch-queue or wait
-//! state modelling).  **`step` advances the PCB timers itself** by the
+//! using 80186 data sheet timings plus a simple model of the prefetch queue
+//! (see [`I80186::prefetch_penalty`]; no wait states).  **`step` advances the PCB timers itself** by the
 //! returned clocks, and runs unsynchronized / timer-requested DMA cycles, so
 //! the caller only has to advance its own devices.  When the CPU is halted
 //! `step` returns [`HALT_CLOCKS`] per call.
@@ -128,6 +128,13 @@ pub struct I80186 {
     pub clocks: u64,
     halted: bool,
     nmi_pending: bool,
+    /// Prefetch queue: bytes in it, clocks into the bus cycle fetching the
+    /// next word, and the address it continues from (CS, IP).
+    pq_bytes: u32,
+    pq_clocks: u32,
+    pq_next: (u16, u16),
+    /// Opcode bytes fetched by the current instruction.
+    fetched: u32,
     /// Interrupts are not recognised before the next instruction.
     inhibit: bool,
     rep_pending: bool,
@@ -160,6 +167,10 @@ impl I80186 {
             clocks: 0,
             halted: false,
             nmi_pending: false,
+            pq_bytes: 0,
+            pq_clocks: 0,
+            pq_next: (0, 0),
+            fetched: 0,
             inhibit: false,
             rep_pending: false,
             vectored: false,
@@ -490,6 +501,7 @@ impl I80186 {
     fn fetch8<B: Bus186 + ?Sized>(&mut self, bus: &mut B) -> u8 {
         let a = lin(self.sregs[CS], self.ip);
         self.ip = self.ip.wrapping_add(1);
+        self.fetched += 1;
         self.rd8(bus, a)
     }
 
@@ -947,6 +959,8 @@ impl I80186 {
         self.vectored = false;
         let tf = self.flags & FLAG_TF != 0;
         let mut clocks = 0;
+        let start = (self.sregs[CS], self.ip);
+        self.fetched = 0;
         let op = loop {
             let b = self.fetch8(bus);
             match b {
@@ -965,7 +979,43 @@ impl I80186 {
             self.interrupt(bus, 1);
             clocks += 45;
         }
-        clocks
+        clocks + self.prefetch_penalty(start, clocks)
+    }
+
+    /// Extra clocks an instruction spends waiting for its own bytes. The data
+    /// sheet timings assume a prefetched instruction, and for a control
+    /// transfer they include fetching the first word at the target; code that
+    /// is short between transfers outruns the queue, which the bus interface
+    /// fills at a word per four-clock bus cycle (a byte, if the target is
+    /// odd). An instruction waits for its first byte, and for all but the
+    /// last two clocks of the fetch of its later ones. Bus cycles of the
+    /// instruction itself are not counted against the fetches.
+    fn prefetch_penalty(&mut self, start: (u16, u16), clocks: u32) -> u32 {
+        if (self.sregs[CS], self.ip) == start {
+            // A `REP` slice, to be continued.
+            return 0;
+        }
+        if start != self.pq_next {
+            self.pq_bytes = 2 - (start.1 & 1) as u32;
+            self.pq_clocks = 0;
+        }
+        let n = self.fetched;
+        let mut penalty = 0;
+        if self.pq_bytes < n {
+            let wait = (4 * (n - self.pq_bytes).div_ceil(2)).saturating_sub(self.pq_clocks);
+            penalty = if self.pq_bytes == 0 { wait } else { wait.saturating_sub(2) };
+        }
+        let t = self.pq_clocks + clocks + penalty;
+        let filled = self.pq_bytes + 2 * (t / 4);
+        if filled >= 6 + n {
+            self.pq_bytes = 6;
+            self.pq_clocks = 0;
+        } else {
+            self.pq_bytes = filled.saturating_sub(n);
+            self.pq_clocks = t % 4;
+        }
+        self.pq_next = (start.0, start.1.wrapping_add(n as u16));
+        penalty
     }
 
     fn exec_op<B: Bus186 + ?Sized>(&mut self, bus: &mut B, op: u8) -> u32 {

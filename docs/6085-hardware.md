@@ -180,8 +180,8 @@ b1 reset 8274; b0 reset 82586 (IOP-TR 7-16, 9-5, Table 2.4). Polarity: text for 
 | Active bitmap | 13 quadwords x 633 lines = **832 x 633** | 17 quadwords x 861 lines = **1088 x 861** |
 | Visible incl. border | 896 x 697 (32 lines top/bottom, 32 bits each side) | (same 32/32 border rule [I] -> 1152 x 925) |
 | Total frame | 737 lines x 1120 bits (SVC says 736) | 981 lines x **1520** bits (DBK-TR) - SVC prints 1120 which cannot hold 1152 visible pixels, treat as a typo [I] |
-| Refresh | 38 frames/s (26.3 ms) | not stated; 1520x981x38 Hz = 56.7 MHz = the DDC's stated max pixel clock "56.66 MHz" [I] |
-| Pixel clock | 1120 x 737 x 38 = ~31.4 MHz [I] | ~56.66 MHz [I] |
+| Refresh | nominally 38 frames/s interlaced; the vertical event interrupt comes once per field. Boot diagnostics test A400 counts 143-144 interrupts over a 1000 x 1000 `LOOP` delay (2.004 s), i.e. 13.99 ms per field = 737 x 1120 bits at **29.4912 MHz** [I] | A400 expects 145-146, i.e. 13.81 ms per field = 981 x 1520 bits at **54 MHz** [I] |
+| Pixel clock | 29.4912 MHz [I] | 54 MHz [I] (the DDC maximum is 56.66 MHz) |
 
   Display memory is the first 64 KW (128 KB) of RAM block 0 (the first 512 KB block; "uses only the first 128 KB" - SVC 6-52). Optional 256 KW with 256K DRAMs. Bitmap is 1 bpp; the display FIFO (64 x 16 words) converts Intel bit order to Mesa bit order (bit 0 = MSB) (DBK-TR 3-29).
 * Display refresh fetches **quadwords** (4 x 16 bits) using DRAM nibble mode; priority: refresh > display > IOP > Mesa (DBK-TR 4-10).
