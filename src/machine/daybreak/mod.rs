@@ -721,7 +721,11 @@ impl Daybreak {
             ppi: [0; 4],
             display: Display::new(),
             fb: Framebuffer::new(1216, 925),
-            rdc: Rdc::with_timing(!cfg.fast_disks),
+            rdc: {
+                let mut rdc = Rdc::with_timing(!cfg.fast_disks);
+                rdc.track_read = duke;
+                rdc
+            },
             enet: {
                 let mut enet = I82586::new(link);
                 enet.address_mask = 0xFF_FFFF;

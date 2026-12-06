@@ -437,7 +437,9 @@ const W_LABEL_ERR: usize = 11;
 const W_DATA_ERR: usize = 12;
 const W_LAST_ERR: usize = 13;
 const W_CUR_CYL: usize = 14;
+const W_SECTOR_VALID: usize = 18;
 const W_STATUS: usize = 20;
+const OP_READ_TRACK: u16 = 16;
 const W_LABEL: usize = 23;
 /// Clocks between accepting a command or DMA and asserting its interrupt (~50 us).
 const IRQ_DELAY: i32 = 400;
@@ -493,6 +495,10 @@ pub struct Rdc {
     wpending: Option<u32>,
     xfer_active: bool,
     xfer_op: u16,
+    /// The 6085-2's controller firmware (version 1): it has the Read Track
+    /// operation, which Pilot 15's track buffering uses.
+    pub track_read: bool,
+    track_label: [u16; LABEL_WORDS],
     xfer_cyl: usize,
     xfer_head: usize,
     xfer_sector: usize,
@@ -530,7 +536,7 @@ impl Rdc {
     /// drive and the counters are kept.
     pub fn reset(&mut self) {
         let drive = std::mem::take(&mut self.drive);
-        let (ops, log) = (self.ops, self.log);
+        let (ops, log, track_read) = (self.ops, self.log, self.track_read);
         let dma = (self.cr, self.ac, self.wc, self.dma_addr, self.dma_count, self.dma_dir);
         let fifo = (std::mem::take(&mut self.fifo), self.in17, self.out17);
         *self = Rdc::new();
@@ -539,6 +545,7 @@ impl Rdc {
         self.drive = drive;
         self.ops = ops;
         self.log = log;
+        self.track_read = track_read;
     }
 
     /// Reset-control b9 (DMA-FIFO') going low: the FIFO and any DMA waiting
@@ -585,6 +592,8 @@ impl Rdc {
             wpending: None,
             xfer_active: false,
             xfer_op: 0,
+            track_read: false,
+            track_label: [0; LABEL_WORDS],
             xfer_cyl: 0,
             xfer_head: 0,
             xfer_sector: 0,
@@ -912,7 +921,27 @@ impl Rdc {
                 }
             }
             1 => self.format_tracks(cyl, head),
+            // Read Track: the whole track's data in the order it passes the
+            // head, no label check.  The DOB returns the first sector read
+            // and a mask of the buffer slots that hold good data.
+            OP_READ_TRACK if self.track_read => {
+                let spt = self.drive.geom.sectors;
+                self.dob[W_SECTOR_VALID] = 0;
+                self.dob[17] = head as u16;
+                self.track_label.copy_from_slice(&self.dob[W_LABEL..W_LABEL + LABEL_WORDS]);
+                error = self.read_sector(cyl, head, 0, false);
+                self.dob[W_LABEL..W_LABEL + LABEL_WORDS].copy_from_slice(&self.track_label);
+                if !error {
+                    self.dob[W_SECTOR_VALID] = bswap(1);
+                    if spt > 1 {
+                        self.start_stream(op, cyl, head, 1, spt - 1, 1);
+                    }
+                }
+            }
             _ => {}
+        }
+        if self.track_read {
+            self.dob[4] = (self.dob[4] & 0xff00) | 1;
         }
         if !error && !self.xfer_active && matches!(op, 2 | 5 | 6 | 7) {
             let advance = if matches!(op, 3 | 4 | 7) { want } else { 1 } - 1;
@@ -1003,9 +1032,18 @@ impl Rdc {
 
     /// The next sector of a read stream, into memory at `addr`.
     fn transfer_next(&mut self, addr: u32, mem: &mut IopMemory) {
-        self.step_label();
+        let track = self.xfer_op == OP_READ_TRACK;
+        if !track {
+            self.step_label();
+        }
         let (c, h, s) = (self.xfer_cyl, self.xfer_head, self.xfer_sector);
         let e = self.read_sector(c, h, s, self.xfer_op == 2);
+        if track {
+            self.dob[W_LABEL..W_LABEL + LABEL_WORDS].copy_from_slice(&self.track_label);
+            if !e {
+                self.dob[W_SECTOR_VALID] |= bswap(1 << self.xfer_index);
+            }
+        }
         if self.data_read {
             for i in 0..SECTOR_BYTES {
                 mem.dma_write8(addr + i as u32, self.buf[i]);
@@ -1016,7 +1054,10 @@ impl Rdc {
 
     fn finish_transfer(&mut self) {
         self.xfer_active = false;
-        let (c, h, s) = self.xfer_last;
+        let (c, h, mut s) = self.xfer_last;
+        if self.xfer_op == OP_READ_TRACK {
+            s = 0;
+        }
         self.dob[16] = bswap(c as u16);
         self.dob[17] = ((s << 8) | h) as u16;
         self.status = if self.xfer_error { 0xc2 } else { 0x42 };
@@ -1209,5 +1250,61 @@ mod write_through_tests {
         assert_eq!(buf, [0xa5; SECTOR_BYTES]);
         assert_eq!(e.label(3), &[9; LABEL_WORDS]);
         let _ = fs::remove_file(&p);
+    }
+}
+
+#[cfg(test)]
+mod track_read_tests {
+    use super::*;
+
+    const SMALL: Geometry = Geometry { cylinders: 4, heads: 2, sectors: 16 };
+
+    fn controller() -> (Rdc, IopMemory) {
+        let mut r = Rdc::new();
+        r.track_read = true;
+        r.drive = RigidDrive::new(SMALL);
+        for p in 0..SMALL.total_sectors() {
+            r.drive.write(p, &[p as u8; SECTOR_BYTES], Some(&[p as u16; LABEL_WORDS]));
+        }
+        (r, IopMemory::new(vec![0; 0x4000], 1 << 20))
+    }
+
+    fn read_track(r: &mut Rdc, cyl: u16, head: u16) {
+        r.dob[16] = bswap(cyl);
+        r.dob[17] = 5 << 8 | head; // the sector is ignored
+        r.dob[2] = bswap(0u16.wrapping_sub(16));
+        r.dob[21] = OP_READ_TRACK << 8;
+        r.dob[W_LABEL..W_LABEL + LABEL_WORDS].fill(0x1234);
+        r.execute_dob();
+    }
+
+    #[test]
+    fn a_track_is_read_whole_without_a_label_check() {
+        let (mut r, mut mem) = controller();
+        read_track(&mut r, 2, 1);
+        assert_eq!(r.status, 0x42);
+        assert_eq!(r.buf, [SMALL.page(2, 1, 0) as u8; SECTOR_BYTES]);
+        for i in 1..16u32 {
+            assert!(r.xfer_active);
+            r.transfer_next(0x1000 + i * SECTOR_BYTES as u32, &mut mem);
+            assert_eq!(mem.dma_read8(0x1000 + i * SECTOR_BYTES as u32), (SMALL.page(2, 1, 0) as u32 + i) as u8);
+        }
+        assert!(!r.xfer_active);
+        assert_eq!(r.status, 0x42);
+        // Every slot valid, the buffer starts at sector 0, the DOB's label
+        // is untouched and the firmware reports version 1.
+        assert_eq!(bswap(r.dob[W_SECTOR_VALID]), 0xffff);
+        assert_eq!(r.dob[17], 1);
+        assert_eq!(r.dob[W_LABEL], 0x1234);
+        assert_eq!(r.dob[4] & 0xff, 1);
+    }
+
+    #[test]
+    fn the_first_controller_does_not_have_the_command() {
+        let (mut r, _) = controller();
+        r.track_read = false;
+        read_track(&mut r, 0, 0);
+        assert!(!r.xfer_active);
+        assert_eq!(r.dob[4] & 0xff, 0);
     }
 }
