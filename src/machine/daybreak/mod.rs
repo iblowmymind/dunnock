@@ -788,7 +788,10 @@ impl Daybreak {
             // refuses less) and 4.0 MB on the DCM-2 (memory code 0Ch = 12
             // units of 256 KB above the first megabyte, MesaVM.asm).
             sys.set_field(sysconfig::field_by_key("control_store"), 4);
-            sys.set_field(sysconfig::field_by_key("memory"), 12);
+            // (less only where memory is held back from Pilot).
+            if cfg.installed_memory.is_none() {
+                sys.set_field(sysconfig::field_by_key("memory"), 12);
+            }
         }
         if cfg.eeprom.is_none() {
             io.eeprom.load(&sys.image());
@@ -803,7 +806,7 @@ impl Daybreak {
         let mem_field = sysconfig::FIELDS.iter().find(|f| f.key == "memory").unwrap();
         // Fitted memory: as described, unless the configuration fits more
         // (or less) than the EEPROM tells the software.
-        let fitted = cfg.installed_memory.unwrap_or_else(|| sys.field(mem_field));
+        let fitted = if duke && cfg.eeprom.is_none() { 12 } else { cfg.installed_memory.unwrap_or_else(|| sys.field(mem_field)) };
         io.mem.top = memory::installed_bytes(fitted).min(io.mem.dram.len());
         let pc_field = sysconfig::FIELDS.iter().find(|f| f.key == "pc_board").unwrap();
         io.pce = pce::PceBoard::new(sys.flag(pc_field));

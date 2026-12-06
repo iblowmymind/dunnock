@@ -8,7 +8,7 @@
 use crate::config::{BootDevice, Config, DateTime, NetInterface, TodMode};
 use crate::frontend::console;
 use crate::input::{Key, MouseButton};
-use crate::machine::daybreak::sysconfig::{self, Kind, FIELDS};
+use crate::machine::daybreak::sysconfig::{self, Kind};
 use crate::machine::{self, Machine, Model};
 use eframe::egui;
 use egui_file_dialog::FileDialog;
@@ -676,8 +676,10 @@ impl App {
                 ui.selectable_value(&mut self.tab, Tab::Ethernet, "Ethernet");
                 ui.selectable_value(&mut self.tab, Tab::Display, "Display");
                 ui.selectable_value(&mut self.tab, Tab::Time, "Time");
-                if self.edit.model != Model::Dandelion {
-                    ui.selectable_value(&mut self.tab, Tab::Daybreak, "6085 Configuration");
+                match self.edit.model {
+                    Model::Dandelion => {}
+                    Model::Daybreak => drop(ui.selectable_value(&mut self.tab, Tab::Daybreak, "6085 Configuration")),
+                    Model::Duke => drop(ui.selectable_value(&mut self.tab, Tab::Daybreak, "6085-II Configuration")),
                 }
             });
             ui.separator();
@@ -686,6 +688,7 @@ impl App {
                 Tab::Ethernet => self.tab_ethernet(ui),
                 Tab::Display => self.tab_display(ui),
                 Tab::Time => self.tab_time(ui),
+                Tab::Daybreak if self.edit.model == Model::Duke => self.tab_duke(ui),
                 Tab::Daybreak => self.tab_daybreak(ui),
             });
             ui.separator();
@@ -789,9 +792,6 @@ impl App {
                 });
                 ui.end_row();
             } else {
-                ui.label("Memory size:");
-                ui.label("set on the 6085 Configuration tab");
-                ui.end_row();
             }
             ui.label("Host ID (Ethernet address / serial):");
             ui.text_edit_singleline(&mut self.host_id_text);
@@ -957,26 +957,85 @@ impl App {
         }
     }
 
-    fn tab_daybreak(&mut self, ui: &mut egui::Ui) {
-        ui.label(egui::RichText::new("The settings of the diagnostics' System Configuration Utility. Dunnock writes them to the configuration EEPROM at power-up.").weak());
-        ui.add_space(4.0);
-        // Memory actually fitted (the EEPROM's "Memory size" below is what
-        // the software is told).
-        ui.horizontal(|ui| {
-            ui.label("Memory fitted:");
-            let key = |c: Option<u16>| c.and_then(crate::machine::daybreak::sysconfig::memory_key).map(|k| format!("{k} MB")).unwrap_or_else(|| "as described".into());
-            egui::ComboBox::from_id_salt("fitted").selected_text(key(self.edit.installed_memory)).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.edit.installed_memory, None, "as described");
-                for size in ["1.1", "1.6", "2.1", "2.6", "3.2", "3.7"] {
-                    let c = crate::machine::daybreak::sysconfig::memory_code(size);
-                    ui.selectable_value(&mut self.edit.installed_memory, c, format!("{size} MB"));
+    /// One EEPROM field as a row: label and its control.
+    fn field_row(ui: &mut egui::Ui, sys: &mut sysconfig::SysConfig, key: &str, label: &str) {
+        let f = sysconfig::field_by_key(key);
+        ui.label(format!("{label}:"));
+        match f.kind {
+            Kind::Flag { .. } => {
+                let mut on = sys.flag(f);
+                if ui.checkbox(&mut on, "").changed() {
+                    sys.set_flag(f, on);
                 }
-            })
-            .response
-            .on_hover_text("More than the EEPROM's memory size leaves the rest hidden from Pilot: Smalltalk-80 uses it for its objects.");
+            }
+            Kind::Choice(list) => {
+                let v = sys.field(f);
+                let text = list.iter().find(|c| c.0 == v).map(|c| c.2.to_string()).unwrap_or_else(|| format!("({v})"));
+                egui::ComboBox::from_id_salt(f.key).selected_text(text).show_ui(ui, |ui| {
+                    for c in list {
+                        if ui.selectable_label(v == c.0, c.2).clicked() {
+                            sys.set_field(f, c.0);
+                        }
+                    }
+                });
+            }
+            Kind::Number => {
+                let mut v = sys.field(f);
+                let max = f.mask() >> f.shift;
+                if ui.add(egui::DragValue::new(&mut v).range(0..=max)).changed() {
+                    sys.set_field(f, v);
+                }
+            }
+        }
+        ui.end_row();
+    }
+
+    /// Memory: what is installed, and (for Smalltalk-80) how much of it
+    /// Pilot is told about. `fixed` is the 6085-2's one memory size.
+    fn section_memory(&mut self, ui: &mut egui::Ui, duke: bool) {
+        const CODES: [u16; 6] = [2, 4, 6, 8, 10, 12];
+        let name = |c: u16| if duke { format!("{:.1} MB", 1.0 + c as f32 * 0.25) } else { format!("{} MB", sysconfig::memory_key(c).unwrap_or("?")) };
+        let field = sysconfig::field_by_key("memory");
+        let seen = self.edit.daybreak.field(field);
+        let mut installed = if duke { 12 } else { self.edit.installed_memory.unwrap_or(seen) };
+        let mut reserve = self.edit.installed_memory.is_some();
+        let mut pilot = if reserve { seen.min(installed) } else { installed };
+        ui.heading("Memory");
+        egui::Grid::new("memory").num_columns(2).show(ui, |ui| {
+            ui.label("Installed memory:");
+            if duke {
+                ui.label("4.0 MB (DCM-2)");
+            } else {
+                egui::ComboBox::from_id_salt("installed").selected_text(name(installed)).show_ui(ui, |ui| {
+                    for c in CODES {
+                        ui.selectable_value(&mut installed, c, name(c));
+                    }
+                });
+            }
+            ui.end_row();
+            ui.label("Reserve memory for Smalltalk-80:");
+            ui.checkbox(&mut reserve, "").on_hover_text("Pilot is told about less memory than is installed; Smalltalk-80 keeps its objects in the rest.");
+            ui.end_row();
+            if reserve {
+                ui.label("Pilot sees:");
+                egui::ComboBox::from_id_salt("pilot").selected_text(name(pilot.min(installed))).show_ui(ui, |ui| {
+                    for c in CODES.into_iter().filter(|c| *c <= installed) {
+                        ui.selectable_value(&mut pilot, c, name(c));
+                    }
+                });
+                ui.end_row();
+            }
         });
-        ui.add_space(4.0);
-        // Rigid disk.
+        if reserve {
+            self.edit.installed_memory = Some(installed);
+            self.edit.daybreak.set_field(field, pilot.min(installed));
+        } else {
+            self.edit.installed_memory = None;
+            self.edit.daybreak.set_field(field, installed);
+        }
+    }
+
+    fn section_disk(&mut self, ui: &mut egui::Ui, duke: bool) {
         ui.heading("Rigid disk");
         let sys = &mut self.edit.daybreak;
         let current = if sys.disk_auto {
@@ -987,11 +1046,14 @@ impl App {
                 format!("Custom: {c} cylinders, {h} heads, {s} sectors")
             })
         };
+        // The 6085-2's own drives lead its list.
+        let big = |d: &&sysconfig::DriveType| matches!(d.key, "355-100" | "xt2190");
+        let drives = sysconfig::DRIVE_TYPES.iter().filter(|d| duke && big(d)).chain(sysconfig::DRIVE_TYPES.iter().filter(|d| !(duke && big(d))));
         egui::ComboBox::from_id_salt("disk").width(360.0).selected_text(current).show_ui(ui, |ui| {
             if ui.selectable_label(sys.disk_auto, "Automatic (from the loaded disk)").clicked() {
                 sys.disk_auto = true;
             }
-            for d in sysconfig::DRIVE_TYPES {
+            for d in drives {
                 let on = !sys.disk_auto && sys.drive_type() == Some(d);
                 if ui.selectable_label(on, format!("{}  ({} cyl, {} heads)", d.label, d.cylinders, d.heads)).clicked() {
                     sys.set_drive_type(d);
@@ -999,10 +1061,30 @@ impl App {
                 }
             }
         });
-        ui.add_space(6.0);
-        ui.heading("Laser printer option");
-        ui.horizontal(|ui| {
-            ui.label("Board:");
+    }
+
+    /// The option boards. Which slot a board goes in, its interrupt and the
+    /// control store it needs are worked out from the choice.
+    fn section_options(&mut self, ui: &mut egui::Ui, duke: bool) {
+        ui.heading("Options");
+        let sys = &mut self.edit.daybreak;
+        let pc = sysconfig::field_by_key("pc_board");
+        egui::Grid::new("options").num_columns(2).show(ui, |ui| {
+            let mut on = sys.flag(pc);
+            if duke {
+                ui.label("PC option:");
+                egui::ComboBox::from_id_salt("pc").width(300.0).selected_text(if on { "PC Emulation (80186)" } else { "None" }).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut on, false, "None");
+                    ui.selectable_value(&mut on, true, "PC Emulation (80186)");
+                    ui.add_enabled(false, egui::Button::selectable(false, "Companion 386 (PCX; not emulated)"));
+                });
+            } else {
+                ui.label("PC Emulation (80186):");
+                ui.checkbox(&mut on, "");
+            }
+            sys.set_flag(pc, on);
+            ui.end_row();
+            ui.label("Laser printer:");
             let cur = sys.laser_option();
             egui::ComboBox::from_id_salt("laser").width(300.0).selected_text(cur.label()).show_ui(ui, |ui| {
                 for o in sysconfig::LaserOption::ALL {
@@ -1011,74 +1093,109 @@ impl App {
                     }
                 }
             });
-        })
-        .response
-        .on_hover_text("The LPO and SPO are mutually exclusive. The SPO needs the 8K control store, so choosing it sets that too.");
-        let mut group = "";
-        for f in FIELDS {
-            if f.group != group {
-                group = f.group;
-                ui.add_space(6.0);
-                ui.heading(group);
-            }
+            ui.end_row();
+        });
+    }
+
+    fn section_console_and_boot(&mut self, ui: &mut egui::Ui) {
+        let sys = &mut self.edit.daybreak;
+        ui.heading("Display, keyboard and floppy");
+        egui::Grid::new("console").num_columns(2).show(ui, |ui| {
+            let large = sysconfig::field_by_key("display_large");
+            let mut on = sys.flag(large);
+            ui.label("Screen size:");
+            egui::ComboBox::from_id_salt("screen").selected_text(if on { "19 inch" } else { "15 inch" }).show_ui(ui, |ui| {
+                ui.selectable_value(&mut on, false, "15 inch");
+                ui.selectable_value(&mut on, true, "19 inch");
+            });
+            sys.set_flag(large, on);
+            ui.end_row();
+            Self::field_row(ui, sys, "keyboard", "Keyboard");
+            Self::field_row(ui, sys, "floppy0", "Floppy drive");
+        });
+        ui.add_space(6.0);
+        ui.heading("Boot");
+        egui::Grid::new("boot").num_columns(2).show(ui, |ui| {
+            Self::field_row(ui, sys, "boot_device", "Default boot device");
+            Self::field_row(ui, sys, "boot_icons", "Icons at boot");
+            Self::field_row(ui, sys, "boot_diagnostics", "Default boot diagnostics");
+        });
+    }
+
+    /// The rest of the System Configuration Utility's settings, the bad
+    /// page map and the EEPROM image. `fixed` fields are the 6085-2's.
+    fn section_advanced(&mut self, ui: &mut egui::Ui, duke: bool) {
+        egui::CollapsingHeader::new("Advanced").id_salt("advanced").show(ui, |ui| {
+            let sys = &mut self.edit.daybreak;
+            egui::Grid::new("advanced").num_columns(2).show(ui, |ui| {
+                Self::field_row(ui, sys, "boot_rigid", "Rigid disk boot allowed");
+                Self::field_row(ui, sys, "boot_floppy", "Floppy disk boot allowed");
+                Self::field_row(ui, sys, "boot_ethernet", "Ethernet boot allowed");
+                Self::field_row(ui, sys, "boot_rs232c", "RS232C boot allowed");
+                Self::field_row(ui, sys, "virtual_memory", "Virtual memory size");
+                if !duke {
+                    Self::field_row(ui, sys, "control_store", "Control store size");
+                    Self::field_row(ui, sys, "hardware_version", "Hardware version");
+                }
+                ui.label("RAM bad pages (up to 26):");
+                ui.text_edit_singleline(&mut self.bad_pages_text);
+                ui.end_row();
+            });
             ui.horizontal(|ui| {
-                ui.label(format!("{}:", f.label));
-                match f.kind {
-                    Kind::Flag { .. } => {
-                        let mut on = sys.flag(f);
-                        if ui.checkbox(&mut on, "").changed() {
-                            sys.set_flag(f, on);
-                        }
-                    }
-                    Kind::Choice(list) => {
-                        let v = sys.field(f);
-                        let text = list.iter().find(|c| c.0 == v).map(|c| c.2.to_string()).unwrap_or_else(|| format!("({v})"));
-                        egui::ComboBox::from_id_salt(f.key).selected_text(text).show_ui(ui, |ui| {
-                            for c in list {
-                                if ui.selectable_label(v == c.0, c.2).clicked() {
-                                    sys.set_field(f, c.0);
-                                }
-                            }
-                        });
-                    }
-                    Kind::Number => {
-                        let mut v = sys.field(f);
-                        let max = f.mask() >> f.shift;
-                        if ui.add(egui::DragValue::new(&mut v).range(0..=max)).changed() {
-                            sys.set_field(f, v);
-                        }
-                    }
+                let mut use_file = self.edit.eeprom.is_some();
+                ui.checkbox(&mut use_file, "Use an EEPROM image file instead:");
+                if !use_file {
+                    self.edit.eeprom = None;
+                }
+                if let Some(p) = &self.edit.eeprom {
+                    ui.label(file_name(p));
+                }
+                if ui.button("Browse...").clicked() {
+                    self.pick = Some(Pick::Eeprom);
+                    self.dialog.pick_file();
                 }
             });
-        }
-        sys.normalize();
-        ui.add_space(6.0);
-        ui.heading("RAM bad pages");
-        ui.horizontal(|ui| {
-            ui.label("Bad page numbers (up to 26):");
-            ui.text_edit_singleline(&mut self.bad_pages_text);
-        });
-        ui.add_space(6.0);
-        ui.heading("EEPROM image");
-        ui.horizontal(|ui| {
-            let mut use_file = self.edit.eeprom.is_some();
-            ui.checkbox(&mut use_file, "Use an EEPROM image file instead:");
-            if !use_file {
-                self.edit.eeprom = None;
-            }
-            if let Some(p) = &self.edit.eeprom {
-                ui.label(file_name(p));
-            }
-            if ui.button("Browse...").clicked() {
-                self.pick = Some(Pick::Eeprom);
-                self.dialog.pick_file();
+            if ui.button("Restore manufacturing defaults").clicked() {
+                let auto = self.edit.daybreak.disk_auto;
+                self.edit.daybreak = sysconfig::SysConfig { disk_auto: auto, ..Default::default() };
+                self.edit.installed_memory = None;
+                self.bad_pages_text.clear();
             }
         });
-        if ui.button("Restore manufacturing defaults").clicked() {
-            let auto = self.edit.daybreak.disk_auto;
-            self.edit.daybreak = sysconfig::SysConfig { disk_auto: auto, ..Default::default() };
-            self.bad_pages_text.clear();
-        }
+    }
+
+    /// The 6085's page.
+    fn tab_daybreak(&mut self, ui: &mut egui::Ui) {
+        ui.label(egui::RichText::new("The hardware of the 6085. Dunnock writes the matching configuration EEPROM at power-up.").weak());
+        ui.add_space(4.0);
+        self.section_memory(ui, false);
+        ui.add_space(6.0);
+        self.section_disk(ui, false);
+        ui.add_space(6.0);
+        self.section_options(ui, false);
+        ui.add_space(6.0);
+        self.section_console_and_boot(ui);
+        ui.add_space(6.0);
+        self.section_advanced(ui, false);
+        self.edit.daybreak.normalize();
+    }
+
+    /// The 6085-II's page.
+    fn tab_duke(&mut self, ui: &mut egui::Ui) {
+        ui.label(egui::RichText::new("The hardware of the 6085-II. Dunnock writes the matching configuration EEPROM at power-up.").weak());
+        ui.add_space(4.0);
+        ui.label("Fixed hardware: IOP-2, MPB-2 with the 16K control store, rigid disk controller with track read.");
+        ui.add_space(4.0);
+        self.section_memory(ui, true);
+        ui.add_space(6.0);
+        self.section_disk(ui, true);
+        ui.add_space(6.0);
+        self.section_options(ui, true);
+        ui.add_space(6.0);
+        self.section_console_and_boot(ui);
+        ui.add_space(6.0);
+        self.section_advanced(ui, true);
+        self.edit.daybreak.normalize();
     }
 }
 
