@@ -118,13 +118,15 @@ pub fn run(cfg: Config) {
         Model::Dandelion => (1088.0, 860.0),
         _ => (1216.0, 925.0),
     };
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Dunnock")
-            .with_inner_size([w * scale, h * scale + 52.0])
-            .with_min_inner_size([480.0, 360.0]),
-        ..Default::default()
-    };
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("Dunnock")
+        .with_inner_size([w * scale, h * scale + 52.0])
+        .with_min_inner_size([480.0, 360.0]);
+    // The Dock shows the bundle's icon; eframe would otherwise replace it at
+    // run time.
+    #[cfg(target_os = "macos")]
+    let viewport = viewport.with_icon(egui::IconData::default());
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
     if let Err(e) = eframe::run_native("Dunnock", options, Box::new(move |cc| Ok(Box::new(App::new(cc, cfg))))) {
         eprintln!("dunnock: cannot open a window ({e}); use --headless");
         std::process::exit(1);

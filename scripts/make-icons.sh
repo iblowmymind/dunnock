@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Regenerate packaging/icon.{png,ico,icns} from packaging/icon.svg.
-# Needs rsvg-convert (or pass a rendered 1024 px PNG as $1) and Python with Pillow.
+# Regenerate packaging/icon.{ico,icns} from packaging/icon.png (1024 px), or
+# from the square PNG passed as $1, which replaces it. Needs Python with Pillow.
+# The icon is the one eframe gives a window by default, so the packaged icon
+# and the running window's match.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [ -n "${1:-}" ]; then cp "$1" packaging/icon.png; else rsvg-convert -w 1024 -h 1024 packaging/icon.svg -o packaging/icon.png; fi
+if [ -n "${1:-}" ]; then python3 -c 'import sys; from PIL import Image; Image.open(sys.argv[1]).convert("RGBA").resize((1024, 1024), Image.LANCZOS).save("packaging/icon.png")' "$1"; fi
 python3 - <<'PY'
 from PIL import Image
 import io, struct
