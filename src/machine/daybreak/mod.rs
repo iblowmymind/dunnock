@@ -320,6 +320,9 @@ impl IopBus<'_> {
         if Rdc::handles(port) {
             return io.rdc.read(port);
         }
+        if (0x8000..=0xdfff).contains(&port) {
+            return self.cs.read_lane(port);
+        }
         match port {
             0x00 => io.pic_master.read_command(),
             0x02 => io.pic_master.read_data(),

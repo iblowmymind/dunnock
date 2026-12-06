@@ -58,7 +58,7 @@ impl CpMemory<'_> {
 pub struct ControlStore {
     pub words: Vec<u64>,
     pub ops: Vec<MicroOp>,
-    /// Bank currently addressed by IOP writes.
+    /// Bank currently addressed by IOP control-store accesses.
     pub load_bank: usize,
     /// Banks fitted, minus one (0 = 4K, 1 = 8K, 3 = 16K): the bank-select
     /// lines of absent banks are not decoded, so they alias onto the fitted
@@ -103,6 +103,16 @@ impl ControlStore {
         // INIA[8-11] is stored complemented.
         op.inia ^= 0x00f;
         self.ops[a] = op;
+    }
+
+    /// Read back one byte lane of a microword, in the same order it was written.
+    pub fn read_lane(&self, port: u16) -> u8 {
+        let lane = ((port >> 12) & 0xf) as i32 - 8;
+        if !(0..=5).contains(&lane) {
+            return 0;
+        }
+        let a = self.load_bank * BANK_WORDS + (port & 0xfff) as usize;
+        (self.words[a] >> (40 - 8 * lane as u32)) as u8
     }
 }
 
@@ -936,5 +946,36 @@ fn lrot(v: u16, fz: u8) -> u16 {
         fzn::LROT8 => v.rotate_left(8),
         fzn::LROT4 => v.rotate_left(4),
         _ => v,
+    }
+}
+
+#[cfg(test)]
+mod control_store_tests {
+    use super::*;
+
+    #[test]
+    fn iop_lane_writes_read_back_msb_first() {
+        let mut cs = ControlStore::default();
+        let bytes = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab];
+        for (lane, &v) in bytes.iter().enumerate() {
+            let port = 0x8000 + ((lane as u16) << 12) + 0x16c;
+            cs.write_lane(port, v);
+        }
+        assert_eq!(cs.words[0x16c], 0x0123456789ab);
+        for (lane, &v) in bytes.iter().enumerate() {
+            let port = 0x8000 + ((lane as u16) << 12) + 0x16c;
+            assert_eq!(cs.read_lane(port), v);
+        }
+    }
+
+    #[test]
+    fn iop_lanes_use_the_selected_bank() {
+        let mut cs = ControlStore::default();
+        cs.write_lane(0x8001, 0x10);
+        cs.select_bank(0x0c);
+        cs.write_lane(0x8001, 0x20);
+        assert_eq!(cs.read_lane(0x8001), 0x20);
+        cs.select_bank(0x00);
+        assert_eq!(cs.read_lane(0x8001), 0x10);
     }
 }
