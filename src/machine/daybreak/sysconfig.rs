@@ -276,8 +276,8 @@ impl LaserOption {
     pub fn label(self) -> &'static str {
         match self {
             LaserOption::None => "None",
-            LaserOption::Lpo => "LPO: 4045 laser printer",
-            LaserOption::Spo => "SPO: 4045 laser printer and scanner",
+            LaserOption::Lpo => "Laser Printer Option",
+            LaserOption::Spo => "Scanner/Printer Option",
         }
     }
 }

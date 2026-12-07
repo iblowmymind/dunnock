@@ -670,12 +670,17 @@ impl App {
     fn config_window(&mut self, ctx: &egui::Context) {
         let mut open = self.config_open;
         let mut done: Option<bool> = None;
+        if self.edit.model != Model::Dandelion && self.tab == Tab::Time {
+            self.tab = Tab::System;
+        }
         egui::Window::new("System Configuration").open(&mut open).collapsible(false).resizable(true).default_width(560.0).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.tab, Tab::System, "System");
                 ui.selectable_value(&mut self.tab, Tab::Ethernet, "Ethernet");
                 ui.selectable_value(&mut self.tab, Tab::Display, "Display");
-                ui.selectable_value(&mut self.tab, Tab::Time, "Time");
+                if self.edit.model == Model::Dandelion {
+                    ui.selectable_value(&mut self.tab, Tab::Time, "Time");
+                }
                 match self.edit.model {
                     Model::Dandelion => {}
                     Model::Daybreak => drop(ui.selectable_value(&mut self.tab, Tab::Daybreak, "6085 Configuration")),
@@ -826,7 +831,6 @@ impl App {
     }
 
     fn tab_ethernet(&mut self, ui: &mut egui::Ui) {
-        ui.label("Select the network interface to use with Dunnock:");
         ui.radio_value(&mut self.edit.net_interface, NetInterface::None, "No network adapter");
         ui.radio_value(&mut self.edit.net_interface, NetInterface::NetHub, "Network adapter to Dodo NetHub");
         ui.add_enabled_ui(self.edit.net_interface == NetInterface::NetHub, |ui| {
@@ -855,7 +859,6 @@ impl App {
                     ui.colored_label(egui::Color32::RED, "?");
                 }
             });
-            ui.small("none, printer or printer:PAPER (a draft printer), 4045 or 4045:PAPER (a 4045 Laser CP in Diablo 630 emulation; pages go to the print dialog as PDF), listen:PORT (connect with nc localhost PORT), connect:HOST:PORT or file:PATH");
         }
     }
 
@@ -877,7 +880,6 @@ impl App {
     /// shifted by a signed offset, or a fixed date, with a preview of where
     /// the clock starts.
     fn tab_time(&mut self, ui: &mut egui::Ui) {
-        ui.label("At power up/reset, set the time-of-day clock to:");
         let before = self.edit.tod_mode;
         for m in TodMode::ALL {
             ui.radio_value(&mut self.edit.tod_mode, m, m.label());
@@ -951,10 +953,6 @@ impl App {
             ui.label(egui::RichText::new("Out of range: the Xerox clock holds 1901 to 2036.").color(egui::Color32::from_rgb(220, 170, 90)));
         }
         ui.ctx().request_repaint_after(Duration::from_secs(1));
-        if self.edit.model != Model::Dandelion {
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new("The 6085 has no battery clock: its software asks for the time or gets it from a time server.").weak());
-        }
     }
 
     /// One EEPROM field as a row: label and its control.
@@ -1180,8 +1178,6 @@ impl App {
 
     /// The 6085's page.
     fn tab_daybreak(&mut self, ui: &mut egui::Ui) {
-        ui.label(egui::RichText::new("The hardware of the 6085. Dunnock writes the matching configuration EEPROM at power-up.").weak());
-        ui.add_space(4.0);
         self.section_memory(ui, false);
         ui.add_space(6.0);
         self.section_disk(ui, false);
@@ -1196,8 +1192,6 @@ impl App {
 
     /// The 6085-II's page.
     fn tab_duke(&mut self, ui: &mut egui::Ui) {
-        ui.label(egui::RichText::new("The hardware of the 6085-II. Dunnock writes the matching configuration EEPROM at power-up.").weak());
-        ui.add_space(4.0);
         ui.label("Fixed hardware: IOP-2, MPB-2 with the 16K control store, rigid disk controller with track read.");
         ui.add_space(4.0);
         self.section_memory(ui, true);
@@ -1290,7 +1284,6 @@ impl App {
                         "System is stopped.".to_string()
                     };
                     ui.label(state);
-                    ui.separator();
                     ui.label(if self.captured { if cfg!(target_os = "macos") { "Mouse captured. Press Cmd+Alt to release." } else { "Mouse captured. Press Ctrl+Alt to release." } } else { "Click on the display to capture the mouse." });
                     if let Some((msg, t)) = &self.message {
                         if t.elapsed() < Duration::from_secs(8) {
