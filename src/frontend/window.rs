@@ -1099,17 +1099,8 @@ impl App {
 
     fn section_console_and_boot(&mut self, ui: &mut egui::Ui) {
         let sys = &mut self.edit.daybreak;
-        ui.heading("Display, keyboard and floppy");
+        ui.heading("Keyboard and floppy");
         egui::Grid::new("console").num_columns(2).show(ui, |ui| {
-            let large = sysconfig::field_by_key("display_large");
-            let mut on = sys.flag(large);
-            ui.label("Screen size:");
-            egui::ComboBox::from_id_salt("screen").selected_text(if on { "19 inch" } else { "15 inch" }).show_ui(ui, |ui| {
-                ui.selectable_value(&mut on, false, "15 inch");
-                ui.selectable_value(&mut on, true, "19 inch");
-            });
-            sys.set_flag(large, on);
-            ui.end_row();
             Self::field_row(ui, sys, "keyboard", "Keyboard");
             Self::field_row(ui, sys, "floppy0", "Floppy drive");
         });
@@ -1133,6 +1124,28 @@ impl App {
                 Self::field_row(ui, sys, "boot_ethernet", "Ethernet boot allowed");
                 Self::field_row(ui, sys, "boot_rs232c", "RS232C boot allowed");
                 Self::field_row(ui, sys, "virtual_memory", "Virtual memory size");
+                let color = sysconfig::field_by_key("display_color");
+                let large = sysconfig::field_by_key("display_large");
+                let mut colour = sys.flag(color);
+                ui.label("Colour display:");
+                if ui.checkbox(&mut colour, "").changed() {
+                    sys.set_flag(color, colour);
+                }
+                ui.end_row();
+                let mut large_screen = sys.flag(large);
+                let size = |large: bool| match (colour, large) {
+                    (false, false) => "15 inch (B&W)",
+                    (false, true) => "19 inch (B&W)",
+                    (true, false) => "13 inch (colour)",
+                    (true, true) => "15 inch (colour)",
+                };
+                ui.label("Screen size:");
+                egui::ComboBox::from_id_salt("screen").selected_text(size(large_screen)).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut large_screen, false, size(false));
+                    ui.selectable_value(&mut large_screen, true, size(true));
+                });
+                sys.set_flag(large, large_screen);
+                ui.end_row();
                 if !duke {
                     Self::field_row(ui, sys, "control_store", "Control store size");
                     Self::field_row(ui, sys, "hardware_version", "Hardware version");
