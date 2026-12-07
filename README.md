@@ -132,6 +132,9 @@ board: the IOP's accesses, the PC's traps and IN results),
 
 ## Changelog 
 
+**v1.0.1 (12/07/2026)**
+- Please build this time...
+
 **v1.0.0 (12/07/2026)**
 - Initial release
 

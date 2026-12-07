@@ -1,9 +1,9 @@
 [package]
 name = "dunnock"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
-description = "Dunnock: a multi-system emulator for the Xerox 8010 (Dandelion) and 6085 (Daybreak) workstations"
-license = "BSD-2-Clause"
+description = "A multisystem emulator for Xerox workstations"
+license = "MIT"
 
 [lib]
 path = "src/lib.rs"
@@ -22,17 +22,15 @@ egui-file-dialog = { version = "0.16", optional = true }
 cpal = { version = "0.18", optional = true }
 miniz_oxide = "0.8"
 
-# The native macOS menu bar.
+# macOS
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "0.17", optional = true, default-features = false }
 objc2 = { version = "0.6", optional = true }
-# Keeps App Nap from slowing the emulator while its window is hidden.
 objc2-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "NSProcessInfo", "NSString", "NSObject", "NSURL", "NSGeometry"] }
-# Printing: PDFKit's print operation shows the system print panel.
 objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "NSPrintInfo", "NSPrintOperation", "NSView", "NSResponder"] }
 objc2-pdf-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "PDFDocument", "objc2-app-kit"] }
 
-# Printing on Windows: the system print dialog and GDI.
+# Printing on Windows
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", optional = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_System_Memory", "Win32_UI_Controls_Dialogs"] }
 
