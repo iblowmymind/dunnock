@@ -9,6 +9,7 @@ pub mod cp;
 pub mod display;
 pub mod format;
 pub mod memory;
+pub mod lpo;
 pub mod pce;
 pub mod rdc;
 pub mod sysconfig;
@@ -59,6 +60,8 @@ pub struct Io {
     pub duke: bool,
     /// The PC Emulation option board (when the configuration fits one).
     pub pce: pce::PceBoard,
+    /// The laser printing or scanner/printer option board.
+    pub lpo: lpo::Lpo,
     pub pic_master: I8259,
     pub pic_slave: I8259,
     pub pic_options: I8259,
@@ -172,6 +175,12 @@ impl Io {
         lv(&mut self.pic_master, 4, rs);
         // The options 8259 (ports 60h/62h) cascades into slave IR6
         // (RAMData.asm: options0ICB at slave vector 6; HardOpie.asm).
+        let lines = self.lpo.irq_lines();
+        for l in 0..8 {
+            if self.lpo.kind != lpo::Kind::None {
+                lv(&mut self.pic_options, l, lines >> l & 1 != 0);
+            }
+        }
         let op = self.pic_options.has_pending().is_some();
         lv(&mut self.pic_slave, 6, op);
         let sp = self.pic_slave.has_pending().is_some();
@@ -571,9 +580,15 @@ impl Bus186 for IopBus<'_> {
         self.io.mem.write8(a, v)
     }
     fn io_read8(&mut self, port: u16) -> u8 {
+        if lpo::Lpo::handles(port) {
+            return self.io.lpo.read(port, false) as u8;
+        }
         self.port_read(port)
     }
     fn io_write8(&mut self, port: u16, v: u8) {
+        if lpo::Lpo::handles(port) {
+            return self.io.lpo.write(port, v as u16, false);
+        }
         self.port_write(port, v)
     }
     fn io_read16(&mut self, port: u16) -> u16 {
@@ -582,6 +597,9 @@ impl Bus186 for IopBus<'_> {
         }
         if Rdc::handles(port) {
             return self.io.rdc.read16(port);
+        }
+        if lpo::Lpo::handles(port) {
+            return self.io.lpo.read(port, true);
         }
         if (0xf0..=0xff).contains(&port) {
             // Arbiter commands decode address bits: 02h HoldIOP, 04h AllowRDC,
@@ -608,6 +626,9 @@ impl Bus186 for IopBus<'_> {
         if port == 0xd0 {
             self.io.eeprom.write_config(v);
             return;
+        }
+        if lpo::Lpo::handles(port) {
+            return self.io.lpo.write(port, v, true);
         }
         self.port_write(port, v as u8);
         self.port_write(port.wrapping_add(1), (v >> 8) as u8);
@@ -723,6 +744,7 @@ impl Daybreak {
         let mut io = Io {
             mem,
             pce: pce::PceBoard::new(false),
+            lpo: lpo::Lpo::new(lpo::Kind::None),
             pic_master: I8259::new(),
             pic_slave: I8259::new(),
             pic_options: I8259::new(),
@@ -823,6 +845,11 @@ impl Daybreak {
         io.mem.top = memory::installed_bytes(fitted).min(io.mem.dram.len());
         let pc_field = sysconfig::FIELDS.iter().find(|f| f.key == "pc_board").unwrap();
         io.pce = pce::PceBoard::new(sys.flag(pc_field));
+        io.lpo = lpo::Lpo::new(match sys.laser_option() {
+            sysconfig::LaserOption::None => lpo::Kind::None,
+            sysconfig::LaserOption::Lpo => lpo::Kind::Lpo,
+            sysconfig::LaserOption::Spo => lpo::Kind::Spo,
+        });
         let large = sysconfig::FIELDS.iter().find(|f| f.key == "display_large").unwrap();
         io.display.type_size = (io.display.type_size & !1) | (!sys.flag(large)) as u8;
         // Control store: one-hot 1 = 4K, 2 = 8K, 4 = 16K (6085-2; 3 before
@@ -993,7 +1020,11 @@ impl Daybreak {
             self.step_pc()
         } else {
             let mut bus = IopBus { io: &mut self.io, cp: &mut self.cp, cs: &mut self.cs };
-            self.iop.step(&mut bus)
+            let mut c = self.iop.step(&mut bus);
+            if bus.io.lpo.dma_request() && self.iop.dma_request(1, &mut bus) {
+                c += 8;
+            }
+            c
         };
         let clocks = cpu_clocks;
         self.iop_instructions += 1;

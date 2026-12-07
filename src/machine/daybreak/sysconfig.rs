@@ -308,7 +308,7 @@ impl SysConfig {
         for k in OPTION_SLOTS {
             let f = field_by_key(k);
             if matches!(self.field(f), 1 | 2) {
-                self.set_field(f, 0);
+                self.put(f.word, 0);
             }
         }
         let code = match opt {
@@ -317,6 +317,10 @@ impl SysConfig {
             LaserOption::Spo => 2,
         };
         self.set_field(field_by_key("option1"), code);
+        // The board interrupts on option line 1; the SP option's attribute
+        // is 1 (MoonPPO.def: LPOption 08h, SPOption 11h in the high byte).
+        self.set_field(field_by_key("option1_attributes"), (code == 2) as u16);
+        self.set_field(field_by_key("option1_interrupt"), 2);
         self.normalize();
     }
 
