@@ -708,7 +708,7 @@ pub struct Daybreak {
 
 impl Daybreak {
     pub fn new(cfg: &Config) -> io::Result<Daybreak> {
-        let dir = cfg.rom_dir.join("6085");
+        let dir = crate::config::rom_dir().join("6085");
         let duke = cfg.model == crate::machine::Model::Duke;
         // The 6085's IOP boots from a 16 KB EPROM; the 6085-2's IOP-2 from a
         // 32 KB one (ROB2Duke, built from the same B2 sources).

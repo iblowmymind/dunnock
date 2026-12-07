@@ -6,7 +6,6 @@ use dunnock::machine::{self, Model};
 fn cfg(model: Model) -> Config {
     let mut c = Config::default();
     c.model = model;
-    c.rom_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/roms").into();
     if model != Model::Dandelion {
         c.memory_kw = 0;
     }

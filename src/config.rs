@@ -421,8 +421,6 @@ pub struct Config {
     pub throttle: bool,
     /// Start running as soon as the window opens.
     pub start: bool,
-    /// Directory holding ROM images (machine ROMs in DIR/8010, DIR/6085).
-    pub rom_dir: PathBuf,
     /// 8010: emulate the LSEP print-server wakeup chain (Services print servers).
     pub print_server: bool,
     /// 8010 control store in K words: 4 (the standard CP) or 8, 12 or 16
@@ -476,7 +474,7 @@ pub struct Config {
     pub installed_memory: Option<u16>,
     /// 6085: use this EEPROM image instead of building one from `daybreak`.
     pub eeprom: Option<PathBuf>,
-    /// 6085: boot ROM image overriding the default in `rom_dir`.
+    /// 6085: boot ROM image overriding the default in the ROM directory.
     pub boot_rom: Option<PathBuf>,
 
     /// Not stored: extra 6085 keys held down at power-on (scan codes).
@@ -493,7 +491,6 @@ impl Default for Config {
             host_id: 0x0000_aa01_2345,
             throttle: true,
             start: false,
-            rom_dir: default_rom_dir(),
             print_server: false,
             control_store_kw: 4,
             hard_disk: None,
@@ -522,24 +519,48 @@ impl Default for Config {
     }
 }
 
-/// Where the ROM images are: `DUNNOCK_ROMS`, else `roms` next to the
-/// executable or up to three folders above it (a source checkout's
-/// `target/release`), or where a package puts them: `Contents/Resources/roms`
-/// in a macOS app bundle, `usr/share/dunnock/roms` in an AppImage or a Unix
-/// install. Falls back to `./roms`.
-fn default_rom_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("DUNNOCK_ROMS") {
-        return PathBuf::from(d);
+/// The ROM directory. Bundled layouts are tried first: `roms` next to the
+/// executable (Windows and portable Linux), `Contents/Resources/roms` in a
+/// macOS app bundle, and `share/dunnock/roms` under a Unix or AppImage
+/// prefix. A source checkout's `roms` follows, then `./roms`.
+pub fn rom_dir() -> PathBuf {
+    let exe = std::env::current_exe().ok().map(|p| p.canonicalize().unwrap_or(p));
+    resolve_rom_dir(exe.as_deref(), Some(Path::new(env!("CARGO_MANIFEST_DIR"))))
+}
+
+fn bundled_rom_dir(exe: &Path) -> Option<PathBuf> {
+    let exe_dir = exe.parent()?;
+    let mut candidates = vec![exe_dir.join("roms"), exe_dir.join("usr/share/dunnock/roms")];
+    if exe_dir.file_name() == Some(std::ffi::OsStr::new("MacOS")) {
+        if let Some(contents) = exe_dir.parent() {
+            candidates.push(contents.join("Resources/roms"));
+        }
     }
-    if let Ok(exe) = std::env::current_exe() {
-        let exe = exe.canonicalize().unwrap_or(exe);
-        for dir in exe.ancestors().skip(1).take(4) {
-            for sub in ["roms", "Resources/roms", "share/dunnock/roms", "usr/share/dunnock/roms"] {
-                let r = dir.join(sub);
-                if r.is_dir() {
-                    return r;
-                }
-            }
+    if exe_dir.file_name() == Some(std::ffi::OsStr::new("bin")) {
+        if let Some(prefix) = exe_dir.parent() {
+            candidates.push(prefix.join("share/dunnock/roms"));
+        }
+    }
+    candidates.into_iter().find(|p| p.is_dir())
+}
+
+fn source_tree_rom_dir(exe: &Path) -> Option<PathBuf> {
+    exe.ancestors().skip(1).take(6).map(|dir| dir.join("roms")).find(|p| p.is_dir())
+}
+
+fn resolve_rom_dir(exe: Option<&Path>, source_root: Option<&Path>) -> PathBuf {
+    if let Some(exe) = exe {
+        if let Some(dir) = bundled_rom_dir(exe) {
+            return dir;
+        }
+        if let Some(dir) = source_tree_rom_dir(exe) {
+            return dir;
+        }
+    }
+    if let Some(root) = source_root {
+        let dir = root.join("roms");
+        if dir.is_dir() {
+            return dir;
         }
     }
     PathBuf::from("roms")
@@ -637,7 +658,8 @@ impl Config {
             ("system", "host_id") => self.host_id = parse_host_id(v).ok_or_else(bad)?,
             ("system", "throttle") => self.throttle = parse_bool(v).ok_or_else(bad)?,
             ("system", "start") => self.start = parse_bool(v).ok_or_else(bad)?,
-            ("system", "rom_dir") => self.rom_dir = PathBuf::from(v),
+            // Older configurations; the ROM directory is located automatically now.
+            ("system", "rom_dir") => {}
             ("system", "print_server") => self.print_server = parse_bool(v).ok_or_else(bad)?,
             ("system", "control_store") => {
                 let kw: usize = v.trim_end_matches(|c: char| c.is_alphabetic()).trim().parse().map_err(|_| bad())?;
@@ -713,7 +735,6 @@ impl Config {
         let _ = writeln!(s, "host_id = {}", format_host_id(self.host_id));
         let _ = writeln!(s, "throttle = {}", self.throttle);
         let _ = writeln!(s, "start = {}", self.start);
-        let _ = writeln!(s, "rom_dir = {}", self.rom_dir.display());
         let _ = writeln!(s, "print_server = {}", self.print_server);
         let _ = writeln!(s, "control_store = {}", self.control_store_kw);
         let _ = writeln!(s, "\n[disks]");
@@ -859,5 +880,62 @@ mod tests {
         assert_eq!(parse_host_id("0000AA012345"), Some(0xaa012345));
         assert_eq!(format_host_id(0xaa012345), "00:00:aa:01:23:45");
         assert_eq!(parse_host_id("1234567890abc"), None);
+    }
+
+    fn rom_layout(name: &str, dirs: &[&str]) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("dunnock-roms-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in dirs {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn bundled_windows_roms_next_to_the_executable() {
+        let root = rom_layout("windows", &["Dunnock/roms"]);
+        let exe = root.join("Dunnock/Dunnock.exe");
+        assert_eq!(bundled_rom_dir(&exe), Some(root.join("Dunnock/roms")));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn bundled_macos_roms_in_contents_resources() {
+        let root = rom_layout("macos", &["Dunnock.app/Contents/MacOS", "Dunnock.app/Contents/Resources/roms"]);
+        let exe = root.join("Dunnock.app/Contents/MacOS/dunnock");
+        assert_eq!(bundled_rom_dir(&exe), Some(root.join("Dunnock.app/Contents/Resources/roms")));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn bundled_linux_roms_under_the_unix_prefix() {
+        let root = rom_layout("linux", &["AppDir/usr/bin", "AppDir/usr/share/dunnock/roms"]);
+        let exe = root.join("AppDir/usr/bin/dunnock");
+        assert_eq!(bundled_rom_dir(&exe), Some(root.join("AppDir/usr/share/dunnock/roms")));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn source_tree_roms_are_the_fallback() {
+        let root = rom_layout("source", &["target/release", "roms"]);
+        let exe = root.join("target/release/dunnock");
+        assert_eq!(resolve_rom_dir(Some(&exe), None), root.join("roms"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn bundled_roms_win_over_source_tree_roms() {
+        let root = rom_layout("priority", &["Dunnock/roms", "checkout/roms"]);
+        let exe = root.join("Dunnock/Dunnock.exe");
+        assert_eq!(resolve_rom_dir(Some(&exe), Some(&root.join("checkout"))), root.join("Dunnock/roms"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn source_root_is_used_when_no_bundled_roms_are_found() {
+        let root = rom_layout("source-root", &["Dunnock", "checkout/roms"]);
+        let exe = root.join("Dunnock/Dunnock.exe");
+        assert_eq!(resolve_rom_dir(Some(&exe), Some(&root.join("checkout"))), root.join("checkout/roms"));
+        let _ = std::fs::remove_dir_all(root);
     }
 }

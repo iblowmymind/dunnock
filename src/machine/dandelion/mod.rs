@@ -150,8 +150,8 @@ fn load_proms(dir: &Path) -> io::Result<Vec<u8>> {
 
 impl Dandelion {
     pub fn new(cfg: &Config) -> io::Result<Dandelion> {
-        let rom_dir = cfg.rom_dir.join("8010");
-        let rom = load_proms(&rom_dir).or_else(|_| load_proms(&cfg.rom_dir))?;
+        let rom_root = crate::config::rom_dir();
+        let rom = load_proms(&rom_root.join("8010")).or_else(|_| load_proms(&rom_root))?;
         let kw = cfg.memory_kw.clamp(128, crate::config::MAX_MEMORY_KW);
         let link = crate::net::open_link(&cfg.network_spec(), cfg.host_mac());
         let mut dev = Devices::new(

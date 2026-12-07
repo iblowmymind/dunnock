@@ -9,14 +9,13 @@ use std::time::Instant;
 const USAGE: &str = "\
 Dunnock - Xerox 8010 / 6085 workstation emulator
 
-usage: dunnock [-config FILE] [-rompath DIR] [-start] [options]
+usage: dunnock [-config FILE] [-start] [options]
 
 Settings come from the configuration file (FILE, or dunnock.cfg in the
 current directory, or ~/.config/dunnock/dunnock.cfg), which the
 Configuration dialog edits; the options below override it for this run.
 
   -config FILE         configuration file to load (and save from the dialog)
-  -rompath DIR         ROM directory (machine ROMs in DIR/8010, DIR/6085)
   -start               start the system as soon as the window opens
   --type M             system type: 8010 (default), 6085, 6085-II
   --hd PATH            rigid disk image
@@ -122,7 +121,6 @@ fn main() {
             "-config" | "--config" => {
                 need(&mut i);
             }
-            "-rompath" | "--rompath" | "--roms" => cfg.rom_dir = need(&mut i).into(),
             "-start" | "--start" => cfg.start = true,
             "--type" | "--model" => {
                 let v = need(&mut i);

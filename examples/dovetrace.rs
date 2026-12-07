@@ -7,7 +7,6 @@ fn main() {
     let n: u64 = a[2].parse().unwrap();
     let mut cfg = Config::default();
     cfg.model = Model::Daybreak;
-    cfg.rom_dir = "roms".into();
     let mut m = dunnock::machine::daybreak::Daybreak::new(&cfg).unwrap();
     for _ in 0..skip { m.step(); }
     let mut last = 0;

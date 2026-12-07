@@ -187,7 +187,7 @@ Xerox list.
 
 `dunnock --help` lists every option.  The main ones:
 
-* `-config FILE`, `-rompath DIR`, `-start` (as Darkstar)
+* `-config FILE`, `-start` (as Darkstar)
 * `--type 8010|6085|6085-II`, `--hd PATH`, `--floppy PATH`, `--memory KW`,
   `--host-id ID`, `--net none|nethub:HOST:PORT`, `--tod host|OFFSET|DATE`,
   `--boot DEVICE`, `--disk-type T`, `--fast`
@@ -230,7 +230,6 @@ disk timeline), `DUNNOCK_RS232_LOG` (6085 serial output), `DUNNOCK_OPHIST=N` (60
 `DUNNOCK_FDC_LOG` (6085 floppy commands), `DUNNOCK_PCE_LOG` (6085 PC option
 board: the IOP's accesses, the PC's traps and IN results),
 `DUNNOCK_WATCH_PC=ADDR,...` (6085: IOP registers at those addresses).
-`DUNNOCK_ROMS` points at the ROM folder.
 
 ### Keyboard mapping
 
@@ -282,7 +281,8 @@ emulator (or the host) loses at most those last moments.
 universal `Dunnock.app`, and `scripts/package-windows.ps1` a zipped folder
 with `Dunnock.exe`; each carries the `roms/` directory, which Dunnock finds
 next to its executable (`Contents/Resources/roms` in the app bundle,
-`usr/share/dunnock/roms` in the AppImage). `DUNNOCK_ROMS` points elsewhere.
+`usr/share/dunnock/roms` in the AppImage). Source builds use the checkout's
+`roms/` directory.
 GitHub Actions run the tests on every push (`ci.yml`), on all three systems
 on demand (`test.yml`), build the packages (`package.yml`) and publish a
 release for a `vX.Y.Z` tag (`release.yml`).

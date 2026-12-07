@@ -141,7 +141,6 @@ enum Pick {
     Floppy,
     RigidLoad,
     RigidNew(&'static str),
-    RomDir,
     Eeprom,
     ScanPage,
 }
@@ -653,7 +652,6 @@ impl App {
                 }
                 Err(e) => self.note(e),
             },
-            Pick::RomDir => self.edit.rom_dir = path,
             Pick::Eeprom => self.edit.eeprom = Some(path),
         }
     }
@@ -739,7 +737,6 @@ impl App {
             || e.host_id != self.cfg.host_id
             || e.daybreak != self.cfg.daybreak
             || e.eeprom != self.cfg.eeprom
-            || e.rom_dir != self.cfg.rom_dir
             || e.net_interface != self.cfg.net_interface
             || e.nethub_host != self.cfg.nethub_host
             || e.nethub_port != self.cfg.nethub_port
@@ -818,15 +815,6 @@ impl App {
                 ui.checkbox(&mut self.edit.print_server, "Print-server (LSEP) wakeups");
                 ui.end_row();
             }
-            ui.label("ROM directory:");
-            ui.horizontal(|ui| {
-                ui.label(self.edit.rom_dir.display().to_string());
-                if ui.button("Browse...").clicked() {
-                    self.pick = Some(Pick::RomDir);
-                    self.dialog.pick_directory();
-                }
-            });
-            ui.end_row();
         });
     }
 
