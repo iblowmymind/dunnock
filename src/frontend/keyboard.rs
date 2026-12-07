@@ -71,16 +71,6 @@ pub fn window(ctx: &egui::Context, open: &mut bool, model: Model) {
         _ => "Keyboard (6085 / 1186)",
     };
     egui::Window::new(title).open(open).collapsible(false).resizable(false).show(ctx, |ui| {
-        ui.label(match model {
-            Model::Dandelion => "Each host key is labelled with the 8010 key it presses.",
-            _ => "Each host key is labelled with the 6085 key it presses; the 1186's own label follows in brackets where it differs.",
-        });
-        ui.label(if cfg!(target_os = "macos") {
-            "Command+option lets go of a captured mouse."
-        } else {
-            "Ctrl+Alt lets go of a captured mouse."
-        });
-        ui.add_space(6.0);
         draw(ui, model);
     });
 }
