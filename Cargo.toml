@@ -1,6 +1,6 @@
 [package]
 name = "dunnock"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 description = "Dunnock: a multi-system emulator for the Xerox 8010 (Dandelion) and 6085 (Daybreak) workstations"
 license = "BSD-2-Clause"

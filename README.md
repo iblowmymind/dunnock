@@ -137,6 +137,11 @@ disk timeline), `DUNNOCK_RS232_LOG` (6085 serial output), `DUNNOCK_OPHIST=N` (60
 board: the IOP's accesses, the PC's traps and IN results),
 `DUNNOCK_WATCH_PC=ADDR,...` (6085: IOP registers at those addresses).
 
+## Changelog 
+
+**v1.0.0 (12/07/2026)**
+- Initial release
+
 ## Roadmap
 
 - Finish up LPO and SPO
