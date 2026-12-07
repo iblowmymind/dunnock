@@ -938,7 +938,7 @@ impl App {
             }
         });
         if !(1901..=2036).contains(&DateTime::from_unix(start).year) {
-            ui.label(egui::RichText::new("Out of range: the Xerox clock holds 1901 to 2036.").color(egui::Color32::from_rgb(220, 170, 90)));
+            ui.label(egui::RichText::new("Out of range, date must be between 1901 to 2036").color(egui::Color32::from_rgb(220, 170, 90)));
         }
         ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
@@ -1359,7 +1359,7 @@ impl App {
             egui::Window::new("About Dunnock").open(&mut self.about_open).collapsible(false).show(ctx, |ui| {
                 ui.heading("Dunnock");
                 ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
-                ui.label("An emulator for the Xerox 8010 (Dandelion) and 6085 (Daybreak) workstations.");
+                ui.label("A multisystem emulator for Xerox workstations");
             });
         }
         if self.fullscreen && !self.captured && ctx.input(|i| i.key_pressed(egui::Key::F11)) {
