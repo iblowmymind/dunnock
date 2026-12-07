@@ -682,7 +682,7 @@ impl App {
                 match self.edit.model {
                     Model::Dandelion => {}
                     Model::Daybreak => drop(ui.selectable_value(&mut self.tab, Tab::Daybreak, "6085 Configuration")),
-                    Model::Duke => drop(ui.selectable_value(&mut self.tab, Tab::Daybreak, "6085-II Configuration")),
+                    Model::Duke => drop(ui.selectable_value(&mut self.tab, Tab::Daybreak, "6085-2 Configuration")),
                 }
             });
             ui.separator();
@@ -1178,9 +1178,9 @@ impl App {
         self.edit.daybreak.normalize();
     }
 
-    /// The 6085-II's page.
+    /// The 6085-2's page.
     fn tab_duke(&mut self, ui: &mut egui::Ui) {
-        ui.label("Fixed hardware: IOP-2, MPB-2 with the 16K control store, rigid disk controller with track read.");
+        ui.label("Fixed hardware: 16K control store");
         ui.add_space(4.0);
         self.section_memory(ui, true);
         ui.add_space(6.0);

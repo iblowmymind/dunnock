@@ -14,7 +14,7 @@ pub enum Model {
     Dandelion,
     /// Xerox 6085 / 1186 "Daybreak" (internally "Dove").
     Daybreak,
-    /// Xerox 6085-II "Duke" (reserved; not yet emulated).
+    /// Xerox 6085-2 "Duke".
     Duke,
 }
 
@@ -35,7 +35,7 @@ impl Model {
         match self {
             Model::Dandelion => "Xerox 8010 (Dandelion)",
             Model::Daybreak => "Xerox 6085 (Daybreak)",
-            Model::Duke => "Xerox 6085-II (Duke)",
+            Model::Duke => "Xerox 6085-2 (Duke)",
         }
     }
 

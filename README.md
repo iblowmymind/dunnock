@@ -1,6 +1,6 @@
 # Dunnock
 
-Dunnock is a multisystem emulator for the Xerox **8010/1108** ("Dandelion"), **6085/1186** ("Dove") and **6085-II** ("Duke") workstations in Rust.
+Dunnock is a multisystem emulator for the Xerox **8010/1108** ("Dandelion"), **6085/1186** ("Dove") and **6085-2** ("Duke") workstations in Rust.
 
 ## Status
 
@@ -8,7 +8,7 @@ Dunnock is a multisystem emulator for the Xerox **8010/1108** ("Dandelion"), **6
 |---|---|
 | 8010 Dandelion | Working under Mesa, Lisp. Serial implemented but untested, LSEP not implemented |
 | 6085 Dove | Working under Mesa, Lisp, Smalltalk. LPO and SPO are WIP. PCO is implemented. |
-| 6085-II Duke | Working under Mesa. LPO and SPO are WIP. 386 PCX is pending investigation. |
+| 6085-2 Duke | Working under Mesa. LPO and SPO are WIP. 386 PCX is pending investigation. |
 
 ![ViewPoint 2.0 on the emulated 6085](docs/img/6085-viewpoint-2.0.png)
 
@@ -26,7 +26,7 @@ Emulation option board), `6085-II.md` and `sources.md`.
 **6085:** MPB, IOP w/ DTE and DCE, 80186 PCE, MEB (up to 3.7 MB), DCM, 5.25" floppy,
 rigid disk controller w/ 36 drive types, on-the-fly EEPROM generation and modification from configuration, Ethernet, speaker, LPO or SPO (outputs are WIP)
 
-**6085-II:* Same as above, but spicier.
+**6085-2:* Same as above, but spicier.
 
 ## Running
 
@@ -53,7 +53,7 @@ dunnock -config star.cfg -start  # another configuration, started at once
 On top of Darkstar, Dunnock offers some new and exciting features:
 - Pre-formatted (NOT PARTITIONED!) disks upon creation, so you no longer need to go through diagnostics!
 - RS232 serial support
-- 6085 and 6085-II...
+- 6085 and 6085-2...
 - LPO/SPO printer support and 4045 printer emulation (WIP)
 - PC Emulation board, featuring the 80186. Boots to DOS 3.10 with VP PC Emulation 2.0!
 - NetHub network support (Npcap network support WIP)
