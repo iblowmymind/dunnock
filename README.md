@@ -7,8 +7,8 @@ Dunnock is a multisystem emulator for the Xerox **8010/1108** ("Dandelion"), **6
 | Machine | State |
 |---|---|
 | 8010 Dandelion | Working under Mesa, Lisp. Serial implemented but untested, LSEP not implemented |
-| 6085 Dove | Working under Mesa, Lisp, Smalltalk. LPO and SPO are WIP. PCO is implemented. |
-| 6085-2 Duke | Working under Mesa. LPO and SPO are WIP. 386 PCX is pending investigation. |
+| 6085 Dove | Working under Mesa, Lisp, Smalltalk. LPO and SPO are WIP (SPO missing software). PCE is implemented. |
+| 6085-2 Duke | Working under Mesa. LPO and SPO are WIP. PCE is implemented. 386 PCX (PC Companion) is pending investigation and software. |
 
 ![ViewPoint 2.0 on the emulated 6085](docs/img/6085-viewpoint-2.0.png)
 
