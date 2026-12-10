@@ -27,8 +27,11 @@ use std::path::Path;
 
 /// One CP microcycle.
 pub const CP_CYCLE_NS: u64 = 137;
-/// CP microcycles per 8085 T-state.
-const CP_PER_IOP_T: u32 = 4;
+/// CP microcycles per 8085 T-state, as a fraction.  The CP clock is the
+/// 51.04 MHz master oscillator divided by 7; the 8085's T-state clock is
+/// its 6 MHz clock divided by 2.
+const CP_PER_IOP_T_NUM: u32 = 1276;
+const CP_PER_IOP_T_DEN: u32 = 525;
 
 /// Scheduled hardware events.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +57,7 @@ pub struct Dandelion {
     pub cp: DlionCp,
     pub dev: Devices,
     iop_debt: i64,
+    cp_cycle_rem: u32,
     trace_from: Option<u64>,
     /// Insert floppies write-protected.
     pub floppy_wp: bool,
@@ -186,7 +190,7 @@ impl Dandelion {
             img.write_protected |= cfg.floppy_write_protect;
             dev.fdc.insert(img);
         }
-        let mut m = Dandelion { iop: I8085::new(), cp: DlionCp::new(), dev, iop_debt: 0, floppy_wp: cfg.floppy_write_protect, trace_from: std::env::var("DUNNOCK_TRACE_PORTS").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| (s * 1e9) as u64) };
+        let mut m = Dandelion { iop: I8085::new(), cp: DlionCp::new(), dev, iop_debt: 0, floppy_wp: cfg.floppy_write_protect, cp_cycle_rem: 0, trace_from: std::env::var("DUNNOCK_TRACE_PORTS").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| (s * 1e9) as u64) };
         m.cp.print_server = cfg.print_server;
         m.cp.banks = (cfg.control_store_kw / 4).clamp(1, 4);
         m.cp.rh_mask = if kw > 1024 { 0x8f } else { 0xf };
@@ -291,7 +295,9 @@ impl Dandelion {
             self.dev.fdc.irq_edge = false;
             self.iop.pulse_rst75();
         }
-        let cycles = t * CP_PER_IOP_T;
+        let scaled = t * CP_PER_IOP_T_NUM + self.cp_cycle_rem;
+        let cycles = scaled / CP_PER_IOP_T_DEN;
+        self.cp_cycle_rem = scaled % CP_PER_IOP_T_DEN;
         for _ in 0..cycles {
             self.dev.sched.advance(CP_CYCLE_NS);
             if self.dev.sched.due() {
