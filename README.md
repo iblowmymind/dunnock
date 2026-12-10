@@ -48,10 +48,9 @@ dunnock -config star.cfg -start  # another configuration, started at once
 Read [Darkstar's](https://github.com/livingcomputermuseum/Darkstar) documentation and repository for disks. Additionally:
 - A prebuilt disk for the 6085 with ViewPoint 2.0 preloaded is available here:
 - A prebuilt disk for the 6085 with XGV 3.2 preloaded is available here:
-- A prebuilt disk for the 6085 with Interlisp Medley 1.1 preloaded is available here:
-- A prebuilt disk for the 6085 with Smalltalk-80 DV6 preloaded is available here:
-- A prebuilt disk for the 6085 with Smalltalk "The Analyst" V1.2 preloaded is available here:
-- A prebuilt disk for the 8010 with Cedar 6.1 preloaded is available here:
+- A prebuilt disk for the 6085 with Interlisp Medley 1.1 preloaded is available here: https://github.com/iblowmymind/dunnock/releases/download/prebuilt-disks/Medley1.1.7z
+- A prebuilt disk for the 6085 with Smalltalk-80 DV6 + "The Analyst" V1.2 preloaded is available here: https://github.com/iblowmymind/dunnock/releases/download/prebuilt-disks/ST80+Analyst.7z
+- A prebuilt disk for the 8010 with Cedar 6.1 preloaded is available here: https://github.com/iblowmymind/dunnock/releases/download/prebuilt-disks/cedar61-dlion-installed.zip
 
 ### Features
 
@@ -143,6 +142,9 @@ board: the IOP's accesses, the PC's traps and IN results),
 `DUNNOCK_WATCH_PC=ADDR,...` (6085: IOP registers at those addresses).
 
 ## Changelog 
+
+**v1.0.2 (12/11/2026)**
+- Cedar microcode boots (fetched from `[Cyan]<Cedar6.1>Top` on the CHM PARC archive, premade disk to be provided soon)
 
 **v1.0.1 (12/07/2026)**
 - Please build this time...

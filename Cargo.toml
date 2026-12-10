@@ -1,6 +1,6 @@
 [package]
 name = "dunnock"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2021"
 description = "A multisystem emulator for Xerox workstations"
 license = "MIT"
