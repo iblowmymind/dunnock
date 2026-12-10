@@ -6,11 +6,13 @@ Dunnock is a multisystem emulator for the Xerox **8010/1108** ("Dandelion"), **6
 
 | Machine | State |
 |---|---|
-| 8010 Dandelion | Working under Mesa, Lisp. Serial implemented but untested, LSEP not implemented |
+| 8010 Dandelion | Working under Mesa, Lisp. Cedar 6.1 pending investigation. Serial implemented but untested, LSEP not implemented |
 | 6085 Dove | Working under Mesa, Lisp, Smalltalk. LPO and SPO are WIP (SPO missing software). PCE is implemented. |
 | 6085-2 Duke | Working under Mesa. LPO and SPO are WIP. PCE is implemented. 386 PCX (PC Companion) is pending investigation and software. |
+| Dorado | Maybe one day... |
 
 ![ViewPoint 2.0 on the emulated 6085](docs/img/6085-viewpoint-2.0.png)
+(Add Cedar6.1 screenshot from 8010)
 
 ### What is emulated
 
@@ -40,6 +42,16 @@ or see the packaging scripts under `scripts/`.
 dunnock
 dunnock -config star.cfg -start  # another configuration, started at once
 ```
+
+### Prebuilt disks
+
+Read [Darkstar's](https://github.com/livingcomputermuseum/Darkstar) documentation and repository for disks. Additionally:
+- A prebuilt disk for the 6085 with ViewPoint 2.0 preloaded is available here:
+- A prebuilt disk for the 6085 with XGV 3.2 preloaded is available here:
+- A prebuilt disk for the 6085 with Interlisp Medley 1.1 preloaded is available here:
+- A prebuilt disk for the 6085 with Smalltalk-80 DV6 preloaded is available here:
+- A prebuilt disk for the 6085 with Smalltalk "The Analyst" V1.2 preloaded is available here:
+- A prebuilt disk for the 8010 with Cedar 6.1 preloaded is available here:
 
 ### Features
 
