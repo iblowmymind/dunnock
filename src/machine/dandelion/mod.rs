@@ -34,6 +34,7 @@ const CP_PER_IOP_T: u32 = 4;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ev {
     HRetrace,
+    RefreshPulse,
     LostSync,
     DiskWord,
     DiskSeekDone,
@@ -188,7 +189,7 @@ impl Dandelion {
         let mut m = Dandelion { iop: I8085::new(), cp: DlionCp::new(), dev, iop_debt: 0, floppy_wp: cfg.floppy_write_protect, trace_from: std::env::var("DUNNOCK_TRACE_PORTS").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| (s * 1e9) as u64) };
         m.cp.print_server = cfg.print_server;
         m.cp.banks = (cfg.control_store_kw / 4).clamp(1, 4);
-        m.cp.rh_mask = if kw > 1024 { 0x1f } else { 0xf };
+        m.cp.rh_mask = if kw > 1024 { 0x8f } else { 0xf };
         m.start_events();
         Ok(m)
     }
@@ -198,6 +199,7 @@ impl Dandelion {
         s.schedule(self.dev.disk.drive.kind.word_ns(), Ev::DiskWord);
         s.schedule(fdc::INDEX_INTERVAL_NS, Ev::FloppyIndex);
         s.schedule(ethernet::RX_POLL_NS, Ev::EtherPoll);
+        s.schedule(display::HRETRACE_NS, Ev::RefreshPulse);
         s.schedule(1_000_000_000, Ev::TodTick);
     }
 
@@ -205,6 +207,15 @@ impl Dandelion {
         let d = &mut self.dev;
         match ev {
             Ev::HRetrace => d.display.hretrace(&d.mem, &mut d.sched, &mut d.wake, &mut d.fb),
+            Ev::RefreshPulse => {
+                // Memory-refresh scan timing is independent of whether
+                // the display itself is enabled; the refresh task is
+                // also the CP time base.
+                if self.cp.refresh_enabled {
+                    d.wake |= 1 << cp::T_REFRESH;
+                }
+                d.sched.schedule(display::HRETRACE_NS, Ev::RefreshPulse);
+            }
             Ev::LostSync => d.display.lost_sync(&mut d.sched, &mut d.fb),
             Ev::DiskWord => {
                 d.disk.disk_word(&mut d.sched, &mut d.wake);

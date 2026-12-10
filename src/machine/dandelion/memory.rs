@@ -31,19 +31,33 @@ impl Memory {
         self.ecc.iter_mut().for_each(|w| *w = 0);
     }
 
+    /// Map a sparse real address to the contiguous backing store.  The
+    /// second megaword of the MCC-P2 memory controller is decoded at real
+    /// addresses 8-9 MW, not contiguously after the first megaword.
     #[inline]
-    pub fn read(&self, addr: u32) -> Option<u16> {
-        let a = addr as usize;
-        if a < self.words.len() && self.ecc[a] == 0 {
-            Some(self.words[a])
+    fn backing_index(&self, addr: u32) -> Option<usize> {
+        const FIRST_MW: u32 = 0x100000;
+        const SECOND_MW_BASE: u32 = 0x800000;
+        if addr < FIRST_MW {
+            let a = addr as usize;
+            (a < self.words.len()).then_some(a)
+        } else if (SECOND_MW_BASE..SECOND_MW_BASE + FIRST_MW).contains(&addr) {
+            let a = FIRST_MW as usize + (addr - SECOND_MW_BASE) as usize;
+            (a < self.words.len()).then_some(a)
         } else {
             None
         }
     }
 
     #[inline]
+    pub fn read(&self, addr: u32) -> Option<u16> {
+        let a = self.backing_index(addr)?;
+        if self.ecc[a] == 0 { Some(self.words[a]) } else { None }
+    }
+
+    #[inline]
     pub fn peek(&self, addr: u32) -> u16 {
-        self.words.get(addr as usize).copied().unwrap_or(0)
+        self.backing_index(addr).map(|a| self.words[a]).unwrap_or(0)
     }
 
     pub fn set_mctl(&mut self, v: u16) {
@@ -57,8 +71,7 @@ impl Memory {
     #[inline]
     pub fn load_mar(&mut self, addr: u32) {
         self.mar = addr;
-        let a = addr as usize;
-        if a < self.words.len() {
+        if let Some(a) = self.backing_index(addr) {
             self.md = self.words[a];
             self.md_valid = self.ecc[a] == 0;
         } else {
@@ -69,8 +82,7 @@ impl Memory {
 
     #[inline]
     pub fn load_mdr(&mut self, v: u16) {
-        let a = self.mar as usize;
-        if a < self.words.len() {
+        if let Some(a) = self.backing_index(self.mar) {
             self.words[a] = v;
             self.ecc[a] = self.mctl_invert;
         }
