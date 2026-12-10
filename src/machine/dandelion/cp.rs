@@ -110,6 +110,7 @@ pub struct DlionCp {
     pub ib_ptr: IbState,
     ib_empty_cancel: bool,
     pub pc16: bool,
+    mem_active: bool,
     nia_mod: u16,
     nia_type: NiaMod,
     page_cross: bool,
@@ -123,6 +124,7 @@ pub struct DlionCp {
     err_trap_clicks: u8,
     exit_kernel: bool,
     pub printer_active: bool,
+    pub refresh_enabled: bool,
     /// Allow the LSEP print-server wakeup emulation.
     pub print_server: bool,
     printer_event: crate::sched::EventId,
@@ -166,6 +168,7 @@ impl DlionCp {
             ib_ptr: IbState::Empty,
             ib_empty_cancel: false,
             pc16: false,
+            mem_active: false,
             nia_mod: 0,
             nia_type: NiaMod::Normal,
             page_cross: false,
@@ -179,6 +182,7 @@ impl DlionCp {
             err_trap_clicks: 0,
             exit_kernel: false,
             printer_active: false,
+            refresh_enabled: false,
             print_server: false,
             printer_event: crate::sched::EventId::NONE,
             chan: IopChannel::default(),
@@ -217,6 +221,7 @@ impl DlionCp {
         self.ib_front = 0;
         self.ib_empty_cancel = false;
         self.pc16 = false;
+        self.mem_active = false;
         self.nia_mod = 0;
         self.nia_type = NiaMod::Normal;
         self.page_cross = false;
@@ -224,6 +229,7 @@ impl DlionCp {
         self.exit_kernel = false;
         self.chan = IopChannel::default();
         self.printer_active = false;
+        self.refresh_enabled = false;
     }
 
     /// Mesa byte PC (for debugging): (RH5,,R5)*2 + pc16.
@@ -396,6 +402,13 @@ impl DlionCp {
         }
 
         // ---- MAR<-, Map<-, MDR<- ----
+        // An MDR<- in c2 belongs to the MAR<-/Map<- in c1 of the same
+        // click.  In particular, IOPMain deliberately primes MDR before
+        // its first MAR<-; without a memory reference in c1 that value
+        // must not be written to whatever stale address MAR contains.
+        if self.cycle == 1 {
+            self.mem_active = m.mem || m.load_map;
+        }
         if m.mar_map_mdr {
             match self.cycle {
                 1 => {
@@ -411,7 +424,7 @@ impl DlionCp {
                     }
                 }
                 2 => {
-                    if !page_cross_cancel && !ib_empty_cancel && !m.load_map {
+                    if self.mem_active && !page_cross_cancel && !ib_empty_cancel && !m.load_map {
                         dev.mem.load_mdr(self.ybus);
                     }
                 }
@@ -480,7 +493,14 @@ impl DlionCp {
                     }
                 }
                 fyn::CLR_DP_RQ => dev.wake &= !(1 << T_DISPLAY),
-                fyn::CLR_IOP_RQ => dev.wake &= !(1 << T_IOP),
+                fyn::CLR_IOP_RQ => {
+                    // On the expanded CP this encoding is also Bank<- in
+                    // the emulator and Kernel tasks; do not mistake the
+                    // bank switch for an IOP request clear.
+                    if !(self.banks > 1 && (task == T_EMU || task == T_KERNEL)) {
+                        dev.wake &= !(1 << T_IOP);
+                    }
+                },
                 fyn::CLR_REF_RQ => dev.wake &= !(1 << T_REFRESH),
                 fyn::CLR_K_FLAGS => dev.disk.clr_kflags(&mut dev.wake),
                 _ => {}
@@ -668,6 +688,7 @@ impl DlionCp {
     }
 
     fn pctl(&mut self, v: u16, dev: &mut Devices) {
+        self.refresh_enabled = v & 1 != 0;
         if v & 1 != 0 {
             dev.wake |= 1 << T_REFRESH;
             if self.printer_active {
@@ -865,7 +886,6 @@ impl DlionCp {
         self.chan.dma_in = v & 0x08 != 0;
         if old_wait != self.chan.iop_wait {
             *wake = 1 << T_KERNEL;
-            self.task = T_KERNEL;
             self.err_trap = false;
             self.err_trap_clicks = 0;
         }
