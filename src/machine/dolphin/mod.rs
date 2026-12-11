@@ -380,6 +380,11 @@ mod trace_tests {
             let bytes = std::fs::read(dir.join("boot").join(f)).unwrap();
             let words: Vec<u16> = bytes.chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
             d.install_boot_file(&words);
+            // D0ALTODISK=<Alto .dsk>: install it as Alto partition 1.
+            if let Ok(a) = std::env::var("D0ALTODISK") {
+                let n = d.install_alto_partition(1, &std::fs::read(a).unwrap()).unwrap();
+                eprintln!("Alto partition 1: {n} pages");
+            }
             d
         });
         let mut d = super::Dolphin::with_parts(super::load_boot_rom(&dir).unwrap(), &[96, 96, 96, 96], super::boards_with_disk(&dir, disk));
@@ -394,6 +399,8 @@ mod trace_tests {
             let (a, b) = s.split_once(',').unwrap();
             (a.parse().unwrap(), b.parse().unwrap())
         });
+        let dcblog = std::env::var("D0DCBLOG").is_ok();
+        let mut last_dcb = 0u16;
         for k in 0..n {
             if k == from {
                 d.cpu.trace = true;
@@ -421,6 +428,20 @@ mod trace_tests {
                 }
             }
             d.step();
+            if dcblog && k % 64 == 0 {
+                // Alto disk command block chain at 521b.
+                let rd = |d: &super::Dolphin, va: u32| d.cpu.mem.translate(va).and_then(|ra| d.cpu.mem.read(ra)).unwrap_or(0);
+                let p = rd(&d, 0o521);
+                if p != last_dcb {
+                    if p != 0 {
+                        let w: Vec<String> = (0..10).map(|i| format!("{:o}", rd(&d, p as u32 + i))).collect();
+                        eprintln!("+{k} t={}us DCB {p:o}: {}", d.now_ns / 1000, w.join(" "));
+                    } else {
+                        eprintln!("+{k} DCB idle, status {:o}", rd(&d, 0o522));
+                    }
+                    last_dcb = p;
+                }
+            }
             let mp = d.cpu.mpanel;
             if mp != last {
                 match runs.last_mut() {
@@ -450,6 +471,21 @@ mod trace_tests {
         }
         let r: Vec<String> = ranges.iter().map(|(a, b)| format!("{a:o}-{b:o}")).collect();
         eprintln!("mapped real pages: {}", r.join(" "));
+        // D0DUMP=<va>,<count> (octal): dump virtual memory.
+        if let Ok(spec) = std::env::var("D0DUMP") {
+            let (a, c) = spec.split_once(',').unwrap();
+            let (a, c) = (u32::from_str_radix(a, 8).unwrap(), u32::from_str_radix(c, 8).unwrap());
+            for row in (a..a + c).step_by(8) {
+                let ws: Vec<String> = (row..row + 8)
+                    .map(|va| d.cpu.mem.translate(va).map(|ra| format!("{:6o}", d.cpu.mem.read(ra).unwrap_or(0))).unwrap_or("   ---".into()))
+                    .collect();
+                eprintln!("{row:7o}: {}", ws.join(" "));
+            }
+        }
+        if let Ok(out) = std::env::var("D0PNG") {
+            use crate::machine::Machine;
+            std::fs::write(out, d.framebuffer().to_png()).unwrap();
+        }
     }
 
     /// Boot AltoD0 to its Ethernet-boot wait, then hand the display a DCB

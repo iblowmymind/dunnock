@@ -149,6 +149,92 @@ impl Sa4000 {
         }
         self.dirty = true;
     }
+
+    /// Install an Alto Diablo pack image as an AltoD0 Alto partition
+    /// (1 or 2).  `image` is in the usual Alto image layout: 267
+    /// little-endian words per page in virtual-address order (a pad word,
+    /// the 2-word header, the 8-word label, 256 data words), 12 sectors
+    /// and 2 heads per cylinder.
+    ///
+    /// AltoD0 (Disk.Mc) emulates an Alto disk of 14 sectors x 2 heads: Alto
+    /// cylinder c lives on SA4000 track (8 + 812(partition-1) + c), i.e.
+    /// cylinder track/8 head track%8, and Alto (sector s, head h) uses
+    /// Shugart sector 2s+h for its header [0, DA] and label, while its data
+    /// field is in the following sector (the label must be checked by
+    /// microcode before the data transfer may start).
+    ///
+    /// The virtual page numbering is kept, so every virtual address stored
+    /// in files and directories stays valid; the pack is reshaped to
+    /// 14 sectors (Diablo 44: 406 cyl x 2 x 12 = 348 x 2 x 14 pages), the
+    /// real addresses in labels are recomputed, and the disk shape records
+    /// (DiskDescriptor and its copies) are rewritten to match.
+    pub fn install_alto_partition(&mut self, partition: usize, image: &[u8]) -> Result<usize, String> {
+        const PAGE: usize = 267;
+        const OLD_SECTORS: usize = 12;
+        const NEW_SECTORS: usize = 14;
+        if image.len() % (PAGE * 2) != 0 {
+            return Err("Alto image is not a whole number of 267-word pages".into());
+        }
+        let npages = image.len() / (PAGE * 2);
+        if npages % (OLD_SECTORS * 2) != 0 || npages % (NEW_SECTORS * 2) != 0 {
+            return Err(format!("Alto image of {npages} pages has no 14-sector shape"));
+        }
+        if !(1..=2).contains(&partition) {
+            return Err("AltoD0 partitions are numbered 1 and 2".into());
+        }
+        let old_tracks = (npages / (OLD_SECTORS * 2)) as u16;
+        let new_tracks = (npages / (NEW_SECTORS * 2)) as u16;
+        let base = 8 + 812 * (partition - 1);
+        if base + new_tracks as usize > CYLINDERS * HEADS {
+            return Err("Alto partition does not fit on the pack".into());
+        }
+        let page = |v: usize| -> Vec<u16> {
+            image[v * PAGE * 2..(v + 1) * PAGE * 2].chunks(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect()
+        };
+        let new_da = |v: usize| -> u16 {
+            let s = v % NEW_SECTORS;
+            let h = (v / NEW_SECTORS) % 2;
+            let c = v / (NEW_SECTORS * 2);
+            ((s as u16) << 12) | ((c as u16) << 3) | ((h as u16) << 2)
+        };
+        let remap = |da: u16| -> u16 {
+            if da == 0 || da == 0xffff {
+                return da;
+            }
+            let s = (da >> 12) as usize;
+            let c = ((da >> 3) & 0o777) as usize;
+            let h = ((da >> 2) & 1) as usize;
+            let v = (c * 2 + h) * OLD_SECTORS + s;
+            if s >= OLD_SECTORS || v >= npages {
+                return da;
+            }
+            new_da(v) | (da & 3)
+        };
+        for v in 0..npages {
+            let mut w = page(v);
+            w[3] = remap(w[3]);
+            w[4] = remap(w[4]);
+            // Disk shape: nDisks, nTracks, nHeads, nSectors.
+            for i in 11..PAGE - 3 {
+                if w[i] == 1 && w[i + 1] == old_tracks && w[i + 2] == 2 && w[i + 3] == OLD_SECTORS as u16 {
+                    w[i + 1] = new_tracks;
+                    w[i + 3] = NEW_SECTORS as u16;
+                }
+            }
+            let da = new_da(v);
+            let track = base + v / (NEW_SECTORS * 2);
+            let (cyl, head) = (track / HEADS, track % HEADS);
+            let n = 2 * (v % NEW_SECTORS) + (v / NEW_SECTORS) % 2;
+            let sec = &mut self.sectors[Sa4000::index(cyl, head, n)];
+            sec[0] = 0;
+            sec[1] = da;
+            sec[2..10].copy_from_slice(&w[3..11]);
+            let next = &mut self.sectors[Sa4000::index(cyl, head, (n + 1) % SECTORS)];
+            next[10..].copy_from_slice(&w[11..]);
+        }
+        self.dirty = true;
+        Ok(npages)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -362,6 +448,13 @@ impl Rdc {
                 | ('V', 'R', _)
                 | ('V', 'V', _)
                 | ('W', 'N', 'N')
+                // Not in the May 1979 table, but issued by AltoD0's Alto
+                // disk emulation (Disk.Mc: "verify, nop, read", "verify,
+                // nop, write", "write, nop, write"), which ran on
+                // production RDCs: the data record follows the header.
+                | ('V', 'N', 'R')
+                | ('V', 'N', 'W')
+                | ('W', 'N', 'W')
         )
     }
 
@@ -434,11 +527,13 @@ impl Rdc {
                     return;
                 }
                 if op & DATA_WRITE != 0 {
-                    // Write or verify: words 0..=w leave the buffer from 16.
+                    // Write or verify: words 0..=w leave the buffer where the
+                    // preceding record left off (16 after a label, 4 after a header).
                     let verify = op & DATA_VERIFY != 0;
                     let from = self.data_xfer;
                     let upto = w.min(255);
-                    let words: Vec<u16> = (from..=upto).map(|i| self.buf[(16 + i as usize) & 0xff]).collect();
+                    let base = self.dba as usize;
+                    let words: Vec<u16> = (from..=upto).map(|i| self.buf[(base + i as usize) & 0xff]).collect();
                     let mut mismatch = false;
                     if let Some(c) = self.cell() {
                         for (k, &v) in words.iter().enumerate() {
@@ -466,16 +561,18 @@ impl Rdc {
                         self.wake();
                     }
                 } else if op & DATA_READ != 0 {
-                    // Read: data word i lands in buffer[17 + i]; two ECC words follow.
+                    // Read: data word i lands one past where the preceding record left
+                    // off (buffer[17 + i] after a label); two ECC words follow.
                     let from = self.data_xfer;
                     let data = self.cell().map(|c| -> Vec<u16> { c[10..].to_vec() });
                     let Some(data) = data else {
                         self.abort = true;
                         return;
                     };
+                    let base = self.dba as usize + 1;
                     for i in from..=w {
                         let v = if (i as usize) < 256 { data[i as usize] } else { 0 };
-                        self.buf[(17 + i as usize) & 0xff] = v;
+                        self.buf[(base + i as usize) & 0xff] = v;
                     }
                     self.data_xfer = w + 1;
                     // A wakeup after the first 17 words and after each 16
