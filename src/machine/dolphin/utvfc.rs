@@ -91,6 +91,7 @@ pub struct Utvfc {
     vs: bool,
     odd_offset: usize,
     vis: usize,
+    lines: u64,
     fb: Framebuffer,
     // Keyboard microcomputer.
     tx: VecDeque<bool>,
@@ -126,6 +127,7 @@ impl Utvfc {
             vs: false,
             odd_offset: 0,
             vis: 0,
+            lines: 0,
             fb: Framebuffer::new(term.width(), 808),
             tx: VecDeque::new(),
             kb: [0xffff; 4],
@@ -236,6 +238,7 @@ impl Utvfc {
     fn line(&mut self) {
         // Swap the pingpong buffers and reload the address counters.
         let disp = self.wbuf;
+        self.lines += 1;
         self.wbuf ^= 1;
         self.aar = self.start;
         self.iar = self.start;
@@ -472,6 +475,14 @@ impl Controller for Utvfc {
                 }
             }
         }
+    }
+
+    fn debug_state(&self) -> String {
+        let hc: String = self.hcram.iter().map(|h| format!("{h:x}")).collect();
+        format!(
+            "utvfc creg={:o} start={:o} aar={:o} iar={:o} line_ns={} data={} next={} now={} wake={} lines={} vis={}\nhcram={hc}",
+            self.creg, self.start, self.aar, self.iar, self.line_ns, self.data_nibbles, self.next_line, self.now, self.wake, self.lines, self.vis
+        )
     }
 
     fn framebuffer(&self) -> Option<&Framebuffer> {

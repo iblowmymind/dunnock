@@ -1320,11 +1320,11 @@ impl Cpu {
         me.0 |= if store { 0x3000 } else { 0x1000 };
         self.mem.map[idx] = me;
         let real = ((me.page() as u32) << 8) | (va & 0xff);
+        // The manual asks for hex alignment of 16-word references, but the
+        // hardware only needs quad alignment (Display.Mc relies on this).
         let start = match n {
-            1 => real,
-            2 => real,
-            4 => real & !3,
-            _ => real & !15,
+            1 | 2 => real,
+            _ => real & !3,
         };
         let mut words = [0u16; 16];
         let mut bad = false;

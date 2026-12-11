@@ -57,6 +57,10 @@ pub trait Controller: Send {
     fn sync(&mut self, _now_ns: u64) {}
     /// Keyboard and mouse events from the host.
     fn host_input(&mut self, _ev: &HostInput) {}
+    /// One-line state summary for debugging.
+    fn debug_state(&self) -> String {
+        String::new()
+    }
     /// The picture, for a display controller.
     fn framebuffer(&self) -> Option<&Framebuffer> {
         None
@@ -413,5 +417,67 @@ mod trace_tests {
         }
         let r: Vec<String> = ranges.iter().map(|(a, b)| format!("{a:o}-{b:o}")).collect();
         eprintln!("mapped real pages: {}", r.join(" "));
+    }
+
+    /// Boot AltoD0 to its Ethernet-boot wait, then hand the display a DCB
+    /// and a test bitmap and write the picture to D0PNG (default
+    /// /tmp/d0display.png).
+    #[test]
+    #[ignore]
+    fn display_dcb() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("roms/1100");
+        let mut d = super::Dolphin::with_parts(super::load_boot_rom(&dir).unwrap(), &[96, 96, 96, 96], super::default_boards(&dir));
+        let mut k = 0;
+        // MP 114 must hold for a while: Initial's count-ups pass through it.
+        let mut stable = 0;
+        while stable < 200_000 && k < 40_000_000 {
+            d.step();
+            k += 1;
+            stable = if d.cpu.mpanel == 114 { stable + 1 } else { 0 };
+        }
+        assert_eq!(d.cpu.mpanel, 114, "AltoD0 did not reach EtherBoot");
+        let nopoke = std::env::var("D0NOPOKE").is_ok();
+        let mut poke = |d: &mut super::Dolphin, va: u32, v: u16| {
+            if nopoke {
+                return;
+            }
+            let ra = d.cpu.mem.translate(va).expect("unmapped");
+            d.cpu.mem.write(ra, v);
+        };
+        let (dcb, bm) = (0o1000u32, 0o2000u32);
+        poke(&mut d, dcb, 0);
+        poke(&mut d, dcb + 1, 38);
+        poke(&mut d, dcb + 2, bm as u16);
+        poke(&mut d, dcb + 3, 404);
+        for y in 0..808u32 {
+            for x in 0..38u32 {
+                let w = if x < 19 { if y % 100 == 0 { 0xffff } else { 0 } } else if (y / 16 + x) % 2 == 0 { 0xffff } else { 0 };
+                poke(&mut d, bm + y * 38 + x, w);
+            }
+        }
+        for i in 0..16 {
+            poke(&mut d, 0o431 + i, 0xffff >> i);
+        }
+        poke(&mut d, 0o426, 100);
+        poke(&mut d, 0o427, 100);
+        if std::env::var("D0NOPOKE").is_err() { poke(&mut d, 0o420, dcb as u16); }
+        let mut last = d.cpu.mpanel;
+        for k in 0..2_000_000 {
+            d.step();
+            if d.cpu.mpanel != last {
+                if d.cpu.mpanel != last + 1 {
+                    eprintln!("+{k} MP {last} -> {} task {} pc {:04o}", d.cpu.mpanel, d.cpu.ctask, d.cpu.next);
+                }
+                last = d.cpu.mpanel;
+            }
+        }
+        use crate::machine::Machine;
+        let fb = d.framebuffer();
+        eprintln!("frames {} mp {}", fb.frames, d.cpu.mpanel);
+        for b in d.bus.boards.iter() {
+            eprintln!("{}", b.debug_state());
+        }
+        let out = std::env::var("D0PNG").unwrap_or("/tmp/d0display.png".into());
+        std::fs::write(out, fb.to_png()).unwrap();
     }
 }
