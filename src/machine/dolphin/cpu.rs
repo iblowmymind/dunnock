@@ -280,7 +280,7 @@ pub struct Cpu {
     /// ALU output of the previous instruction (the bypass path).
     alu_prev: u16,
     /// Next instruction address and the instruction register (MIR).
-    next: u16,
+    pub next: u16,
     /// Branch condition latched for QWO (5.2.3).
     qwo: bool,
     pipe: [PipeEntry; 2],
@@ -669,12 +669,18 @@ impl Cpu {
         }
         let htask = self.htask(bus);
         if self.trace {
+            let rv = match self.raddr(&i, i.rsel).0 {
+                Some(a) => self.rm[a as usize],
+                None => 0,
+            };
             eprintln!(
-                "D0 t{:x} {:04o}: {:012o} {}",
+                "D0 t{:x} {:04o}: {:012o} {}  ; T={:o} R={:o}",
                 self.ctask,
                 addr,
                 self.cs[addr as usize],
-                super::disasm::disasm(&i)
+                super::disasm::disasm(&i),
+                self.t[self.ctask as usize],
+                rv
             );
         }
         if i.mem {
@@ -688,6 +694,9 @@ impl Cpu {
     }
 
     fn normal_inst(&mut self, addr: u16, i: &Inst, htask: u8, bus: &mut dyn IoBus) -> u32 {
+        // The task executing this instruction (a Return switches `ctask`
+        // before the instruction's own T write is posted).
+        let task = self.ctask;
         let fn_ok = i.bsel == 2;
         let f1 = if fn_ok { Some(i.f1) } else { None };
         let gb = if f1 == Some(F1_GROUPB) { Some(i.f2) } else { None };
@@ -705,6 +714,8 @@ impl Cpu {
         // ---- Cycle 0: read R and T (with bypass), then complete the
         // previous instruction's write.
         let (ra, is_stack) = self.raddr(i, i.rsel);
+        // Write address when RMOD selects an external source.
+        let ra_plain = self.raddr(&Inst { rmod: false, ..*i }, i.rsel).0;
         let reading_r = i.aluf != 0 || i.bsel == 3 || matches!(f1, Some(F1_RF | F1_WFA | F1_WFB | F1_BBFA | F1_BBFB | F1_NEXTINST | F1_NEXTDATA));
         let h1 = match ra {
             Some(a) => {
@@ -890,9 +901,12 @@ impl Cpu {
         }
         match gb {
             Some(GB_RESETERRORS) => {
+                // Fault goes away; CTask (15) is unchanged until the next
+                // Return, so the fault task carries on "running normally"
+                // (4.6) and InCTask follows it again.
                 self.parity = 0;
                 self.fault = false;
-                self.ctask = self.inctask;
+                self.inctask = self.ctask;
                 freeze = false;
             }
             Some(GB_INCMPANEL) => self.mp_inc(),
@@ -911,7 +925,7 @@ impl Cpu {
             }
             Some(GB_RESETFAULT) => {
                 self.fault = false;
-                self.ctask = self.inctask;
+                self.inctask = self.ctask;
             }
             Some(GB_USECTASK) => use_ctask = true,
             Some(g @ (GB_WRITECS02 | GB_WRITECS1 | GB_READCS)) => cs_func = Some(g),
@@ -1042,11 +1056,11 @@ impl Cpu {
             self.res_noovf = !ovf;
         }
         if i.lr {
-            let wa = if is_stack { stk_write } else { ra.or_else(|| self.raddr(&Inst { rmod: false, ..*i }, i.rsel).0) };
+            let wa = if is_stack { stk_write } else { ra.or(ra_plain) };
             self.pw.r = wa;
         }
         if i.lt {
-            self.pw.t = Some(self.ctask);
+            self.pw.t = Some(task);
         }
         self.pw.value = aluout;
         self.alu_prev = aluout;

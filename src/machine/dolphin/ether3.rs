@@ -1,0 +1,411 @@
+//! The D0 3 Mb Ethernet controller and a Pup boot server on its wire.
+//!
+//! The board is full duplex and uses two microcode tasks: an output task
+//! (unit 0, first on the controller address chain) and an input task
+//! (unit 1).  The register map, state command bits and status bits come from
+//! the microcode that drives the board (EtherBoot.mc in the boot EPROMs,
+//! E3Load.mc in Initial, and Ether.mc in the Alto emulator):
+//!
+//! | task   | reg | read             | write        |
+//! |--------|-----|------------------|--------------|
+//! | either | 0   | device ID        | state        |
+//! | input  | 1   | host number      |              |
+//! | either | 2   | status           |              |
+//! | input  | 3   | receive data     |              |
+//! | output | 1   |                  | send data    |
+//!
+//! State word: 200 selects the input half (20 = enable, 40 = purge mode),
+//! 100 selects the output half (2 = enable, 4 = OutputEOP, 1 = jam enable).
+//! Status (left byte): 200 input collision (jam), 100 output data late,
+//! 40 input data late, 20 output collision, 10 bad CRC, 4 output data fault,
+//! 2 output parity, 1 incorrectly terminated packet; bits 8-9 hold the
+//! count of reads made past the end of the received packet (so that the
+//! microcode can account for a partially filled IOStore4).
+//!
+//! Input wakes its task when four words are buffered or the packet has
+//! ended; IOAttn means the packet has ended and the buffer is empty.  The
+//! last word of a received packet is the hardware CRC.  Output wakes its
+//! task while there is room for four words, and again once an OutputEOP
+//! packet has gone; IOAttn on output signals an error.
+
+use super::Controller;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+
+/// Word time on a 2.94 Mb/s Experimental Ethernet.
+const WORD_NS: u64 = 5_440;
+const FIFO: usize = 16;
+
+pub const ID_OUTPUT: u16 = 0o3000;
+pub const ID_INPUT: u16 = 0o3400;
+
+const ST_ICOLL: u16 = 0o100000;
+const ST_IDL: u16 = 0o020000;
+
+/// A 3 Mb Ethernet frame: `dst<<8 | src` first, then the type word and data.
+pub type Frame = Vec<u16>;
+
+/// A node on the emulated 3 Mb segment besides the D0.
+pub trait Ether3Node: Send {
+    /// A frame sent by the D0 at `now_ns`.
+    fn receive(&mut self, frame: &[u16], now_ns: u64);
+    /// A frame for the D0 that is ready by `now_ns`.
+    fn poll(&mut self, now_ns: u64) -> Option<Frame>;
+    fn next_event(&self) -> u64 {
+        u64::MAX
+    }
+}
+
+pub struct Ether3 {
+    host: u8,
+    node: Box<dyn Ether3Node>,
+    status: u16,
+    // Input half.
+    in_enable: bool,
+    rx_fifo: VecDeque<u16>,
+    /// Words of the packet being received that are still on the wire.
+    rx_wire: VecDeque<u16>,
+    rx_next_word: u64,
+    rx_ended: bool,
+    excess: u16,
+    rx_queue: VecDeque<Frame>,
+    // Output half.
+    out_enable: bool,
+    out_eop: bool,
+    tx_fifo: VecDeque<u16>,
+    tx_packet: Vec<u16>,
+    tx_next_word: u64,
+    tx_done: bool,
+    now: u64,
+}
+
+impl Ether3 {
+    pub fn new(host: u8, node: Box<dyn Ether3Node>) -> Ether3 {
+        Ether3 {
+            host,
+            node,
+            status: 0,
+            in_enable: false,
+            rx_fifo: VecDeque::new(),
+            rx_wire: VecDeque::new(),
+            rx_next_word: u64::MAX,
+            rx_ended: false,
+            excess: 0,
+            rx_queue: VecDeque::new(),
+            out_enable: false,
+            out_eop: false,
+            tx_fifo: VecDeque::new(),
+            tx_packet: Vec::new(),
+            tx_next_word: u64::MAX,
+            tx_done: false,
+            now: 0,
+        }
+    }
+
+    fn input_state(&mut self, v: u16) {
+        if v & 0o40 != 0 || v & 0o20 == 0 {
+            // Purge mode (or disable) throws away the packet in progress.
+            self.rx_fifo.clear();
+            self.rx_wire.clear();
+            self.rx_next_word = u64::MAX;
+        }
+        self.in_enable = v & 0o20 != 0;
+        self.rx_ended = false;
+        self.excess = 0;
+        self.status &= !0o124400;
+        self.start_receive();
+    }
+
+    fn output_state(&mut self, v: u16) {
+        let enable = v & 2 != 0;
+        if !enable {
+            // A packet already marked OutputEOP still goes out.
+            if !self.out_eop {
+                self.tx_fifo.clear();
+                self.tx_packet.clear();
+                self.tx_next_word = u64::MAX;
+            }
+            self.tx_done = false;
+            self.status &= !0o053000;
+        } else if !self.out_enable {
+            self.tx_done = false;
+            self.status &= !0o053000;
+        }
+        self.out_enable = enable;
+        if enable && v & 4 != 0 && !self.out_eop {
+            self.out_eop = true;
+            if self.tx_next_word == u64::MAX {
+                self.tx_next_word = self.now + WORD_NS;
+            }
+        }
+    }
+
+    fn start_receive(&mut self) {
+        if self.in_enable && self.rx_wire.is_empty() && self.rx_fifo.is_empty() && !self.rx_ended {
+            if let Some(f) = self.rx_queue.pop_front() {
+                self.rx_wire.extend(f.iter().copied());
+                self.rx_wire.push_back(0); // CRC word
+                self.rx_next_word = self.now + WORD_NS;
+            }
+        }
+    }
+
+    fn step_receive(&mut self, now: u64) {
+        while self.rx_next_word <= now {
+            let t = self.rx_next_word;
+            match self.rx_wire.pop_front() {
+                Some(w) => {
+                    if self.rx_fifo.len() >= FIFO {
+                        self.status |= ST_IDL;
+                    } else {
+                        self.rx_fifo.push_back(w);
+                    }
+                    if self.rx_wire.is_empty() {
+                        self.rx_ended = true;
+                        self.rx_next_word = u64::MAX;
+                    } else {
+                        self.rx_next_word = t + WORD_NS;
+                    }
+                }
+                None => self.rx_next_word = u64::MAX,
+            }
+        }
+    }
+
+    fn step_transmit(&mut self, now: u64) {
+        while self.tx_next_word <= now {
+            let t = self.tx_next_word;
+            match self.tx_fifo.pop_front() {
+                Some(w) => {
+                    self.tx_packet.push(w);
+                    self.tx_next_word = t + WORD_NS;
+                }
+                None => {
+                    if self.out_eop {
+                        let pkt = std::mem::take(&mut self.tx_packet);
+                        if !pkt.is_empty() {
+                            self.node.receive(&pkt, t);
+                        }
+                        self.out_eop = false;
+                        self.tx_done = true;
+                    }
+                    self.tx_next_word = u64::MAX;
+                }
+            }
+        }
+    }
+}
+
+impl Controller for Ether3 {
+    fn units(&self) -> usize {
+        2
+    }
+
+    fn id(&self, unit: usize) -> u16 {
+        if unit == 0 {
+            ID_OUTPUT
+        } else {
+            ID_INPUT
+        }
+    }
+
+    fn input(&mut self, unit: usize, reg: u8) -> u16 {
+        match (unit, reg & 3) {
+            (_, 1) => self.host as u16,
+            (_, 2) => self.status | (self.excess & 3) << 6,
+            (1, 3) => match self.rx_fifo.pop_front() {
+                Some(w) => w,
+                None => {
+                    if self.rx_ended {
+                        self.excess = (self.excess + 1) & 3;
+                    }
+                    0
+                }
+            },
+            _ => 0,
+        }
+    }
+
+    fn output(&mut self, unit: usize, reg: u8, v: u16) {
+        match (unit, reg & 3) {
+            (_, 0) => {
+                // A Rev O board acts on the half selected by the task.
+                if unit == 1 && v & 0o200 != 0 {
+                    self.input_state(v);
+                }
+                if unit == 0 && v & 0o100 != 0 {
+                    self.output_state(v);
+                }
+                if unit == 0 && v & 0o200 != 0 {
+                    self.input_state(v);
+                }
+                if v & 0o300 == 0 {
+                    // General reset (LoadEOF stores 0 here).
+                    self.reset();
+                }
+            }
+            (0, 1) => {
+                if self.out_enable && !self.out_eop && self.tx_fifo.len() < FIFO {
+                    self.tx_fifo.push_back(v);
+                    if self.tx_next_word == u64::MAX && self.tx_fifo.len() >= 4 {
+                        self.tx_next_word = self.now + WORD_NS;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn io_fetch(&mut self, unit: usize, reg: u8, words: &[u16]) {
+        for &w in words {
+            self.output(unit, reg, w);
+        }
+    }
+
+    fn io_store(&mut self, unit: usize, reg: u8, words: &mut [u16]) {
+        for w in words.iter_mut() {
+            *w = self.input(unit, reg);
+        }
+    }
+
+    fn attn(&self, unit: usize) -> bool {
+        if unit == 1 {
+            self.rx_ended && self.rx_fifo.is_empty()
+        } else {
+            self.status & 0o050000 != 0
+        }
+    }
+
+    fn wakeup(&self, unit: usize) -> bool {
+        if unit == 1 {
+            self.in_enable && (self.rx_fifo.len() >= 4 || self.rx_ended)
+        } else {
+            self.out_enable && ((!self.out_eop && self.tx_fifo.len() <= FIFO - 4) || self.tx_done)
+        }
+    }
+
+    fn reset(&mut self) {
+        self.in_enable = false;
+        self.out_enable = false;
+        self.out_eop = false;
+        self.rx_fifo.clear();
+        self.rx_wire.clear();
+        self.rx_ended = false;
+        self.rx_next_word = u64::MAX;
+        self.excess = 0;
+        self.tx_fifo.clear();
+        self.tx_packet.clear();
+        self.tx_next_word = u64::MAX;
+        self.tx_done = false;
+        self.status = 0;
+    }
+
+    fn tick(&mut self, now: u64) {
+        self.now = now;
+        self.step_transmit(now);
+        while let Some(f) = self.node.poll(now) {
+            if self.rx_queue.len() < 64 {
+                self.rx_queue.push_back(f);
+            }
+        }
+        self.start_receive();
+        self.step_receive(now);
+        let _ = ST_ICOLL;
+    }
+
+    fn next_event(&self) -> u64 {
+        self.rx_next_word.min(self.tx_next_word).min(self.node.next_event()).min(if self.rx_queue.is_empty() { u64::MAX } else { self.now + WORD_NS })
+    }
+}
+
+/// A Pup "MiscServices" boot server answering D0 microcode requests
+/// (pupType 264b) with the boot file `BFI + 3000b`, sent as data packets of
+/// 3N words (pupType 265b, PupID = 1,,packet number) and an empty end packet.
+pub struct BootServer {
+    pub host: u8,
+    pub dir: PathBuf,
+    pending: VecDeque<(u64, Frame)>,
+    pub log: Vec<String>,
+}
+
+const PUP: u16 = 0o1000;
+const MICROCODE_REQUEST: u16 = 0o264;
+const MICROCODE_ANSWER: u16 = 0o265;
+const MISC_SOCKET: u16 = 4;
+const BFI_OFFSET: u16 = 0o3000;
+/// Words of file data per answer packet (3N for the EPROM loader).
+const CHUNK: usize = 3 * 84;
+
+impl BootServer {
+    pub fn new(host: u8, dir: PathBuf) -> BootServer {
+        BootServer { host, dir, pending: VecDeque::new(), log: Vec::new() }
+    }
+
+    fn file(&self, bfn: u16) -> Option<Vec<u16>> {
+        let p = self.dir.join(format!("{bfn:o}.eb"));
+        let b = std::fs::read(p).ok()?;
+        Some(b.chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect())
+    }
+
+    fn answer(&self, dst: u8, socket: [u16; 2], id: u16, seq: u16, data: &[u16]) -> Frame {
+        let mut f = vec![(dst as u16) << 8 | self.host as u16, PUP];
+        f.push(((data.len() * 2) as u16) + 0o26);
+        f.push(MICROCODE_ANSWER);
+        f.push(id);
+        f.push(seq);
+        f.push(dst as u16);
+        f.push(socket[0]);
+        f.push(socket[1]);
+        f.push(self.host as u16);
+        f.push(0);
+        f.push(MISC_SOCKET);
+        f.extend_from_slice(data);
+        f.push(0xffff);
+        f
+    }
+}
+
+impl Ether3Node for BootServer {
+    fn receive(&mut self, frame: &[u16], now: u64) {
+        eprintln!("bootsrv rx @{now}: {:?}", frame.iter().map(|w| format!("{w:o}")).collect::<Vec<_>>());
+        if frame.len() < 13 || frame[1] != PUP || frame[3] & 0xff != MICROCODE_REQUEST {
+            return;
+        }
+        let dst = (frame[0] >> 8) as u8;
+        if dst != 0 && dst != self.host {
+            return;
+        }
+        let from = frame[0] as u8;
+        let id = frame[4];
+        let bfi = frame[5];
+        let socket = [frame[10], frame[11]];
+        let bfn = bfi.wrapping_add(BFI_OFFSET);
+        let Some(words) = self.file(bfn) else {
+            self.log.push(format!("request for {bfn:o} from {from:o}: no such file"));
+            return;
+        };
+        self.log.push(format!("request for {bfn:o} from {from:o}: {} words", words.len()));
+        eprintln!("{}", self.log.last().unwrap());
+        self.pending.clear();
+        let body = &words[words.len().min(256)..];
+        let mut t = now + 1_000_000;
+        for (k, c) in body.chunks(CHUNK).enumerate() {
+            self.pending.push_back((t, self.answer(from, socket, id, k as u16, c)));
+            t += (c.len() as u64 + 20) * WORD_NS + 2_000_000;
+        }
+        let n = body.len().div_ceil(CHUNK) as u16;
+        self.pending.push_back((t, self.answer(from, socket, id, n, &[])));
+    }
+
+    fn poll(&mut self, now: u64) -> Option<Frame> {
+        if self.pending.front().is_some_and(|p| p.0 <= now) {
+            self.pending.pop_front().map(|p| p.1)
+        } else {
+            None
+        }
+    }
+
+    fn next_event(&self) -> u64 {
+        self.pending.front().map_or(u64::MAX, |p| p.0)
+    }
+}

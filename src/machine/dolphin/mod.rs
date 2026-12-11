@@ -9,6 +9,7 @@
 
 pub mod cpu;
 pub mod disasm;
+pub mod ether3;
 pub mod mem;
 pub mod microcode;
 
@@ -20,122 +21,169 @@ use cpu::{BootReason, Cpu, IoBus, CYCLE_NS};
 use mem::Storage;
 use std::io;
 
-/// An I/O controller board on the D0 backplane (section 6).
+/// An I/O controller board on the D0 backplane (section 6).  A board may
+/// serve several tasks (the Ethernet has an output and an input task); each
+/// such "unit" has its own CAddr' register on the controller address chain,
+/// in the order given by the unit numbers.
 pub trait Controller: Send {
-    /// Input register 0: the board's identification number.
-    fn id(&self) -> u16;
-    fn input(&mut self, reg: u8) -> u16;
-    fn output(&mut self, reg: u8, v: u16);
-    fn io_fetch(&mut self, _reg: u8, _words: &[u16]) {}
-    fn io_store(&mut self, _reg: u8, words: &mut [u16]) {
+    /// Number of task (CAddr) registers on the board.
+    fn units(&self) -> usize {
+        1
+    }
+    /// Input register 0 of `unit`: the identification number.
+    fn id(&self, unit: usize) -> u16;
+    fn input(&mut self, unit: usize, reg: u8) -> u16;
+    fn output(&mut self, unit: usize, reg: u8, v: u16);
+    fn io_fetch(&mut self, _unit: usize, _reg: u8, _words: &[u16]) {}
+    fn io_store(&mut self, _unit: usize, _reg: u8, words: &mut [u16]) {
         words.fill(0);
     }
-    fn strobe(&mut self) {}
-    fn attn(&self) -> bool {
+    fn strobe(&mut self, _unit: usize) {}
+    fn attn(&self, _unit: usize) -> bool {
         false
     }
-    fn wakeup(&self) -> bool {
+    fn wakeup(&self, _unit: usize) -> bool {
         false
     }
     fn reset(&mut self) {}
     /// Advance the controller to emulated time `now_ns`.
     fn tick(&mut self, _now_ns: u64) {}
+    /// Earliest emulated time at which the controller needs `tick` again.
+    fn next_event(&self) -> u64 {
+        u64::MAX
+    }
 }
 
-/// The backplane: controllers in slot order with their CAddr' registers.
+/// The backplane: controllers with their CAddr' registers in chain order.
 pub struct Backplane {
     pub boards: Vec<Box<dyn Controller>>,
-    /// CAddr' (complemented task number) of each board.
-    caddr_n: Vec<u8>,
+    /// (board, unit, CAddr') for each register on the address chain.
+    chain: Vec<(usize, usize, u8)>,
     pub now_ns: u64,
+    /// Cached wakeup mask; recomputed after every controller access.
+    wake: u16,
+    next_event: u64,
 }
 
 impl Backplane {
     pub fn new(boards: Vec<Box<dyn Controller>>) -> Backplane {
-        let n = boards.len();
-        Backplane { boards, caddr_n: vec![0xf; n], now_ns: 0 }
+        let mut chain = Vec::new();
+        for (k, b) in boards.iter().enumerate() {
+            for u in 0..b.units() {
+                chain.push((k, u, 0xf));
+            }
+        }
+        let mut bp = Backplane { boards, chain, now_ns: 0, wake: 0, next_event: 0 };
+        bp.refresh();
+        bp
     }
 
-    fn task_of(&self, k: usize) -> u8 {
-        !self.caddr_n[k] & 0xf
+    fn find(&self, task: u8) -> Option<(usize, usize)> {
+        self.chain.iter().find(|c| !c.2 & 0xf == task).map(|c| (c.0, c.1))
     }
 
-    fn find(&self, addr: u8) -> Option<usize> {
-        let task = addr >> 4;
-        (0..self.boards.len()).find(|&k| self.task_of(k) == task)
+    fn refresh(&mut self) {
+        let mut w = 0u16;
+        let mut next = u64::MAX;
+        for &(k, u, c) in self.chain.iter() {
+            if self.boards[k].wakeup(u) {
+                w |= 1 << (!c & 0xf);
+            }
+        }
+        for b in self.boards.iter() {
+            next = next.min(b.next_event());
+        }
+        self.wake = w;
+        self.next_event = next;
+    }
+
+    /// Bring every controller up to `now_ns`.
+    pub fn advance(&mut self, now_ns: u64) {
+        self.now_ns = now_ns;
+        if now_ns >= self.next_event {
+            for b in self.boards.iter_mut() {
+                b.tick(now_ns);
+            }
+            self.refresh();
+        }
     }
 }
 
 impl IoBus for Backplane {
     fn input(&mut self, addr: u8) -> u16 {
-        match self.find(addr) {
-            Some(k) => {
+        let v = match self.find(addr >> 4) {
+            Some((k, u)) => {
                 if addr & 0xf == 0 {
-                    self.boards[k].id()
+                    self.boards[k].id(u)
                 } else {
-                    self.boards[k].input(addr & 0xf)
+                    self.boards[k].input(u, addr & 0xf)
                 }
             }
             None => 0xffff,
-        }
+        };
+        self.refresh();
+        v
     }
 
     fn output(&mut self, addr: u8, v: u16) {
-        if let Some(k) = self.find(addr) {
-            self.boards[k].output(addr & 0xf, v);
+        if let Some((k, u)) = self.find(addr >> 4) {
+            self.boards[k].output(u, addr & 0xf, v);
+            self.refresh();
         }
     }
 
     fn io_fetch(&mut self, addr: u8, words: &[u16]) {
-        if let Some(k) = self.find(addr) {
-            self.boards[k].io_fetch(addr & 0xf, words);
+        if let Some((k, u)) = self.find(addr >> 4) {
+            self.boards[k].io_fetch(u, addr & 0xf, words);
+            self.refresh();
         }
     }
 
     fn io_store(&mut self, addr: u8, words: &mut [u16]) {
-        match self.find(addr) {
-            Some(k) => self.boards[k].io_store(addr & 0xf, words),
+        match self.find(addr >> 4) {
+            Some((k, u)) => {
+                self.boards[k].io_store(u, addr & 0xf, words);
+                self.refresh();
+            }
             None => words.fill(0xffff),
         }
     }
 
     fn io_strobe(&mut self, task: u8) {
-        for k in 0..self.boards.len() {
-            if self.task_of(k) == task {
-                self.boards[k].strobe();
+        for i in 0..self.chain.len() {
+            let (k, u, c) = self.chain[i];
+            if !c & 0xf == task {
+                self.boards[k].strobe(u);
             }
         }
+        self.refresh();
     }
 
     fn io_attn(&mut self, task: u8) -> bool {
-        (0..self.boards.len()).any(|k| self.task_of(k) == task && self.boards[k].attn())
+        self.chain.iter().any(|&(k, u, c)| !c & 0xf == task && self.boards[k].attn(u))
     }
 
     fn wakeups(&self) -> u16 {
-        let mut w = 0u16;
-        for (k, b) in self.boards.iter().enumerate() {
-            if b.wakeup() {
-                w |= 1 << self.task_of(k);
-            }
-        }
-        w
+        self.wake
     }
 
     fn sr_clock(&mut self, bit: bool) {
         // Each CAddr' register shifts toward its low-order bit; SROut' (the
-        // bit shifted out) feeds the next slot's SRIn'.
+        // bit shifted out) feeds the next register's SRIn'.
         let mut inb = bit as u8;
-        for c in self.caddr_n.iter_mut() {
-            let out = *c & 1;
-            *c = (*c >> 1) | (inb << 3);
+        for c in self.chain.iter_mut() {
+            let out = c.2 & 1;
+            c.2 = (c.2 >> 1) | (inb << 3);
             inb = out;
         }
+        self.refresh();
     }
 
     fn reset(&mut self) {
         for b in self.boards.iter_mut() {
             b.reset();
         }
+        self.refresh();
     }
 }
 
@@ -155,6 +203,12 @@ pub fn load_boot_rom(dir: &std::path::Path) -> io::Result<Vec<u64>> {
     Ok(microcode::boot_rom_from_eproms(&hi, &lo))
 }
 
+/// The standard board complement: a 3 Mb Ethernet with a boot server.
+pub fn default_boards(rom_dir: &std::path::Path) -> Vec<Box<dyn Controller>> {
+    let server = ether3::BootServer::new(0o1, rom_dir.join("boot"));
+    vec![Box::new(ether3::Ether3::new(0o100, Box::new(server)))]
+}
+
 impl Dolphin {
     pub fn with_parts(rom: Vec<u64>, cards: &[u32], boards: Vec<Box<dyn Controller>>) -> Dolphin {
         let mut d = Dolphin { cpu: Cpu::new(Storage::new(cards), rom), bus: Backplane::new(boards), fb: Framebuffer::new(1024, 808), now_ns: 0 };
@@ -166,7 +220,14 @@ impl Dolphin {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("roms/1100");
         let rom = load_boot_rom(&dir)?;
         let cards = vec![96u32; (cfg.memory_kw / 96).clamp(1, 8)];
-        Ok(Dolphin::with_parts(rom, &cards, Vec::new()))
+        Ok(Dolphin::with_parts(rom, &cards, default_boards(&dir)))
+    }
+
+    /// Execute one microinstruction and advance the controllers.
+    pub fn step(&mut self) {
+        let c = self.cpu.step(&mut self.bus) as u64;
+        self.now_ns += c * CYCLE_NS;
+        self.bus.advance(self.now_ns);
     }
 
     /// Run microinstructions until `ns` of emulated time have passed.
@@ -175,10 +236,7 @@ impl Dolphin {
         while self.now_ns < target {
             let c = self.cpu.step(&mut self.bus) as u64;
             self.now_ns += c * CYCLE_NS;
-            self.bus.now_ns = self.now_ns;
-        }
-        for b in self.bus.boards.iter_mut() {
-            b.tick(self.now_ns);
+            self.bus.advance(self.now_ns);
         }
     }
 }
@@ -232,7 +290,7 @@ mod tests {
         let mut d = machine();
         let mut seen = vec![];
         for _ in 0..2_000_000 {
-            d.cpu.step(&mut d.bus);
+            d.step();
             if seen.last() != Some(&d.cpu.mpanel) {
                 seen.push(d.cpu.mpanel);
             }
@@ -252,7 +310,67 @@ mod trace_tests {
         d.cpu.trace = true;
         let n: usize = std::env::var("D0STEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(40);
         for _ in 0..n {
-            d.cpu.step(&mut d.bus);
+            d.step();
         }
+    }
+
+    #[test]
+    #[ignore]
+    fn mp_history() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("roms/1100");
+        let mut d = super::Dolphin::with_parts(super::load_boot_rom(&dir).unwrap(), &[96, 96, 96, 96], super::default_boards(&dir));
+        let n: usize = std::env::var("D0STEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(5_000_000);
+        let mut last = u16::MAX;
+        // Runs of IncMPanel count-ups: (step, final value, task, pc).
+        let mut runs: Vec<(usize, u16, u8, u16)> = Vec::new();
+        let from: usize = std::env::var("D0TRACEFROM").ok().and_then(|s| s.parse().ok()).unwrap_or(usize::MAX);
+        let mut trace_left = 0usize;
+        for k in 0..n {
+            if k == from {
+                d.cpu.trace = true;
+            }
+            if let Ok(spec) = std::env::var("D0TRACEREG") {
+                // "reg=value" in octal: trace 300 instructions once it holds.
+                let (r, v) = spec.split_once('=').unwrap();
+                let (r, v) = (u8::from_str_radix(r, 8).unwrap(), u16::from_str_radix(v, 8).unwrap());
+                if !d.cpu.trace && d.cpu.rm[r as usize] == v && trace_left == 0 {
+                    d.cpu.trace = true;
+                    trace_left = 300;
+                }
+            }
+            if trace_left > 0 {
+                trace_left -= 1;
+                if trace_left == 0 {
+                    d.cpu.trace = false;
+                    trace_left = usize::MAX;
+                }
+            }
+            d.step();
+            let mp = d.cpu.mpanel;
+            if mp != last {
+                match runs.last_mut() {
+                    Some(r) if mp == r.1.wrapping_add(1) => *r = (k, mp, d.cpu.ctask, d.cpu.next),
+                    _ => runs.push((k, mp, d.cpu.ctask, d.cpu.next)),
+                }
+                last = mp;
+            }
+        }
+        for r in runs.iter().filter(|r| r.1 != 0) {
+            eprintln!("step {:>10} MP {:>4} task {} pc {:04o}", r.0, r.1, r.2, r.3);
+        }
+        eprintln!("end: task {} pc {:04o}", d.cpu.ctask, d.cpu.next);
+        let rm: Vec<String> = d.cpu.rm[..64].iter().map(|v| format!("{v:o}")).collect();
+        eprintln!("RM0-77: {}", rm.join(" "));
+        let mut pages: Vec<u16> = d.cpu.mem.map.iter().filter(|e| !e.vacant()).map(|e| e.page()).collect();
+        pages.sort();
+        let mut ranges = Vec::new();
+        for p in pages {
+            match ranges.last_mut() {
+                Some((_, b)) if *b + 1 == p => *b = p,
+                _ => ranges.push((p, p)),
+            }
+        }
+        let r: Vec<String> = ranges.iter().map(|(a, b)| format!("{a:o}-{b:o}")).collect();
+        eprintln!("mapped real pages: {}", r.join(" "));
     }
 }
