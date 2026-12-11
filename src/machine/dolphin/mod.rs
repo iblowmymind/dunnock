@@ -7,6 +7,7 @@
 //! Xerox microcode (Boot, Initial, AMesa, Pilot) from the Xerox PARC archive
 //! at the Computer History Museum, and the boot EPROMs on bitsavers.
 
+pub mod altopack;
 pub mod cpu;
 pub mod disasm;
 pub mod ether3;
@@ -382,7 +383,8 @@ mod trace_tests {
             d.install_boot_file(&words);
             // D0ALTODISK=<Alto .dsk>: install it as Alto partition 1.
             if let Ok(a) = std::env::var("D0ALTODISK") {
-                let n = d.install_alto_partition(1, &std::fs::read(a).unwrap()).unwrap();
+                let pack = super::altopack::AltoPack::parse(&std::fs::read(a).unwrap()).unwrap();
+                let n = d.install_alto_partition(1, &pack).unwrap();
                 eprintln!("Alto partition 1: {n} pages");
             }
             d

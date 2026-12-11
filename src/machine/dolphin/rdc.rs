@@ -150,11 +150,7 @@ impl Sa4000 {
         self.dirty = true;
     }
 
-    /// Install an Alto Diablo pack image as an AltoD0 Alto partition
-    /// (1 or 2).  `image` is in the usual Alto image layout: 267
-    /// little-endian words per page in virtual-address order (a pad word,
-    /// the 2-word header, the 8-word label, 256 data words), 12 sectors
-    /// and 2 heads per cylinder.
+    /// Install an Alto pack as an AltoD0 Alto partition (1 or 2).
     ///
     /// AltoD0 (Disk.Mc) emulates an Alto disk of 14 sectors x 2 heads: Alto
     /// cylinder c lives on SA4000 track (8 + 812(partition-1) + c), i.e.
@@ -163,34 +159,30 @@ impl Sa4000 {
     /// field is in the following sector (the label must be checked by
     /// microcode before the data transfer may start).
     ///
-    /// The virtual page numbering is kept, so every virtual address stored
-    /// in files and directories stays valid; the pack is reshaped to
-    /// 14 sectors (Diablo 44: 406 cyl x 2 x 12 = 348 x 2 x 14 pages), the
-    /// real addresses in labels are recomputed, and the disk shape records
-    /// (DiskDescriptor and its copies) are rewritten to match.
-    pub fn install_alto_partition(&mut self, partition: usize, image: &[u8]) -> Result<usize, String> {
-        const PAGE: usize = 267;
-        const OLD_SECTORS: usize = 12;
+    /// A 14-sector pack (dumped from a Dolphin or Dorado) goes in as it
+    /// is.  A 12-sector Diablo pack keeps its virtual page numbering, so
+    /// every virtual address stored in files and directories stays valid,
+    /// and is reshaped to 14 sectors (Diablo 44: 406 cyl x 2 x 12 = 348 x
+    /// 2 x 14 pages): the real addresses in labels are recomputed, and the
+    /// disk shape records (DiskDescriptor and its copies) are rewritten.
+    pub fn install_alto_partition(&mut self, partition: usize, pack: &super::altopack::AltoPack) -> Result<usize, String> {
         const NEW_SECTORS: usize = 14;
-        if image.len() % (PAGE * 2) != 0 {
-            return Err("Alto image is not a whole number of 267-word pages".into());
-        }
-        let npages = image.len() / (PAGE * 2);
-        if npages % (OLD_SECTORS * 2) != 0 || npages % (NEW_SECTORS * 2) != 0 {
-            return Err(format!("Alto image of {npages} pages has no 14-sector shape"));
-        }
         if !(1..=2).contains(&partition) {
             return Err("AltoD0 partitions are numbered 1 and 2".into());
         }
-        let old_tracks = (npages / (OLD_SECTORS * 2)) as u16;
-        let new_tracks = (npages / (NEW_SECTORS * 2)) as u16;
-        let base = 8 + 812 * (partition - 1);
-        if base + new_tracks as usize > CYLINDERS * HEADS {
-            return Err("Alto partition does not fit on the pack".into());
+        if pack.heads != 2 {
+            return Err("AltoD0 partitions hold 2-head packs".into());
         }
-        let page = |v: usize| -> Vec<u16> {
-            image[v * PAGE * 2..(v + 1) * PAGE * 2].chunks(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect()
-        };
+        let npages = pack.pages();
+        if npages % (NEW_SECTORS * 2) != 0 {
+            return Err(format!("Alto pack of {npages} pages has no 14-sector shape"));
+        }
+        let reshape = pack.sectors != NEW_SECTORS;
+        let new_tracks = (npages / (NEW_SECTORS * 2)) as u16;
+        if new_tracks > 406 {
+            return Err("Alto pack is larger than an AltoD0 disk".into());
+        }
+        let base = 8 + 812 * (partition - 1);
         let new_da = |v: usize| -> u16 {
             let s = v % NEW_SECTORS;
             let h = (v / NEW_SECTORS) % 2;
@@ -198,39 +190,37 @@ impl Sa4000 {
             ((s as u16) << 12) | ((c as u16) << 3) | ((h as u16) << 2)
         };
         let remap = |da: u16| -> u16 {
-            if da == 0 || da == 0xffff {
+            if !reshape || da == 0 || da == 0xffff {
                 return da;
             }
-            let s = (da >> 12) as usize;
-            let c = ((da >> 3) & 0o777) as usize;
-            let h = ((da >> 2) & 1) as usize;
-            let v = (c * 2 + h) * OLD_SECTORS + s;
-            if s >= OLD_SECTORS || v >= npages {
-                return da;
+            match pack.vda(da) {
+                Some(v) if v < npages => new_da(v) | (da & 3),
+                _ => da,
             }
-            new_da(v) | (da & 3)
         };
         for v in 0..npages {
-            let mut w = page(v);
+            let mut w = pack.pages[v];
+            w[2] = remap(w[2]);
             w[3] = remap(w[3]);
-            w[4] = remap(w[4]);
-            // Disk shape: nDisks, nTracks, nHeads, nSectors.
-            for i in 11..PAGE - 3 {
-                if w[i] == 1 && w[i + 1] == old_tracks && w[i + 2] == 2 && w[i + 3] == OLD_SECTORS as u16 {
-                    w[i + 1] = new_tracks;
-                    w[i + 3] = NEW_SECTORS as u16;
+            if reshape {
+                // Disk shape: nDisks, nTracks, nHeads, nSectors.
+                let old_tracks = pack.cylinders as u16;
+                for i in 10..w.len() - 3 {
+                    if w[i] == 1 && w[i + 1] == old_tracks && w[i + 2] == 2 && w[i + 3] == pack.sectors as u16 {
+                        w[i + 1] = new_tracks;
+                        w[i + 3] = NEW_SECTORS as u16;
+                    }
                 }
             }
-            let da = new_da(v);
             let track = base + v / (NEW_SECTORS * 2);
             let (cyl, head) = (track / HEADS, track % HEADS);
             let n = 2 * (v % NEW_SECTORS) + (v / NEW_SECTORS) % 2;
             let sec = &mut self.sectors[Sa4000::index(cyl, head, n)];
             sec[0] = 0;
-            sec[1] = da;
-            sec[2..10].copy_from_slice(&w[3..11]);
+            sec[1] = new_da(v);
+            sec[2..10].copy_from_slice(&w[2..10]);
             let next = &mut self.sectors[Sa4000::index(cyl, head, (n + 1) % SECTORS)];
-            next[10..].copy_from_slice(&w[11..]);
+            next[10..].copy_from_slice(&w[10..]);
         }
         self.dirty = true;
         Ok(npages)
