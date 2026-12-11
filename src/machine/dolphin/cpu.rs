@@ -1444,7 +1444,9 @@ impl Cpu {
         }
         if wake {
             self.timer_wake = true;
-            self.timer_reg = ((state as u16) << 12) | ((data as u16) << 4) | k as u16;
+            // The slot number reads back complemented: Timer.Mc dispatches
+            // slot 17b to TimerTable+0.
+            self.timer_reg = ((state as u16) << 12) | ((data as u16) << 4) | (!k as u16 & 0xf);
         }
         self.timers[k] = TimerSlot { state: ns, data: nd };
     }

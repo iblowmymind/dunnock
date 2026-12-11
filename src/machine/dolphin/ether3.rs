@@ -367,7 +367,6 @@ impl BootServer {
 
 impl Ether3Node for BootServer {
     fn receive(&mut self, frame: &[u16], now: u64) {
-        eprintln!("bootsrv rx @{now}: {:?}", frame.iter().map(|w| format!("{w:o}")).collect::<Vec<_>>());
         if frame.len() < 13 || frame[1] != PUP || frame[3] & 0xff != MICROCODE_REQUEST {
             return;
         }
@@ -385,7 +384,6 @@ impl Ether3Node for BootServer {
             return;
         };
         self.log.push(format!("request for {bfn:o} from {from:o}: {} words", words.len()));
-        eprintln!("{}", self.log.last().unwrap());
         self.pending.clear();
         let body = &words[words.len().min(256)..];
         let mut t = now + 1_000_000;

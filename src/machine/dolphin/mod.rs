@@ -12,6 +12,7 @@ pub mod disasm;
 pub mod ether3;
 pub mod mem;
 pub mod microcode;
+pub mod utvfc;
 
 use crate::config::Config;
 use crate::input::{Key, MouseButton};
@@ -52,6 +53,21 @@ pub trait Controller: Send {
     fn next_event(&self) -> u64 {
         u64::MAX
     }
+    /// Bring the controller up to `now_ns` before the processor accesses it.
+    fn sync(&mut self, _now_ns: u64) {}
+    /// Keyboard and mouse events from the host.
+    fn host_input(&mut self, _ev: &HostInput) {}
+    /// The picture, for a display controller.
+    fn framebuffer(&self) -> Option<&Framebuffer> {
+        None
+    }
+}
+
+/// A host keyboard or mouse event delivered to the controllers.
+pub enum HostInput {
+    Key(Key, bool),
+    MouseMove(i32, i32),
+    Button(MouseButton, bool),
 }
 
 /// The backplane: controllers with their CAddr' registers in chain order.
@@ -78,8 +94,12 @@ impl Backplane {
         bp
     }
 
-    fn find(&self, task: u8) -> Option<(usize, usize)> {
-        self.chain.iter().find(|c| !c.2 & 0xf == task).map(|c| (c.0, c.1))
+    fn find(&mut self, task: u8) -> Option<(usize, usize)> {
+        let r = self.chain.iter().find(|c| !c.2 & 0xf == task).map(|c| (c.0, c.1));
+        if let Some((k, _)) = r {
+            self.boards[k].sync(self.now_ns);
+        }
+        r
     }
 
     fn refresh(&mut self) {
@@ -153,6 +173,7 @@ impl IoBus for Backplane {
         for i in 0..self.chain.len() {
             let (k, u, c) = self.chain[i];
             if !c & 0xf == task {
+                self.boards[k].sync(self.now_ns);
                 self.boards[k].strobe(u);
             }
         }
@@ -160,7 +181,14 @@ impl IoBus for Backplane {
     }
 
     fn io_attn(&mut self, task: u8) -> bool {
-        self.chain.iter().any(|&(k, u, c)| !c & 0xf == task && self.boards[k].attn(u))
+        let now = self.now_ns;
+        let (boards, chain) = (&mut self.boards, &self.chain);
+        chain.iter().any(|&(k, u, c)| {
+            !c & 0xf == task && {
+                boards[k].sync(now);
+                boards[k].attn(u)
+            }
+        })
     }
 
     fn wakeups(&self) -> u16 {
@@ -203,10 +231,11 @@ pub fn load_boot_rom(dir: &std::path::Path) -> io::Result<Vec<u64>> {
     Ok(microcode::boot_rom_from_eproms(&hi, &lo))
 }
 
-/// The standard board complement: a 3 Mb Ethernet with a boot server.
+/// The standard board complement: a 3 Mb Ethernet with a boot server and a
+/// UTVFC display/keyboard controller.
 pub fn default_boards(rom_dir: &std::path::Path) -> Vec<Box<dyn Controller>> {
     let server = ether3::BootServer::new(0o1, rom_dir.join("boot"));
-    vec![Box::new(ether3::Ether3::new(0o100, Box::new(server)))]
+    vec![Box::new(ether3::Ether3::new(0o100, Box::new(server))), Box::new(utvfc::Utvfc::new(utvfc::Terminal::Csl))]
 }
 
 impl Dolphin {
@@ -221,6 +250,12 @@ impl Dolphin {
         let rom = load_boot_rom(&dir)?;
         let cards = vec![96u32; (cfg.memory_kw / 96).clamp(1, 8)];
         Ok(Dolphin::with_parts(rom, &cards, default_boards(&dir)))
+    }
+
+    fn host_input(&mut self, ev: HostInput) {
+        for b in self.bus.boards.iter_mut() {
+            b.host_input(&ev);
+        }
     }
 
     /// Execute one microinstruction and advance the controllers.
@@ -252,11 +287,17 @@ impl Machine for Dolphin {
         self.now_ns
     }
     fn framebuffer(&self) -> &Framebuffer {
-        &self.fb
+        self.bus.boards.iter().find_map(|b| b.framebuffer()).unwrap_or(&self.fb)
     }
-    fn key(&mut self, _key: Key, _down: bool) {}
-    fn mouse_move(&mut self, _dx: i32, _dy: i32) {}
-    fn mouse_button(&mut self, _button: MouseButton, _down: bool) {}
+    fn key(&mut self, key: Key, down: bool) {
+        self.host_input(HostInput::Key(key, down));
+    }
+    fn mouse_move(&mut self, dx: i32, dy: i32) {
+        self.host_input(HostInput::MouseMove(dx, dy));
+    }
+    fn mouse_button(&mut self, button: MouseButton, down: bool) {
+        self.host_input(HostInput::Button(button, down));
+    }
     fn mp_code(&self) -> Option<u16> {
         if self.cpu.powered {
             Some(self.cpu.mpanel)
