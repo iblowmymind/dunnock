@@ -6,26 +6,31 @@ Dunnock is a multisystem emulator for the Xerox **8010/1108** ("Dandelion"), **6
 
 | Machine | State |
 |---|---|
-| 8010 Dandelion | Working under Mesa, Lisp. Cedar 6.1 pending investigation. Serial implemented but untested, LSEP not implemented |
-| 6085 Dove | Working under Mesa, Lisp, Smalltalk. LPO prints from ViewPoint 2.0's Local Laser Printing to an emulated 4045. SPO drives an emulated 7650 Pro Imager scanner, tested with the offline Pro Imager diagnostics. PCE is implemented. |
-| 6085-2 Duke | Working under Mesa. LPO and SPO as on the 6085 (tested there). PCE is implemented. 386 PCX (PC Companion) is pending investigation and software. |
+| 8010/1108/1109 (Dandelion) | Working under Mesa, Lisp, Cedar 6.1. Everything besides Serial and LSEP (which are incomplete) is fully implemented. |
+| 6085/1186 (Dove) | Working under Mesa, Lisp, Smalltalk. Every standard and optional hardware feature (MEB, LPO, SPO, PCE) implemented. |
+| 6085-2 (Duke) | Working under Mesa. Same as 6085, but 386 PCX (PC Companion) is pending investigation and software. |
 | Dorado | Maybe one day... |
+| Dolphin | Maybe one day... |
 
-![ViewPoint 2.0 on the emulated 6085](docs/img/6085-viewpoint-2.0.png)
-(Add Cedar6.1 screenshot from 8010)
+### Screenshots
+
+![Cedar 6.1 on the 8010](docs/img/8010-cedar-6.1.jpg)
+![ViewPoint 2.0 on the 6085](docs/img/6085-vp2-pce.png)
+![Interlisp Medley 1.1 on the 6085](docs/img/6085-medley.png)
+![Smalltalk-80 DV6 on the 6085](docs/img/6085-st80.png)
 
 ### What is emulated
 
-**8010:** CP, IOP, 8" floppy, beeper, SA1004/Q2040/Q2080/SA4008 rigid disks, display, 10 Mb Ethernet, serial
+**8010:** Everything except (partial) Serial and LSEP
 
-**6085:** MPB, IOP w/ DTE and DCE, 80186 PCE, MEB (up to 3.7 MB), DCM, 5.25" floppy,
-rigid disk controller w/ 36 drive types, on-the-fly EEPROM generation and modification from configuration, Ethernet, speaker, LPO or SPO (the LPO drives an emulated 4045 Laser CP; the SPO an emulated 7650 Pro Imager scanner)
+**6085:** MPB, IOP w/ DTE and DCE, 80186 PCE, MEB, DCM, 5.25" floppy,
+rigid disk controller w/ 36 drive types, on-the-fly EEPROM generation and modification from configuration, Ethernet, speaker, LPO or SPO (LPO has 4045, SPO has 4045 + 7650)
 
-**6085-2:* Same as above, but spicier.
+**6085-2:* Same as above, but spicier. PCX pending investigation.
 
 ## Running
 
-Grab a release from the releases page. (Might be out of date, working on that)
+Grab a release from the releases page for your platform!
 
 ### Build from source
 
@@ -40,27 +45,28 @@ or see the packaging scripts under `scripts/`.
 
 ```
 dunnock
-dunnock -config star.cfg -start  # another configuration, started at once
+dunnock -config star.cfg -start  # specify a different configuration and start immediately
 ```
 
 ### Prebuilt disks
 
 Read [Darkstar's](https://github.com/livingcomputermuseum/Darkstar) documentation and repository for disks. Additionally:
-- A prebuilt disk for the 6085 with ViewPoint 2.0 preloaded is available here:
-- A prebuilt disk for the 6085 with XGV 3.2 preloaded is available here:
-- A prebuilt disk for the 6085 with Interlisp Medley 1.1 preloaded is available here: https://github.com/iblowmymind/dunnock/releases/download/prebuilt-disks/Medley1.1.7z
-- A prebuilt disk for the 6085 with Smalltalk-80 DV6 + "The Analyst" V1.2 preloaded is available here: https://github.com/iblowmymind/dunnock/releases/download/prebuilt-disks/ST80+Analyst.7z
-- A prebuilt disk for the 8010 with Cedar 6.1 preloaded is available here: https://github.com/iblowmymind/dunnock/releases/download/prebuilt-disks/cedar61-dlion-installed.zip
+- A prebuilt disk for the 6085 with ViewPoint 2.0 preloaded is available here.
+- A prebuilt disk for the 6085 with XGV 3.2 preloaded is available here.
+- A prebuilt disk for the 6085 with Interlisp Medley 1.1 preloaded is available [here.](https://github.com/iblowmymind/dunnock/releases/download/prebuilt-disks/Medley1.1.7z)
+- A prebuilt disk for the 6085 with Smalltalk-80 DV6 + "The Analyst" V1.2 preloaded is available [here.](https://github.com/iblowmymind/dunnock/releases/download/prebuilt-disks/ST80+Analyst.7z)
+- A prebuilt disk for the 8010 with Cedar 6.1 preloaded is available [here.](https://github.com/iblowmymind/dunnock/releases/download/prebuilt-disks/Cedar61.7z)
 
 ### Features
 
 On top of Darkstar, Dunnock offers some new and exciting features:
-- Pre-formatted (NOT PARTITIONED!) disks upon creation, so you no longer need to go through diagnostics!
-- RS232 serial support
-- 6085 and 6085-2...
-- LPO printing: ViewPoint 2.0's Local Laser Printing prints to an emulated 4045 Laser CP, and each job becomes a PDF
-- SPO scanning: an emulated 7650 Pro Imager passes the offline Pro Imager diagnostics' reset, calibration, options, faults and first loopback test; a scan reads the page placed on its glass (untried without scanning software)
-- PC Emulation board, featuring the 80186. Boots to DOS 3.10 with VP PC Emulation 2.0!
+- Pre-formatted (NOT PARTITIONED!) disks upon creation, so you no longer need to go through diagnostics
+- 29Mb disk for 8010
+- Fixes for loading the Cedar microcode on the 8010
+- RS-232 serial support
+- 6085 and 6085-2
+- LPO printing and SPO scanning for 6085 for local laser printing to a 4045 and scanning from a 7650
+- PC Emulation board for 6085, featuring the 80186. Boots to DOS 3.10 with VP PC Emulation 2.0
 - NetHub network support (Npcap network support WIP)
 - Read/write IMD, DMK and raw floppy disk image support
 
@@ -145,6 +151,10 @@ board: the IOP's accesses, the PC's traps and IN results),
 
 ## Changelog 
 
+**v1.0.3 (12/11/2026)**
+- Corrections to Dandelion IOP clock speeds, implement dumpmem command
+- Finish up LPO and SPO
+
 **v1.0.2 (12/11/2026)**
 - Cedar microcode boots (fetched from `[Cyan]<Cedar6.1>Top` on the CHM PARC archive, premade disk to be provided soon)
 
@@ -156,9 +166,9 @@ board: the IOP's accesses, the PC's traps and IN results),
 
 ## Roadmap
 
-- SPO: scanning software to test with (none found yet) and the second part of the diagnostics' scanner loopback
+- SPO: scanning software to test with (none found yet) and the second part of the diagnostics scanner loopback
 - Npcap networking
-- Add Tempest 80/300MB drive support to 8010, opens the way for a Services File Service
+- Add Tempest 80/300MB drive support to 8010, opens the way up for a Services File Service
 
 ## Acknowledgments
 
