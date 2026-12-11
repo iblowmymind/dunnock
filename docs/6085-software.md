@@ -110,6 +110,46 @@ the map was loaded too, so BandBLT returned the wrong band list address.
 The next band then read glyph rasters as its band list, every page came out
 white, and later prints crashed (MP 8888/9999).
 
+## Pro Imager diagnostics (SPO and a 7650 scanner)
+
+With `[6085] option1 = sp` (and `control_store = 8k`) the option slot holds
+the scanner/printer option (SPO), with a Xerox 7650 Pro Imager on its
+scanner port.  No ViewPoint software that scans has turned up; the offline
+Pro Imager diagnostics drive it.  They are in bitsavers'
+`Xerox/1186/1186_floppies.zip`:
+
+1. Boot `006_001` (Offline Diagnostics 2.0) with `--boot floppy`.  When it
+   asks for the Pro Imager diagnostics disk, load `006_004` and press
+   Return.
+2. Pick 3 (Technical Support) and give its password, `rexifsn` (the 6085
+   service manual's).
+3. Answer the time zone and daylight-saving prompts, give the date and the
+   time, and answer y to the questions that follow.  The Scanner
+   Diagnostics menu comes up: Reset, Calibrate, Loopback Tests, Get Options,
+   Get Faults.
+
+| Test | Result |
+| --- | --- |
+| Reset ▸ Send Software Reset | passes |
+| Reset ▸ Activate Hardware Reset | passes: the diagnostics pulse the scanner's reset line and download the controller's 8051 firmware, which the model acknowledges a record at a time and drops |
+| Calibrate | passes |
+| Get Options, Get Faults | pass (no options, no faults) |
+| Loopback Tests ▸ Basic Scanner Loopback | part 1 (8-bit video) passes; part 2 (the 1-bit window test) scans all its lines and fails the data compare, problem F1 |
+| Loopback Tests ▸ Filter Board Option Loopback | needs the basic loopback to pass first |
+
+The loopback's second part compares the controller's 1-bit output with an
+image stored in the diagnostics.  That image has a 23 by 9 pixel white
+block and a 32 pixel shift that the host's own test lines do not contain,
+so it records behaviour of the real video controller that is not modelled.
+
+The boot diagnostics' SPO tests (`--boot floppy-diagnostics` with the boot
+diagnostics floppy, `006_005`: at A499 press F and O for the PPO file, then
+S B and Return) pass: 1E08 to 1E0B, then 1E99.
+
+A scan from the scan head reads the page that File ▸ Scanner ▸ Place Page
+puts on the glass, at 400 dpi.  `DUNNOCK_LPO_LOG` logs the packets the host
+sends the scanner and marks any it does not understand.
+
 ## Medley 1.1 (Interlisp on the 1186)
 
 1. Boot 010_001 (Installation Utility); Return through the prompts, date

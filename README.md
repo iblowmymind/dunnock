@@ -7,8 +7,8 @@ Dunnock is a multisystem emulator for the Xerox **8010/1108** ("Dandelion"), **6
 | Machine | State |
 |---|---|
 | 8010 Dandelion | Working under Mesa, Lisp. Cedar 6.1 pending investigation. Serial implemented but untested, LSEP not implemented |
-| 6085 Dove | Working under Mesa, Lisp, Smalltalk. LPO prints from ViewPoint 2.0's Local Laser Printing to an emulated 4045. SPO is WIP (missing software). PCE is implemented. |
-| 6085-2 Duke | Working under Mesa. LPO as on the 6085 (tested there); SPO is WIP. PCE is implemented. 386 PCX (PC Companion) is pending investigation and software. |
+| 6085 Dove | Working under Mesa, Lisp, Smalltalk. LPO prints from ViewPoint 2.0's Local Laser Printing to an emulated 4045. SPO drives an emulated 7650 Pro Imager scanner, tested with the offline Pro Imager diagnostics. PCE is implemented. |
+| 6085-2 Duke | Working under Mesa. LPO and SPO as on the 6085 (tested there). PCE is implemented. 386 PCX (PC Companion) is pending investigation and software. |
 | Dorado | Maybe one day... |
 
 ![ViewPoint 2.0 on the emulated 6085](docs/img/6085-viewpoint-2.0.png)
@@ -19,7 +19,7 @@ Dunnock is a multisystem emulator for the Xerox **8010/1108** ("Dandelion"), **6
 **8010:** CP, IOP, 8" floppy, beeper, SA1004/Q2040/Q2080/SA4008 rigid disks, display, 10 Mb Ethernet, serial
 
 **6085:** MPB, IOP w/ DTE and DCE, 80186 PCE, MEB (up to 3.7 MB), DCM, 5.25" floppy,
-rigid disk controller w/ 36 drive types, on-the-fly EEPROM generation and modification from configuration, Ethernet, speaker, LPO or SPO (the LPO drives an emulated 4045 Laser CP; SPO devices are WIP)
+rigid disk controller w/ 36 drive types, on-the-fly EEPROM generation and modification from configuration, Ethernet, speaker, LPO or SPO (the LPO drives an emulated 4045 Laser CP; the SPO an emulated 7650 Pro Imager scanner)
 
 **6085-2:* Same as above, but spicier.
 
@@ -58,7 +58,8 @@ On top of Darkstar, Dunnock offers some new and exciting features:
 - Pre-formatted (NOT PARTITIONED!) disks upon creation, so you no longer need to go through diagnostics!
 - RS232 serial support
 - 6085 and 6085-2...
-- LPO printing: ViewPoint 2.0's Local Laser Printing prints to an emulated 4045 Laser CP, and each job becomes a PDF (SPO devices WIP)
+- LPO printing: ViewPoint 2.0's Local Laser Printing prints to an emulated 4045 Laser CP, and each job becomes a PDF
+- SPO scanning: an emulated 7650 Pro Imager passes the offline Pro Imager diagnostics' reset, calibration, options, faults and first loopback test; a scan reads the page placed on its glass (untried without scanning software)
 - PC Emulation board, featuring the 80186. Boots to DOS 3.10 with VP PC Emulation 2.0!
 - NetHub network support (Npcap network support WIP)
 - Read/write IMD, DMK and raw floppy disk image support
@@ -155,7 +156,7 @@ board: the IOP's accesses, the PC's traps and IN results),
 
 ## Roadmap
 
-- Finish up the SPO (scanner and printer software)
+- SPO: scanning software to test with (none found yet) and the second part of the diagnostics' scanner loopback
 - Npcap networking
 - Add Tempest 80/300MB drive support to 8010, opens the way for a Services File Service
 

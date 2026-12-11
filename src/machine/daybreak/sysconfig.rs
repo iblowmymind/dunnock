@@ -511,6 +511,14 @@ impl SysConfig {
             k if FIELDS.iter().any(|f| f.key == k) => {
                 let f = FIELDS.iter().find(|f| f.key == k).unwrap();
                 self.set_field_text(f, v)?;
+                // An LP or SP board carries the attribute the System
+                // Configuration Utility gives it (high byte 08h or 11h,
+                // which the boot diagnostics check); a later
+                // `optionN_attributes` key still overrides it.
+                if OPTION_SLOTS.contains(&k) && matches!(self.field(f), 1 | 2) {
+                    let attrs = field_by_key(&format!("{k}_attributes"));
+                    self.set_field(attrs, (self.field(f) == 2) as u16);
+                }
             }
             k if k.starts_with("word") => {
                 let n: usize = k.trim_start_matches("word").trim_start_matches(['.', '_']).parse().map_err(|_| format!("bad key 6085.{k}"))?;

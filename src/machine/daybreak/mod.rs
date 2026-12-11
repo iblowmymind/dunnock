@@ -10,6 +10,7 @@ pub mod display;
 pub mod format;
 pub mod memory;
 pub mod lpo;
+pub mod proimager;
 pub mod pce;
 pub mod rdc;
 pub mod sysconfig;
@@ -552,7 +553,14 @@ impl IopBus<'_> {
                 }
                 io.prev_reset = v;
             }
-            0xc1 => io.reset_bits((io.reset_reg & 0x00ff) | (v as u16) << 8),
+            0xc1 => {
+                io.reset_bits((io.reset_reg & 0x00ff) | (v as u16) << 8);
+                // b14 loops the keyboard UART's transmit line back to its
+                // receiver (the boot ROM's self-test); otherwise what the
+                // IOP sends goes to the keyboard's MP display and is not
+                // heard back.
+                io.kbd.loopback = v & 0x40 != 0;
+            }
             0xf0..=0xff if port & 0x08 != 0 => io.pce.allow_pc(io.now_s, io.trace_pc),
             0xb0 => {
                 io.cs_reg = (io.cs_reg & 0xff00) | v as u16;
@@ -866,6 +874,7 @@ impl Daybreak {
             io.fdc.set_disk(Some(img));
         }
         io.kbd.loopback_timed = true;
+        io.kbd.loopback = false;
         let mut iop = I80186::new();
         iop.reset();
         let mut m = Daybreak {
@@ -1044,6 +1053,7 @@ impl Daybreak {
         io.pit.tick(clocks);
         io.kbd.tick(clocks);
         io.rdc.tick(clocks);
+        io.lpo.tick(clocks as u64);
         {
             let mut m = EnetMem(&mut io.mem);
             if io.enet.tick(clocks, &mut m) {
@@ -1571,6 +1581,7 @@ impl Machine for Daybreak {
         self.io.pic_options.reset();
         self.io.pit.reset();
         self.io.kbd.reset();
+        self.io.kbd.loopback = self.io.reset_reg & 0x4000 != 0;
         self.io.fdc.reset();
         self.io.enet.reset();
         self.io.mem.map = [0xff; 16];
