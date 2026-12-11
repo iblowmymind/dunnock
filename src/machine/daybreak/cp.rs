@@ -656,7 +656,10 @@ impl DaybreakCp {
         // (0, B), as on the Dandelion: the upper byte of F (and of a register
         // written from it) is B's or its complement, and the carry comes from
         // those slices.  Lisp's CAR/CDR depend on both.
-        let mar_cycle = m.mar_map_mdr && self.cycle == 1 && !m.load_map && !self.io_ref_pending;
+        // A MAR<- that also loads the map ("MAR <- Map <- [rh, r + k]", used by
+        // BandBLT and the RES support code to splice a virtual address) still
+        // forces the upper slices; a plain Map<- does not.
+        let mar_cycle = m.mem && self.cycle == 1 && !self.io_ref_pending;
         self.ybus = self.alu.exec(&m, self.xbus, cin, mar_cycle);
 
         let page_cross_cancel = self.page_cross;
@@ -666,7 +669,32 @@ impl DaybreakCp {
             match self.cycle {
                 1 => {
                     if m.load_map {
-                        let va = ((self.rh[m.rb as usize] as u32) << 16) | self.ybus as u32;
+                        let mut lo = self.ybus;
+                        if m.mem {
+                            // MAR <- Map <-: the address is spliced as for MAR<-
+                            // below, and a page cross modifies NIA as usual.
+                            // BandBLT returns the band list address formed this
+                            // way; without the splice the next band reads glyph
+                            // rasters as its band list.
+                            let hi = if m.dest == 2 {
+                                a_old & 0xff00
+                            } else if m.afn | 3 == crate::cp::micro::func::R_OR_S {
+                                b_old & 0xff00
+                            } else {
+                                !b_old & 0xff00
+                            };
+                            lo = (self.ybus & 0x00ff) | hi;
+                            if self.alu.pg_carry ^ (m.afn & 1 == 1) {
+                                self.nia_mod |= 0x2;
+                                self.page_cross = true;
+                            }
+                            if m.ad == 0 {
+                                self.alu.q = lo;
+                            } else if m.ad == 3 {
+                                self.alu.r[m.rb as usize] = lo;
+                            }
+                        }
+                        let va = ((self.rh[m.rb as usize] as u32) << 16) | lo as u32;
                         self.mar = ((self.map_base & 0xf) << 16) | ((va >> 8) & 0xffff);
                         self.last_map_va = va >> 8;
                         if self.map_watch == Some(va >> 8) {
