@@ -11,6 +11,7 @@ pub mod cpu;
 pub mod disasm;
 pub mod ether3;
 pub mod mem;
+pub mod rdc;
 pub mod microcode;
 pub mod utvfc;
 
@@ -238,8 +239,18 @@ pub fn load_boot_rom(dir: &std::path::Path) -> io::Result<Vec<u64>> {
 /// The standard board complement: a 3 Mb Ethernet with a boot server and a
 /// UTVFC display/keyboard controller.
 pub fn default_boards(rom_dir: &std::path::Path) -> Vec<Box<dyn Controller>> {
+    boards_with_disk(rom_dir, None)
+}
+
+/// The standard boards plus an RDC, with `disk` mounted as drive 0.
+pub fn boards_with_disk(rom_dir: &std::path::Path, disk: Option<rdc::Sa4000>) -> Vec<Box<dyn Controller>> {
     let server = ether3::BootServer::new(0o1, rom_dir.join("boot"));
-    vec![Box::new(ether3::Ether3::new(0o100, Box::new(server))), Box::new(utvfc::Utvfc::new(utvfc::Terminal::Csl))]
+    let mut v: Vec<Box<dyn Controller>> =
+        vec![Box::new(ether3::Ether3::new(0o100, Box::new(server))), Box::new(utvfc::Utvfc::new(utvfc::Terminal::Csl))];
+    if let Some(d) = disk {
+        v.push(Box::new(rdc::Rdc::new(Some(d))));
+    }
+    v
 }
 
 impl Dolphin {
@@ -363,16 +374,35 @@ mod trace_tests {
     #[ignore]
     fn mp_history() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("roms/1100");
-        let mut d = super::Dolphin::with_parts(super::load_boot_rom(&dir).unwrap(), &[96, 96, 96, 96], super::default_boards(&dir));
+        // D0BOOTFILE=<.eb>: mount an SA4000 with that file as its boot chain.
+        let disk = std::env::var("D0BOOTFILE").ok().map(|f| {
+            let mut d = super::rdc::Sa4000::formatted();
+            let bytes = std::fs::read(dir.join("boot").join(f)).unwrap();
+            let words: Vec<u16> = bytes.chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+            d.install_boot_file(&words);
+            d
+        });
+        let mut d = super::Dolphin::with_parts(super::load_boot_rom(&dir).unwrap(), &[96, 96, 96, 96], super::boards_with_disk(&dir, disk));
         let n: usize = std::env::var("D0STEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(5_000_000);
         let mut last = u16::MAX;
         // Runs of IncMPanel count-ups: (step, final value, task, pc).
         let mut runs: Vec<(usize, u16, u8, u16)> = Vec::new();
         let from: usize = std::env::var("D0TRACEFROM").ok().and_then(|s| s.parse().ok()).unwrap_or(usize::MAX);
         let mut trace_left = 0usize;
+        // D0TRACENS=<from>,<count>: trace count instructions from emulated time.
+        let trace_ns: Option<(u64, usize)> = std::env::var("D0TRACENS").ok().map(|s| {
+            let (a, b) = s.split_once(',').unwrap();
+            (a.parse().unwrap(), b.parse().unwrap())
+        });
         for k in 0..n {
             if k == from {
                 d.cpu.trace = true;
+            }
+            if let Some((t, c)) = trace_ns {
+                if d.now_ns >= t && trace_left == 0 && !d.cpu.trace {
+                    d.cpu.trace = true;
+                    trace_left = c;
+                }
             }
             if let Ok(spec) = std::env::var("D0TRACEREG") {
                 // "reg=value" in octal: trace 300 instructions once it holds.
@@ -404,6 +434,9 @@ mod trace_tests {
             eprintln!("step {:>10} MP {:>4} task {} pc {:04o}", r.0, r.1, r.2, r.3);
         }
         eprintln!("end: task {} pc {:04o}", d.cpu.ctask, d.cpu.next);
+        for b in d.bus.boards.iter() {
+            eprintln!("{}", b.debug_state());
+        }
         let rm: Vec<String> = d.cpu.rm[..64].iter().map(|v| format!("{v:o}")).collect();
         eprintln!("RM0-77: {}", rm.join(" "));
         let mut pages: Vec<u16> = d.cpu.mem.map.iter().filter(|e| !e.vacant()).map(|e| e.page()).collect();
@@ -437,7 +470,7 @@ mod trace_tests {
         }
         assert_eq!(d.cpu.mpanel, 114, "AltoD0 did not reach EtherBoot");
         let nopoke = std::env::var("D0NOPOKE").is_ok();
-        let mut poke = |d: &mut super::Dolphin, va: u32, v: u16| {
+        let poke = |d: &mut super::Dolphin, va: u32, v: u16| {
             if nopoke {
                 return;
             }

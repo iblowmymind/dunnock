@@ -1025,6 +1025,10 @@ impl Cpu {
         } else if use_ctask {
             (self.tpc[self.ctask as usize], self.ctask)
         } else {
+            // The wakeup lines are sampled for APC late in the
+            // instruction, after an IOStrobe in it has dropped its
+            // controller's request (SA4000Boot RdStrobe relies on this).
+            let htask = self.htask(bus);
             (self.tpc[htask as usize], htask)
         };
         self.apc = apc & 0xfff;
@@ -1079,7 +1083,7 @@ impl Cpu {
     // ------------------------------------------------------------------
     // Memory reference instructions (section 5).
 
-    fn mem_inst(&mut self, addr: u16, i: &Inst, htask: u8, bus: &mut dyn IoBus) -> u32 {
+    fn mem_inst(&mut self, addr: u16, i: &Inst, _htask: u8, bus: &mut dyn IoBus) -> u32 {
         let df2 = i.rmod;
         let f2 = if df2 { None } else { Some(i.f2) };
         let typ = i.aluf;
@@ -1165,12 +1169,12 @@ impl Cpu {
             MT_INPUT => {
                 let v = bus.input(iaddr);
                 self.mem_write_r(r0, v);
-                transport = 1;
+                transport = 0;
             }
             MT_OUTPUT => {
                 let v = self.mem_read_r(r0);
                 bus.output(iaddr, v);
-                transport = 1;
+                transport = 0;
             }
             MT_XMAP => {
                 let idx = ((va >> 8) & 0x3fff) as usize;
@@ -1258,6 +1262,7 @@ impl Cpu {
         if !self.fault {
             self.cia = next;
         }
+        let htask = self.htask(bus);
         self.apc = self.tpc[htask as usize] & 0xfff;
         self.apctask = htask;
         self.csin = h1;
