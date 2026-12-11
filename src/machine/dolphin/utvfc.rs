@@ -363,6 +363,29 @@ impl Utvfc {
     }
 }
 
+/// What a host key is on the Alto keyboard, for Help ▸ Keyboard: "" for
+/// the key printed on the host key.
+pub fn key_label(k: Key) -> Option<&'static str> {
+    use Key::*;
+    alto_key(k)?;
+    Some(match k {
+        Insert | F4 => "LF",
+        Backspace => "BS",
+        F1 => "BLANK\nTOP",
+        F2 => "BLANK\nMIDDLE",
+        F3 => "BLANK\nBOTTOM",
+        Escape => "ESC",
+        Tab => "TAB",
+        LCtrl | RCtrl => "CTRL",
+        LShift | RShift => "SHIFT",
+        Return | KpEnter => "RETURN",
+        Backquote => "←",
+        Delete => "DEL",
+        CapsLock => "LOCK",
+        _ => "",
+    })
+}
+
 /// Alto keyboard word and bit (MSB = 0) for a host key.
 fn alto_key(k: Key) -> Option<(usize, u8)> {
     use Key::*;

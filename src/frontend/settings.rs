@@ -272,6 +272,7 @@ impl Settings {
                     ui.checkbox(&mut self.edit.print_server, "Print-server (LSEP) wakeups");
                 });
             }
+            Model::Dolphin => self.dolphin_system(ui),
             Model::Daybreak | Model::Duke => {
                 let duke = self.edit.model == Model::Duke;
                 if duke {
@@ -285,6 +286,46 @@ impl Settings {
                 self.edit.daybreak.normalize();
             }
         }
+    }
+
+    fn dolphin_system(&mut self, ui: &mut egui::Ui) {
+        let opts = &mut self.edit.options;
+        let get = |o: &std::collections::BTreeMap<String, String>, k: &str, d: &str| o.get(&format!("dolphin.{k}")).cloned().unwrap_or_else(|| d.to_string());
+        let mut boards = get(opts, "storage_boards", "4");
+        let mut crystal = get(opts, "crystal_mhz", "40");
+        let mut terminal = get(opts, "terminal", "csl");
+        widgets::card(ui, "Processor", |ui| {
+            widgets::form(ui, "d0sys", |ui| {
+                widgets::row(ui, "Storage", |ui| {
+                    egui::ComboBox::from_id_salt("d0mem").width(240.0).selected_text(format!("{} × 96K words", boards)).show_ui(ui, |ui| {
+                        for n in 1..=4 {
+                            ui.selectable_value(&mut boards, n.to_string(), format!("{n} × 96K words ({} KW)", n * 96));
+                        }
+                    });
+                });
+                widgets::row(ui, "Crystal", |ui| {
+                    egui::ComboBox::from_id_salt("d0xtal").width(240.0).selected_text(format!("{crystal} MHz")).show_ui(ui, |ui| {
+                        for f in ["40", "44.5", "50"] {
+                            ui.selectable_value(&mut crystal, f.to_string(), format!("{f} MHz"));
+                        }
+                    });
+                });
+            });
+            widgets::hint(ui, "Dolphins were built with 40, 44.5 and 50 MHz crystals; a microinstruction takes four crystal periods.");
+        });
+        widgets::card(ui, "Terminal", |ui| {
+            widgets::form(ui, "d0term", |ui| {
+                widgets::row(ui, "Monitor", |ui| {
+                    egui::ComboBox::from_id_salt("d0mon").width(240.0).selected_text(if terminal == "lf" { "Large format (1024 × 808)" } else { "CSL (608 × 808)" }).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut terminal, "csl".to_string(), "CSL (608 × 808)");
+                        ui.selectable_value(&mut terminal, "lf".to_string(), "Large format (1024 × 808)");
+                    });
+                });
+            });
+        });
+        opts.insert("dolphin.storage_boards".into(), boards);
+        opts.insert("dolphin.crystal_mhz".into(), crystal);
+        opts.insert("dolphin.terminal".into(), terminal);
     }
 
     fn display(&mut self, ui: &mut egui::Ui) {

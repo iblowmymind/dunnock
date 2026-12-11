@@ -862,6 +862,7 @@ fn model_blurb(m: Model) -> &'static str {
         Model::Dandelion => "The 8010 Information System, 1108 and 1109: Star, ViewPoint, XDE, Interlisp-D and Cedar.",
         Model::Daybreak => "The 6085 Professional Computer System and 1186: ViewPoint, GlobalView, XDE, Medley and Smalltalk-80.",
         Model::Duke => "The 6085-2: a faster 6085 with 4 MB and a 16K control store.",
+        Model::Dolphin => "The 1100 Scientific Information Processor: the Alto world through AltoD0, Pilot and XDE, Smalltalk-80, Interlisp-D.",
     }
 }
 
@@ -873,6 +874,12 @@ fn system_rows(c: &Config) -> Rows {
         Model::Dandelion => {
             r.push(("Memory".into(), format!("{} KW", c.memory_kw)));
             r.push(("Control store".into(), format!("{}K", c.control_store_kw)));
+        }
+        Model::Dolphin => {
+            let o = |k: &str, d: &str| c.options.get(&format!("dolphin.{k}")).cloned().unwrap_or_else(|| d.to_string());
+            let boards: usize = o("storage_boards", "4").parse().unwrap_or(4);
+            r.push(("Memory".into(), format!("{} KW", boards * 96)));
+            r.push(("Crystal".into(), format!("{} MHz", o("crystal_mhz", "40"))));
         }
         Model::Daybreak | Model::Duke => {
             use crate::machine::daybreak::sysconfig;

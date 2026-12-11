@@ -152,78 +152,63 @@ impl Sa4000 {
 
     /// Install an Alto pack as an AltoD0 Alto partition (1 or 2).
     ///
-    /// AltoD0 (Disk.Mc) emulates an Alto disk of 14 sectors x 2 heads: Alto
-    /// cylinder c lives on SA4000 track (8 + 812(partition-1) + c), i.e.
-    /// cylinder track/8 head track%8, and Alto (sector s, head h) uses
-    /// Shugart sector 2s+h for its header [0, DA] and label, while its data
-    /// field is in the following sector (the label must be checked by
-    /// microcode before the data transfer may start).
+    /// AltoD0 (Disk.Mc) emulates Alto disks of up to 14 sectors x 2 heads x
+    /// 406 cylinders: Alto cylinder c lives on SA4000 track
+    /// (8 + 812(partition-1) + c), i.e. cylinder track/8 head track%8, and
+    /// Alto (sector s, head h) uses Shugart sector 2s+h for its header
+    /// [0, DA] and label, while its data field is in the following sector
+    /// (the label must be checked by microcode before the data transfer may
+    /// start).
     ///
-    /// A 14-sector pack (dumped from a Dolphin or Dorado) goes in as it
-    /// is.  A 12-sector Diablo pack keeps its virtual page numbering, so
-    /// every virtual address stored in files and directories stays valid,
-    /// and is reshaped to 14 sectors (Diablo 44: 406 cyl x 2 x 12 = 348 x
-    /// 2 x 14 pages): the real addresses in labels are recomputed, and the
-    /// disk shape records (DiskDescriptor and its copies) are rewritten.
+    /// Partitions are 14-sector disks, as on the Dorado: Alto OS on a
+    /// Dolphin fails to run programs from a 12-sector Diablo pack placed
+    /// sector for sector, so such packs are refused (they were moved to
+    /// Dolphins file by file).
     pub fn install_alto_partition(&mut self, partition: usize, pack: &super::altopack::AltoPack) -> Result<usize, String> {
-        const NEW_SECTORS: usize = 14;
         if !(1..=2).contains(&partition) {
             return Err("AltoD0 partitions are numbered 1 and 2".into());
         }
-        if pack.heads != 2 {
-            return Err("AltoD0 partitions hold 2-head packs".into());
-        }
-        let npages = pack.pages();
-        if npages % (NEW_SECTORS * 2) != 0 {
-            return Err(format!("Alto pack of {npages} pages has no 14-sector shape"));
-        }
-        let reshape = pack.sectors != NEW_SECTORS;
-        let new_tracks = (npages / (NEW_SECTORS * 2)) as u16;
-        if new_tracks > 406 {
-            return Err("Alto pack is larger than an AltoD0 disk".into());
+        if pack.heads != 2 || pack.sectors != 14 || pack.cylinders > 406 {
+            return Err(format!(
+                "an AltoD0 partition is a 14-sector pack of up to 406 x 2 x 14 pages (a Dolphin or Dorado Alto partition dump), not {}x{}x{}",
+                pack.cylinders, pack.heads, pack.sectors
+            ));
         }
         let base = 8 + 812 * (partition - 1);
-        let new_da = |v: usize| -> u16 {
-            let s = v % NEW_SECTORS;
-            let h = (v / NEW_SECTORS) % 2;
-            let c = v / (NEW_SECTORS * 2);
-            ((s as u16) << 12) | ((c as u16) << 3) | ((h as u16) << 2)
-        };
-        let remap = |da: u16| -> u16 {
-            if !reshape || da == 0 || da == 0xffff {
-                return da;
-            }
-            match pack.vda(da) {
-                Some(v) if v < npages => new_da(v) | (da & 3),
-                _ => da,
-            }
-        };
-        for v in 0..npages {
-            let mut w = pack.pages[v];
-            w[2] = remap(w[2]);
-            w[3] = remap(w[3]);
-            if reshape {
-                // Disk shape: nDisks, nTracks, nHeads, nSectors.
-                let old_tracks = pack.cylinders as u16;
-                for i in 10..w.len() - 3 {
-                    if w[i] == 1 && w[i + 1] == old_tracks && w[i + 2] == 2 && w[i + 3] == pack.sectors as u16 {
-                        w[i + 1] = new_tracks;
-                        w[i + 3] = NEW_SECTORS as u16;
-                    }
-                }
-            }
-            let track = base + v / (NEW_SECTORS * 2);
+        // Format the partition as AltoD0 sees it: every Shugart sector
+        // carries the header of its 14-sector Alto address (the data
+        // transfer verifies the header of the sector after the label even
+        // when the pack uses fewer Alto sectors) and a free label.
+        for c in 0..406 {
+            let track = base + c;
             let (cyl, head) = (track / HEADS, track % HEADS);
-            let n = 2 * (v % NEW_SECTORS) + (v / NEW_SECTORS) % 2;
+            if cyl >= CYLINDERS {
+                break;
+            }
+            for n in 0..SECTORS {
+                let sec = &mut self.sectors[Sa4000::index(cyl, head, n)];
+                sec[0] = 0;
+                sec[1] = (((n / 2) as u16) << 12) | ((c as u16) << 3) | (((n % 2) as u16) << 2);
+                sec[2..10].fill(0xffff);
+                sec[10..].fill(0);
+            }
+        }
+        for (v, w) in pack.pages.iter().enumerate() {
+            let s = v % pack.sectors;
+            let h = (v / pack.sectors) % 2;
+            let c = v / (pack.sectors * 2);
+            let track = base + c;
+            let (cyl, head) = (track / HEADS, track % HEADS);
+            let n = 2 * s + h;
             let sec = &mut self.sectors[Sa4000::index(cyl, head, n)];
             sec[0] = 0;
-            sec[1] = new_da(v);
+            sec[1] = pack.real_da(v);
             sec[2..10].copy_from_slice(&w[2..10]);
             let next = &mut self.sectors[Sa4000::index(cyl, head, (n + 1) % SECTORS)];
             next[10..].copy_from_slice(&w[10..]);
         }
         self.dirty = true;
-        Ok(npages)
+        Ok(pack.pages())
     }
 }
 
@@ -588,6 +573,13 @@ impl Rdc {
 }
 
 impl Controller for Rdc {
+    fn flush(&mut self) -> io::Result<()> {
+        match self.disk.as_mut() {
+            Some(d) => d.flush(),
+            None => Ok(()),
+        }
+    }
+
     fn id(&self, _unit: usize) -> u16 {
         0o1407 | if self.wake_count > 0 { 0o10 } else { 0 }
     }

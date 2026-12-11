@@ -17,10 +17,12 @@ pub enum Model {
     Daybreak,
     /// Xerox 6085-2 "Duke".
     Duke,
+    /// Xerox 1100 "Dolphin" (D0).
+    Dolphin,
 }
 
 impl Model {
-    pub const ALL: [Model; 3] = [Model::Dandelion, Model::Daybreak, Model::Duke];
+    pub const ALL: [Model; 4] = [Model::Dolphin, Model::Dandelion, Model::Daybreak, Model::Duke];
 
     /// The name used in configuration files and on the command line.
     pub fn key(self) -> &'static str {
@@ -28,6 +30,7 @@ impl Model {
             Model::Dandelion => "8010",
             Model::Daybreak => "6085",
             Model::Duke => "6085-II",
+            Model::Dolphin => "1100",
         }
     }
 
@@ -37,6 +40,7 @@ impl Model {
             Model::Dandelion => "Xerox 8010 (Dandelion)",
             Model::Daybreak => "Xerox 6085 (Daybreak)",
             Model::Duke => "Xerox 6085-2 (Duke)",
+            Model::Dolphin => "Xerox 1100 (Dolphin)",
         }
     }
 
@@ -45,6 +49,7 @@ impl Model {
             "8010" | "1108" | "dandelion" | "dlion" | "star" => Some(Model::Dandelion),
             "6085" | "1186" | "daybreak" | "dove" => Some(Model::Daybreak),
             "6085-ii" | "6085ii" | "6085-2" | "duke" => Some(Model::Duke),
+            "1100" | "dolphin" | "d0" => Some(Model::Dolphin),
             _ => None,
         }
     }
@@ -101,6 +106,7 @@ pub fn create(cfg: &crate::config::Config) -> std::io::Result<Box<dyn Machine>> 
         Model::Dandelion => Ok(Box::new(dandelion::Dandelion::new(cfg)?)),
         Model::Daybreak => Ok(Box::new(daybreak::Daybreak::new(cfg)?)),
         Model::Duke => duke::create(cfg),
+        Model::Dolphin => Ok(Box::new(dolphin::Dolphin::new(cfg)?)),
     }
 }
 
@@ -111,6 +117,7 @@ pub fn key_label(model: Model, key: Key) -> Option<&'static str> {
     match model {
         Model::Dandelion => dandelion::Dandelion::key_label(key),
         Model::Daybreak | Model::Duke => daybreak::Daybreak::key_label(key),
+        Model::Dolphin => dolphin::utvfc::key_label(key),
     }
 }
 
@@ -130,12 +137,16 @@ pub fn disk_types(model: Model) -> Vec<(&'static str, String)> {
                 (d.key, format!("{} ({} cyl, {} heads, {} sectors, {:.1} MB formatted)", d.label, d.cylinders, d.heads, d.sectors, d.capacity() as f64 / 1e6))
             })
             .collect(),
+        Model::Dolphin => vec![
+            ("sa4000", "29MB Shugart SA4000 (202 cyl, 8 heads, 28 sectors), Alto boot microcode".to_string()),
+            ("sa4000-pilot", "29MB Shugart SA4000, Pilot boot microcode".to_string()),
+        ],
     }
 }
 
 pub fn disk_types_text() -> String {
     let mut s = String::new();
-    for m in [Model::Dandelion, Model::Daybreak] {
+    for m in [Model::Dolphin, Model::Dandelion, Model::Daybreak] {
         s.push_str(&format!("{}:\n", m.label()));
         for (k, d) in disk_types(m) {
             s.push_str(&format!("  {k:<10} {d}\n"));
@@ -173,6 +184,20 @@ pub fn new_disk(model: Model, kind: &str, path: &std::path::Path, host_id: u64) 
             let mut d = daybreak::format::diag_formatted(t, host_id, seq, duke, path);
             d.save().map_err(|e| e.to_string())?;
             Ok(if duke { format!("6085-2 {} pack, formatted for Pilot 15 (labelless, no volume yet)", t.label) } else { format!("6085 {} pack, formatted with physical volume RD0", t.label) })
+        }
+        Model::Dolphin => {
+            let initial = match kind.to_ascii_lowercase().as_str() {
+                "sa4000" | "sa4000-alto" => "InitialAltoD0.eb",
+                "sa4000-pilot" => "InitialPilotD0.eb",
+                _ => return Err(format!("unknown 1100 disk type {kind} (sa4000, sa4000-pilot)")),
+            };
+            let dir = crate::config::rom_dir().join("1100").join("boot");
+            let eb = std::fs::read(dir.join(initial)).map_err(|e| format!("{initial}: {e}"))?;
+            let words: Vec<u16> = eb.chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect();
+            let mut d = dolphin::rdc::Sa4000::formatted();
+            d.install_boot_file(&words);
+            d.save_as(path).map_err(|e| e.to_string())?;
+            Ok(format!("1100 SA4000 pack, formatted, with {initial} as its boot microcode"))
         }
     }
 }

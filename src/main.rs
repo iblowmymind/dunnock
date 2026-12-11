@@ -23,7 +23,7 @@ runs without either use dunnock.cfg in the current directory or
   -config FILE         a configuration file outside the library
   -start               start the machine as soon as the window opens
   --list-machines      list the library's machines and exit
-  --type M             system type: 8010 (default), 6085, 6085-II
+  --type M             system type: 8010 (default), 6085, 6085-II, 1100
   --hd PATH            rigid disk image
   --floppy PATH        floppy image (.imd or .dmk)
   --memory KW          8010 memory in kilowords (128..1792; above 768 = XSIS 1108)
@@ -47,6 +47,9 @@ runs without either use dunnock.cfg in the current directory or
   --print-config       print the effective configuration and exit
   --list-disk-types    list the rigid disk types for each system and exit
   --new-disk TYPE PATH create a new, formatted rigid disk image and exit
+  --alto-pack N PACK DISK
+                       1100: install an Alto pack (raw Diablo image or CopyDisk
+                       dump) as AltoD0 partition N (1 or 2) of SA4000 image DISK
 
 headless / automation:
   --headless           no window
@@ -230,6 +233,26 @@ fn main() {
                 match dunnock::machine::new_disk(cfg.model, &t, &p, cfg.host_id) {
                     Ok(desc) => {
                         println!("created {}: {desc}", p.display());
+                        return;
+                    }
+                    Err(e) => die(e),
+                }
+            }
+            "--alto-pack" => {
+                let n: usize = need(&mut i).parse().unwrap_or_else(|_| die("--alto-pack N PACK DISK"));
+                let pack = PathBuf::from(need(&mut i));
+                let disk = PathBuf::from(need(&mut i));
+                let run = || -> Result<String, String> {
+                    let bytes = std::fs::read(&pack).map_err(|e| format!("{}: {e}", pack.display()))?;
+                    let p = dunnock::machine::dolphin::altopack::AltoPack::parse(&bytes)?;
+                    let mut d = dunnock::machine::dolphin::rdc::Sa4000::load(&disk).map_err(|e| format!("{}: {e}", disk.display()))?;
+                    let pages = d.install_alto_partition(n, &p)?;
+                    d.save_as(&disk).map_err(|e| e.to_string())?;
+                    Ok(format!("{pages} pages ({}x{}x{} pack) into partition {n}", p.cylinders, p.heads, p.sectors))
+                };
+                match run() {
+                    Ok(m) => {
+                        println!("installed {}: {m}", pack.display());
                         return;
                     }
                     Err(e) => die(e),

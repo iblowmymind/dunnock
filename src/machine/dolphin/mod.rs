@@ -21,6 +21,10 @@ use crate::input::{Key, MouseButton};
 use crate::machine::Machine;
 use crate::video::Framebuffer;
 use cpu::{BootReason, Cpu, IoBus, CYCLE_NS};
+
+/// Crystal frequencies Dolphins were built with, in MHz; a microinstruction
+/// cycle is four crystal periods (40 MHz: 100 ns).
+pub const CRYSTALS: [f64; 3] = [40.0, 44.5, 50.0];
 use mem::Storage;
 use std::io;
 
@@ -66,6 +70,10 @@ pub trait Controller: Send {
     /// The picture, for a display controller.
     fn framebuffer(&self) -> Option<&Framebuffer> {
         None
+    }
+    /// Write persistent state (disk packs) back to its files.
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -226,6 +234,37 @@ pub struct Dolphin {
     pub bus: Backplane,
     fb: Framebuffer,
     now_ns: u64,
+    /// Emulated time in picoseconds, and the cycle time.
+    now_ps: u64,
+    cycle_ps: u64,
+}
+
+/// The settings of the [dolphin] configuration section.
+pub struct Settings {
+    /// 96K-word storage boards (1..4).
+    pub storage_boards: usize,
+    pub crystal_mhz: f64,
+    pub terminal: utvfc::Terminal,
+}
+
+impl Settings {
+    pub fn from_config(cfg: &Config) -> Result<Settings, String> {
+        let opt = |k: &str| cfg.options.get(&format!("dolphin.{k}")).map(|v| v.trim().to_ascii_lowercase());
+        let storage_boards = match opt("storage_boards") {
+            Some(v) => v.parse().ok().filter(|n| (1..=4).contains(n)).ok_or("dolphin.storage_boards must be 1 to 4")?,
+            None => 4,
+        };
+        let crystal_mhz = match opt("crystal_mhz") {
+            Some(v) => v.parse().ok().filter(|f| CRYSTALS.contains(f)).ok_or("dolphin.crystal_mhz must be 40, 44.5 or 50")?,
+            None => 40.0,
+        };
+        let terminal = match opt("terminal").as_deref() {
+            None | Some("csl") => utvfc::Terminal::Csl,
+            Some("lf") => utvfc::Terminal::LfCsl,
+            Some(_) => return Err("dolphin.terminal must be csl or lf".into()),
+        };
+        Ok(Settings { storage_boards, crystal_mhz, terminal })
+    }
 }
 
 pub fn load_boot_rom(dir: &std::path::Path) -> io::Result<Vec<u64>> {
@@ -256,16 +295,37 @@ pub fn boards_with_disk(rom_dir: &std::path::Path, disk: Option<rdc::Sa4000>) ->
 
 impl Dolphin {
     pub fn with_parts(rom: Vec<u64>, cards: &[u32], boards: Vec<Box<dyn Controller>>) -> Dolphin {
-        let mut d = Dolphin { cpu: Cpu::new(Storage::new(cards), rom), bus: Backplane::new(boards), fb: Framebuffer::new(1024, 808), now_ns: 0 };
+        let mut d = Dolphin {
+            cpu: Cpu::new(Storage::new(cards), rom),
+            bus: Backplane::new(boards),
+            fb: Framebuffer::new(1024, 808),
+            now_ns: 0,
+            now_ps: 0,
+            cycle_ps: CYCLE_NS * 1000,
+        };
         d.cpu.boot(BootReason::Panel, &mut d.bus);
         d
     }
 
     pub fn new(cfg: &Config) -> io::Result<Dolphin> {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("roms/1100");
+        let set = Settings::from_config(cfg).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        let dir = crate::config::rom_dir().join("1100");
         let rom = load_boot_rom(&dir)?;
-        let cards = vec![96u32; (cfg.memory_kw / 96).clamp(1, 8)];
-        Ok(Dolphin::with_parts(rom, &cards, default_boards(&dir)))
+        let disk = match &cfg.hard_disk {
+            Some(p) => Some(rdc::Sa4000::load(p).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", p.display())))?),
+            None => None,
+        };
+        let server = ether3::BootServer::new(0o1, dir.join("boot"));
+        let host = (cfg.host_id & 0o377) as u8;
+        let boards: Vec<Box<dyn Controller>> = vec![
+            Box::new(ether3::Ether3::new(if host == 0 || host == 0o1 || host == 0o377 { 0o100 } else { host }, Box::new(server))),
+            Box::new(utvfc::Utvfc::new(set.terminal)),
+            // The RDC is fitted whether or not a pack is mounted.
+            Box::new(rdc::Rdc::new(disk)),
+        ];
+        let mut d = Dolphin::with_parts(rom, &vec![96u32; set.storage_boards], boards);
+        d.cycle_ps = (4.0e6 / set.crystal_mhz).round() as u64;
+        Ok(d)
     }
 
     fn host_input(&mut self, ev: HostInput) {
@@ -277,7 +337,8 @@ impl Dolphin {
     /// Execute one microinstruction and advance the controllers.
     pub fn step(&mut self) {
         let c = self.cpu.step(&mut self.bus) as u64;
-        self.now_ns += c * CYCLE_NS;
+        self.now_ps += c * self.cycle_ps;
+        self.now_ns = self.now_ps / 1000;
         self.bus.advance(self.now_ns);
     }
 
@@ -285,9 +346,7 @@ impl Dolphin {
     pub fn run_ns(&mut self, ns: u64) {
         let target = self.now_ns + ns;
         while self.now_ns < target {
-            let c = self.cpu.step(&mut self.bus) as u64;
-            self.now_ns += c * CYCLE_NS;
-            self.bus.advance(self.now_ns);
+            self.step();
         }
     }
 }
@@ -324,7 +383,13 @@ impl Machine for Dolphin {
     fn insert_floppy(&mut self, _path: Option<&std::path::Path>) -> io::Result<()> {
         Ok(())
     }
-    fn shutdown(&mut self) {}
+    fn shutdown(&mut self) {
+        for b in self.bus.boards.iter_mut() {
+            if let Err(e) = b.flush() {
+                eprintln!("dolphin: saving disk: {e}");
+            }
+        }
+    }
     fn status(&self) -> String {
         format!("MP {:04}", self.cpu.mpanel)
     }
@@ -401,6 +466,27 @@ mod trace_tests {
             let (a, b) = s.split_once(',').unwrap();
             (a.parse().unwrap(), b.parse().unwrap())
         });
+        // D0TYPE=<ms>:<text>: type text (| for Return) from that emulated time.
+        let mut typing: std::collections::VecDeque<(u64, crate::input::Key, bool)> = Default::default();
+        if let Ok(spec) = std::env::var("D0TYPE") {
+            let (ms, text) = spec.split_once(':').unwrap();
+            let mut t: u64 = ms.parse::<u64>().unwrap() * 1_000_000;
+            for c in text.chars() {
+                let (k, shift) = if c == '|' { (crate::input::Key::Return, false) } else { crate::input::Key::from_char(c).unwrap() };
+                if shift {
+                    typing.push_back((t, crate::input::Key::LShift, true));
+                }
+                typing.push_back((t + 5_000_000, k, true));
+                typing.push_back((t + 45_000_000, k, false));
+                if shift {
+                    typing.push_back((t + 50_000_000, crate::input::Key::LShift, false));
+                }
+                t += 90_000_000;
+            }
+        }
+        // D0SHOTS=<ms>,<ms>,...: screenshots to D0PNG with the time appended.
+        let mut shots: std::collections::VecDeque<u64> =
+            std::env::var("D0SHOTS").map(|s| s.split(',').map(|v| v.parse::<u64>().unwrap() * 1_000_000).collect()).unwrap_or_default();
         let dcblog = std::env::var("D0DCBLOG").is_ok();
         let mut last_dcb = 0u16;
         for k in 0..n {
@@ -428,6 +514,17 @@ mod trace_tests {
                     d.cpu.trace = false;
                     trace_left = usize::MAX;
                 }
+            }
+            while typing.front().is_some_and(|e| e.0 <= d.now_ns) {
+                use crate::machine::Machine;
+                let (_, key, down) = typing.pop_front().unwrap();
+                d.key(key, down);
+            }
+            if shots.front().is_some_and(|&t| t <= d.now_ns) {
+                use crate::machine::Machine;
+                let t = shots.pop_front().unwrap() / 1_000_000;
+                let base = std::env::var("D0PNG").unwrap_or("/tmp/d0".into());
+                std::fs::write(format!("{base}.{t}.png"), d.framebuffer().to_png()).unwrap();
             }
             d.step();
             if dcblog && k % 64 == 0 {
