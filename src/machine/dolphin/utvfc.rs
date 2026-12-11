@@ -71,10 +71,16 @@ pub struct Utvfc {
     /// CReg writes with IncNC since the last NClk (four make one NClk).
     nclk_count: u8,
     hcram: [u8; 256],
+    /// Active address register (nibble address of the displayed buffer).
     aar: u8,
+    /// Inactive address register (word address of the buffer being loaded).
     iar: u8,
+    /// Buffer start, in nibbles (4 * Start[0:5]).
     start: u8,
     force_aar: bool,
+    force_iar: bool,
+    /// Control register as synchronized at the last Switch.
+    sync_cr: u16,
     bufs: [[u8; 256]; 2],
     /// Buffer the task is filling; the other one is being displayed.
     wbuf: usize,
@@ -114,6 +120,8 @@ impl Utvfc {
             iar: 0,
             start: 0,
             force_aar: false,
+            force_iar: false,
+            sync_cr: BLANK,
             bufs: [[0; 256]; 2],
             wbuf: 0,
             cursor_cc: 0,
@@ -139,13 +147,15 @@ impl Utvfc {
         }
     }
 
+    /// The video oscillator runs only while AllowWU is set.
     fn running(&self) -> bool {
-        self.creg & INC_NC == 0
+        self.creg & ALLOW_WU != 0
     }
 
     /// Walk the HCRam from Start: data runs through the SetC nibble, blanking
-    /// then lasts until a Switch nibble.  Returns (nibbles per line, data
-    /// nibbles), or None if the HCRam never switches.
+    /// then lasts until a Switch nibble.  The horizontal control register
+    /// between the RAM and the logic delays both by one nibble.  Returns
+    /// (nibbles per line, data nibbles), or None if the HCRam never switches.
     fn geometry(&self) -> Option<(usize, usize)> {
         let mut a = self.start as usize;
         let mut blank = false;
@@ -154,7 +164,7 @@ impl Utvfc {
             let h = self.hcram[a];
             if blank {
                 if h & HC_SWITCH != 0 {
-                    return Some((n, data));
+                    return Some((n + 1, data + 1));
                 }
             } else {
                 data += 1;
@@ -188,7 +198,6 @@ impl Utvfc {
     fn nclk(&mut self) {
         if self.force_aar {
             self.aar = self.start;
-            self.force_aar = false;
         } else {
             self.aar = self.aar.wrapping_add(1);
         }
@@ -199,35 +208,36 @@ impl Utvfc {
     fn write_creg(&mut self, v: u16, nclks: u8) {
         let old = self.creg;
         self.creg = v;
-        if v & CLR_NC != 0 {
-            self.aar = 0;
+        // With the oscillator stopped, ClrNC resets the Gray-code clock
+        // divider and IncNC steps it; four steps make one NClk.
+        if v & CLR_NC != 0 && !self.running() {
             self.nclk_count = 0;
         }
-        if v & INC_NC != 0 {
+        if v & INC_NC != 0 && !self.running() {
             self.nclk_count += nclks;
             while self.nclk_count >= 4 {
                 self.nclk_count -= 4;
                 self.nclk();
             }
         }
-        if v & VS != 0 && old & VS == 0 {
-            self.vertical_sync();
-        }
-        if (old ^ v) & INC_NC != 0 {
+        if (old ^ v) & ALLOW_WU != 0 {
             self.reschedule();
         }
     }
 
     fn put_nibbles(&mut self, w: u16) {
-        for k in 0..4 {
-            self.bufs[self.wbuf][self.iar as usize] = ((w >> (12 - 4 * k)) & 0xf) as u8;
-            self.iar = self.iar.wrapping_add(1);
+        if self.force_iar {
+            self.iar = self.start >> 2;
         }
+        for k in 0..4 {
+            self.bufs[self.wbuf][4 * self.iar as usize + k] = ((w >> (12 - 4 * k)) & 0xf) as u8;
+        }
+        self.iar = if self.iar == 63 { self.start >> 2 } else { self.iar + 1 };
     }
 
     fn vertical_sync(&mut self) {
         // OddFld = 0 is the field that shows the odd bitmap lines.
-        self.odd_offset = if self.creg & ODD_FLD == 0 { 1 } else { 0 };
+        self.odd_offset = if self.sync_cr & ODD_FLD == 0 { 1 } else { 0 };
         self.vis = 0;
         self.vs = true;
         if self.odd_offset == 0 {
@@ -241,11 +251,16 @@ impl Utvfc {
         self.lines += 1;
         self.wbuf ^= 1;
         self.aar = self.start;
-        self.iar = self.start;
-        if self.creg & VS == 0 {
+        // The control register is synchronized at Switch.
+        let prev = self.sync_cr;
+        self.sync_cr = self.creg;
+        if self.sync_cr & VS != 0 && prev & VS == 0 {
+            self.vertical_sync();
+        }
+        if self.sync_cr & VS == 0 {
             self.vs = false;
         }
-        if !self.vs && self.creg & BLANK == 0 {
+        if !self.vs && self.sync_cr & BLANK == 0 {
             self.render(disp);
         }
         self.bit = self.next_bit();
@@ -290,7 +305,7 @@ impl Utvfc {
         let w = self.fb.width;
         self.fb.pixels[y * w..y * w + x0].fill(BLACK);
         self.fb.pixels[y * w + x0 + n * 4..(y + 1) * w].fill(BLACK);
-        self.fb.draw_words(y, x0, &words, self.creg & BLACK_BG != 0);
+        self.fb.draw_words(y, x0, &words, self.sync_cr & BLACK_BG != 0);
     }
 
     // ---- keyboard microcomputer ----
@@ -381,20 +396,16 @@ impl Controller for Utvfc {
         match reg {
             0 => self.write_creg(v, 1),
             1 => {
-                self.start = (v >> 6) as u8;
-                if v & 0x4000 == 0 {
-                    self.force_aar = true;
-                }
-                if v & 0x8000 == 0 {
-                    self.iar = self.start;
-                }
+                self.start = (((v >> 8) & 0x3f) << 2) as u8;
+                self.force_aar = v & 0x4000 == 0;
+                self.force_iar = v & 0x8000 == 0;
                 self.reschedule();
             }
             2 => {
                 self.hcram[self.aar as usize] = (v & 0xf) as u8;
                 self.reschedule();
             }
-            3 => self.iar = self.start,
+            3 => self.iar = self.start >> 2,
             4 => self.cursor_cc = v,
             6 => {
                 let line = ((self.cursor_cc >> 11) & 31) as usize;
