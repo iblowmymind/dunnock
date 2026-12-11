@@ -1,7 +1,7 @@
 //! The macOS menu bar: the same commands as the in-window menu, in the
 //! system menu bar where Mac applications keep them.
 
-use super::window::MenuAction;
+use super::session::MenuAction;
 use crate::config::BootDevice;
 use crate::machine::{self, Model};
 use muda::accelerator::{Accelerator, Code, Modifiers};
@@ -23,10 +23,18 @@ pub struct MenuState {
     pub scanner: Option<Option<String>>,
 }
 
+impl MenuState {
+    /// No machine window is active: the manager's own commands.
+    pub fn idle(model: Model) -> MenuState {
+        MenuState { has_machine: false, running: false, model, boot: BootDevice::Default, floppy: None, hard_disk: None, write_protect: false, fullscreen: false, scanner: None }
+    }
+}
+
 pub struct NativeMenu {
     _menu: Menu,
     actions: HashMap<MenuId, MenuAction>,
     start: MenuItem,
+    machine_items: Vec<MenuItem>,
     boot: Vec<(BootDevice, CheckMenuItem)>,
     floppy_label: MenuItem,
     floppy_unload: MenuItem,
@@ -56,8 +64,11 @@ impl NativeMenu {
         let quit = item(&mut actions, "Quit Dunnock", MenuAction::Exit, cmd(Code::KeyQ));
         let app = Submenu::with_items("Dunnock", true, &[&about, &PredefinedMenuItem::separator(), &PredefinedMenuItem::hide(None), &PredefinedMenuItem::hide_others(None), &PredefinedMenuItem::show_all(None), &PredefinedMenuItem::separator(), &quit]).ok()?;
 
+        let new_machine = item(&mut actions, "New Machine…", MenuAction::NewMachine, cmd(Code::KeyN));
+        let manager = item(&mut actions, "Show Manager", MenuAction::ShowManager, cmd(Code::Digit0));
         let start = item(&mut actions, "Start", MenuAction::StartStop, None);
         let reset = item(&mut actions, "Reset", MenuAction::Reset, None);
+        let power_off = item(&mut actions, "Power Off", MenuAction::PowerOff, None);
         let boot_menu = Submenu::new("Alternate Boot", true);
         let mut boot = Vec::new();
         for b in BootDevice::ALL {
@@ -81,14 +92,14 @@ impl NativeMenu {
         let scan_place = item(&mut actions, "Place Page...", MenuAction::ScanPlace, None);
         let scan_remove = item(&mut actions, "Remove Page", MenuAction::ScanRemove, None);
         let scanner = Submenu::with_items("Scanner", false, &[&scan_label, &scan_place, &scan_remove]).ok()?;
-        let config = item(&mut actions, "Configuration...", MenuAction::Configuration, cmd(Code::Comma));
+        let config = item(&mut actions, "Settings…", MenuAction::Configuration, cmd(Code::Comma));
         let fullscreen = CheckMenuItem::new("Full Screen", true, false, None);
         actions.insert(fullscreen.id().clone(), MenuAction::FullScreen);
         let shot = item(&mut actions, "Save Screenshot", MenuAction::Screenshot, None);
         let file = Submenu::with_items(
-            "File",
+            "Machine",
             true,
-            &[&start, &reset, &boot_menu, &PredefinedMenuItem::separator(), &floppy, &disk, &scanner, &PredefinedMenuItem::separator(), &config, &fullscreen, &shot],
+            &[&new_machine, &manager, &PredefinedMenuItem::separator(), &start, &reset, &power_off, &boot_menu, &PredefinedMenuItem::separator(), &floppy, &disk, &scanner, &PredefinedMenuItem::separator(), &config, &fullscreen, &shot],
         )
         .ok()?;
 
@@ -102,6 +113,7 @@ impl NativeMenu {
             _menu: menu,
             actions,
             start,
+            machine_items: vec![reset, power_off, floppy_load, disk_load, shot],
             boot,
             floppy_label,
             floppy_unload,
@@ -122,8 +134,10 @@ impl NativeMenu {
         if self.state.as_ref() == Some(&s) {
             return;
         }
-        self.start.set_text(if s.running { "Stop" } else { "Start" });
-        self.start.set_enabled(s.has_machine);
+        self.start.set_text(if !s.has_machine { "Start" } else if s.running { "Pause" } else { "Resume" });
+        for i in &self.machine_items {
+            i.set_enabled(s.has_machine);
+        }
         for (b, c) in &self.boot {
             c.set_checked(*b == s.boot);
             c.set_enabled(s.model == Model::Dandelion || !b.dandelion_only());

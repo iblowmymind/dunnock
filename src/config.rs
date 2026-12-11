@@ -410,8 +410,10 @@ const XEROX_EPOCH_OFFSET: i64 = 2_177_452_800;
 
 #[derive(Clone, Debug)]
 pub struct Config {
-    // [system]
+    // [machine] (older files: [system])
     pub model: Model,
+    /// The machine's name in the manager (empty: the model's label).
+    pub name: String,
     /// 8010 main memory in kilowords (128..768, multiples of 128).  The 6085's
     /// memory size is part of its system configuration (`daybreak`).
     pub memory_kw: usize,
@@ -477,6 +479,11 @@ pub struct Config {
     /// 6085: boot ROM image overriding the default in the ROM directory.
     pub boot_rom: Option<PathBuf>,
 
+    /// Settings of machines without a typed section of their own, as text
+    /// keyed `section.key` (the [dorado] and [dolphin] sections); the
+    /// machine modules parse them.
+    pub options: std::collections::BTreeMap<String, String>,
+
     /// Not stored: extra 6085 keys held down at power-on (scan codes).
     pub boot_keys: Vec<u8>,
     /// Not stored: the file this configuration was loaded from / saves to.
@@ -487,6 +494,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             model: Model::Dandelion,
+            name: String::new(),
             memory_kw: 768,
             host_id: 0x0000_aa01_2345,
             throttle: true,
@@ -513,6 +521,7 @@ impl Default for Config {
             installed_memory: None,
             eeprom: None,
             boot_rom: None,
+            options: Default::default(),
             boot_keys: Vec::new(),
             path: None,
         }
@@ -580,6 +589,16 @@ pub fn format_host_id(id: u64) -> String {
     (0..6).map(|i| format!("{:02x}", (id >> ((5 - i) * 8)) as u8)).collect::<Vec<_>>().join(":")
 }
 
+/// `p` relative to `dir` when it lies inside it, else `p` unchanged.
+pub fn relative_to(p: &Path, dir: Option<&Path>) -> PathBuf {
+    let Some(dir) = dir else { return p.to_path_buf() };
+    let abs = |q: &Path| std::path::absolute(q).unwrap_or_else(|_| q.to_path_buf());
+    match abs(p).strip_prefix(abs(dir)) {
+        Ok(r) if !r.as_os_str().is_empty() => r.to_path_buf(),
+        _ => p.to_path_buf(),
+    }
+}
+
 fn parse_bool(v: &str) -> Option<bool> {
     match v.to_ascii_lowercase().as_str() {
         "true" | "yes" | "on" | "1" => Some(true),
@@ -637,6 +656,7 @@ impl Config {
                 warnings.push(format!("{} line {}: {e}", path.display(), n + 1));
             }
         }
+        cfg.resolve_paths();
         (cfg, warnings)
     }
 
@@ -646,8 +666,15 @@ impl Config {
         let key_l = key.to_ascii_lowercase().replace('-', "_");
         let bad = || format!("bad value '{v}' for {section}.{key}");
         let path = |v: &str| if v.is_empty() { None } else { Some(PathBuf::from(v)) };
+        let section = if section == "machine" { "system" } else { section };
+        // Values may be quoted, TOML style.
+        let v = v.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(v);
         match (section, key_l.as_str()) {
             ("system", "type") => self.model = Model::from_name(v).ok_or_else(bad)?,
+            ("system", "name") => self.name = v.to_string(),
+            ("dorado" | "dolphin", k) => {
+                self.options.insert(format!("{section}.{k}"), v.to_string());
+            }
             ("system", "memory") => {
                 let kw: usize = v.trim_end_matches(|c: char| c.is_alphabetic()).trim().parse().map_err(|_| bad())?;
                 if kw == 0 || kw > MAX_MEMORY_KW || kw % 128 != 0 {
@@ -727,9 +754,11 @@ impl Config {
     /// The configuration file text.
     pub fn to_text(&self) -> String {
         let mut s = String::new();
-        let p = |p: &Option<PathBuf>| p.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
-        let _ = writeln!(s, "# Dunnock configuration");
-        let _ = writeln!(s, "\n[system]");
+        let dir = self.dir();
+        let p = |p: &Option<PathBuf>| p.as_ref().map(|p| relative_to(p, dir.as_deref()).display().to_string()).unwrap_or_default();
+        let _ = writeln!(s, "# Dunnock machine configuration. Paths are relative to this file.");
+        let _ = writeln!(s, "\n[machine]");
+        let _ = writeln!(s, "name = {}", self.name);
         let _ = writeln!(s, "type = {}", self.model.key());
         let _ = writeln!(s, "memory = {}", self.memory_kw);
         let _ = writeln!(s, "host_id = {}", format_host_id(self.host_id));
@@ -776,7 +805,48 @@ impl Config {
             self.installed_memory.and_then(crate::machine::daybreak::sysconfig::memory_key).unwrap_or("auto")
         );
         self.daybreak.write(&mut s);
+        let mut last = "";
+        for (k, v) in &self.options {
+            let Some((sec, key)) = k.split_once('.') else { continue };
+            if sec != last {
+                let _ = writeln!(s, "\n[{sec}]");
+                last = sec;
+            }
+            let _ = writeln!(s, "{key} = {v}");
+        }
         s
+    }
+
+    /// The folder holding the configuration file, which relative paths in
+    /// it are taken from.
+    pub fn dir(&self) -> Option<PathBuf> {
+        let d = self.path.as_ref()?.parent()?;
+        Some(if d.as_os_str().is_empty() { PathBuf::from(".") } else { d.to_path_buf() })
+    }
+
+    /// Make the file's relative paths absolute: relative to the file's own
+    /// folder, or (configurations written before machine folders, where
+    /// that finds nothing) to the current directory.
+    fn resolve_paths(&mut self) {
+        let Some(dir) = self.dir() else { return };
+        for p in [&mut self.hard_disk, &mut self.floppy, &mut self.eeprom, &mut self.boot_rom].into_iter().flatten() {
+            if p.is_relative() {
+                let joined = dir.join(&*p);
+                if joined.exists() || !p.exists() {
+                    *p = joined;
+                }
+            }
+        }
+    }
+
+    /// A machine-specific setting (`section.key`), if set.
+    pub fn option(&self, key: &str) -> Option<&str> {
+        self.options.get(key).map(String::as_str)
+    }
+
+    /// The machine's name, or its model's when it has none.
+    pub fn display_name(&self) -> String {
+        if self.name.trim().is_empty() { self.model.label().to_string() } else { self.name.clone() }
     }
 
     /// Write the configuration back to the file it came from (or `path`).
@@ -787,7 +857,11 @@ impl Config {
                 std::fs::create_dir_all(dir)?;
             }
         }
-        std::fs::write(&path, self.to_text())
+        // Paths are written relative to the file being written.
+        let text = Config { path: Some(path.clone()), ..self.clone() }.to_text();
+        let tmp = path.with_extension("cfg.tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, &path)
     }
 
     /// Seconds since the Xerox epoch (1901-01-01) for the TOD clock at

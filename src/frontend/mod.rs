@@ -9,4 +9,14 @@ mod macmenu;
 #[cfg(feature = "gui")]
 pub mod printdlg;
 #[cfg(feature = "gui")]
+pub mod icons;
+#[cfg(feature = "gui")]
+pub mod session;
+#[cfg(feature = "gui")]
+pub mod settings;
+#[cfg(feature = "gui")]
+pub mod style;
+#[cfg(feature = "gui")]
+pub mod widgets;
+#[cfg(feature = "gui")]
 pub mod window;

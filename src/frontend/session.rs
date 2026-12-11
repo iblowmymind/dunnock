@@ -1,0 +1,950 @@
+//! A running machine: the machine itself, the thread that runs it, and its
+//! window. Closing the window hides it while the machine keeps running;
+//! the manager's Show brings it back and Power Off ends the session.
+
+use super::settings::Page;
+use super::{style, widgets};
+use crate::config::{BootDevice, Config, DateTime};
+use crate::frontend::console;
+use crate::input::{Key, MouseButton};
+use crate::machine::daybreak::sysconfig;
+use crate::machine::{self, Machine, Model};
+use eframe::egui;
+use egui_file_dialog::FileDialog;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// On macOS the menu lives in the system menu bar.
+pub const NATIVE_MENU: bool = cfg!(target_os = "macos");
+
+/// The status bar's height in a machine's window.
+const STATUS_BAR_HEIGHT: f32 = 24.0;
+
+/// The in-window menu bar's height (none where the menu is the system's).
+fn menu_bar_height(ctx: &egui::Context) -> f32 {
+    if NATIVE_MENU {
+        0.0
+    } else {
+        let style = ctx.global_style();
+        style.spacing.interact_size.y + egui::Frame::side_top_panel(&style).inner_margin.sum().y
+    }
+}
+
+/// The machine and its run state, shared with the runner thread. The UI
+/// takes the machine for the length of a frame and puts it back; between
+/// frames the runner runs it, so it keeps running when its window gets no
+/// frames (hidden, minimised or covered).
+struct Core {
+    machine: Option<Box<dyn Machine>>,
+    running: bool,
+    throttle: bool,
+    /// Set by the UI when the timing should start afresh (new machine, start).
+    restart_timing: bool,
+    last_tick: Instant,
+    speed: f64,
+    speed_window: (Instant, u64),
+    stop: bool,
+    /// Set when the machine's emulation panicked: the message, for the UI.
+    crashed: Option<String>,
+}
+
+/// Lock the core even if a thread panicked while holding it: the state it
+/// guards stays usable (a crashed machine is dropped, not used again).
+fn lock(core: &Mutex<Core>) -> std::sync::MutexGuard<'_, Core> {
+    core.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn panic_text(e: &(dyn std::any::Any + Send)) -> String {
+    e.downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| e.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown error".into())
+}
+
+/// The runner thread: runs the machine in real time (or flat out).
+fn runner(core: Arc<Mutex<Core>>, beep: Arc<AtomicU32>) {
+    loop {
+        let throttle;
+        {
+            let mut g = lock(&core);
+            if g.stop {
+                return;
+            }
+            let now = Instant::now();
+            if g.restart_timing {
+                g.restart_timing = false;
+                g.last_tick = now;
+                g.speed_window = (now, g.machine.as_ref().map(|m| m.now_ns()).unwrap_or(0));
+            }
+            throttle = g.throttle;
+            let running = g.running;
+            if running && g.machine.is_none() {
+                // The UI has the machine for a frame: the time it holds it
+                // is run when it comes back.
+                drop(g);
+                std::thread::sleep(Duration::from_micros(200));
+                continue;
+            }
+            let real = now.duration_since(g.last_tick).min(Duration::from_millis(100));
+            g.last_tick = now;
+            let (t0, ns0) = g.speed_window;
+            if let (true, Some(m)) = (running, g.machine.as_mut()) {
+                let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if throttle {
+                        m.run_for(real.as_nanos() as u64);
+                    } else {
+                        let budget = Instant::now() + Duration::from_millis(10);
+                        while Instant::now() < budget {
+                            m.run_for(2_000_000);
+                        }
+                    }
+                }));
+                if let Err(e) = ran {
+                    // The machine's state can't be trusted any more: drop it
+                    // (its disks were last saved at the previous flush).
+                    g.crashed = Some(panic_text(e.as_ref()));
+                    g.machine = None;
+                    g.running = false;
+                    beep.store(0f32.to_bits(), Ordering::Relaxed);
+                    continue;
+                }
+                let m = g.machine.as_mut().unwrap();
+                beep.store((m.beeper().unwrap_or(0.0) as f32).to_bits(), Ordering::Relaxed);
+                let dt = t0.elapsed().as_secs_f64();
+                if dt >= 1.0 {
+                    let ns = m.now_ns();
+                    g.speed = ns.saturating_sub(ns0) as f64 / 1e9 / dt;
+                    g.speed_window = (Instant::now(), ns);
+                }
+            } else {
+                beep.store(0f32.to_bits(), Ordering::Relaxed);
+            }
+        }
+        // Let the UI in; in real time, wake about every millisecond.
+        std::thread::sleep(if throttle { Duration::from_millis(1) } else { Duration::from_micros(50) });
+    }
+}
+
+/// A menu command (from a machine window's menu bar or the macOS menu bar).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum MenuAction {
+    StartStop,
+    Reset,
+    PowerOff,
+    Boot(BootDevice),
+    FloppyLoad,
+    FloppyUnload,
+    FloppyWriteProtect,
+    DiskLoad,
+    DiskNew(&'static str),
+    DiskUnload,
+    Configuration,
+    FullScreen,
+    Scale(u32),
+    Screenshot,
+    ShowManager,
+    NewMachine,
+    Exit,
+    Keyboard,
+    About,
+    ScanPlace,
+    ScanRemove,
+}
+
+/// What a session asks of the manager.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Request {
+    Settings(Page),
+    ShowManager,
+    NewMachine,
+    PowerOff,
+    About,
+    Quit,
+}
+
+/// What a file dialog was opened for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pick {
+    Floppy,
+    RigidLoad,
+    RigidNew(&'static str),
+    ScanPage,
+    Screenshot,
+}
+
+type Confirm = Box<dyn FnOnce(&mut Session)>;
+
+pub struct Session {
+    /// The library machine this is (its id).
+    pub id: String,
+    pub cfg: Config,
+    /// The window is open (closing it only hides it).
+    pub visible: bool,
+    /// Running, not paused.
+    pub running: bool,
+    pub error: Option<String>,
+    /// The machine's picture, shared with the manager's preview.
+    pub texture: Option<egui::TextureHandle>,
+    /// The configuration was changed from the window (media) and saved.
+    pub config_changed: bool,
+    /// The window had the focus last frame.
+    pub focused: bool,
+    /// Requests for the manager, taken each frame.
+    pub requests: Vec<Request>,
+    pub beep: Arc<AtomicU32>,
+    machine: Option<Box<dyn Machine>>,
+    core: Arc<Mutex<Core>>,
+    runner: Option<std::thread::JoinHandle<()>>,
+    message: Option<(String, Instant)>,
+    phosphor: Vec<f32>,
+    last_frame: u64,
+    speed: f64,
+    captured: bool,
+    mods: egui::Modifiers,
+    fullscreen: bool,
+    /// The display size the window was last fitted to.
+    fitted: Option<(usize, usize, u32)>,
+    dialog: FileDialog,
+    pick: Option<Pick>,
+    confirm: Option<(String, Confirm)>,
+    keyboard_open: bool,
+    /// Ask the window to come to the front at the next frame.
+    raise: bool,
+    /// The picture a screenshot dialog is open for.
+    shot: Option<Vec<u8>>,
+    /// The menu bar's height, for sizing the window to the picture.
+    menu_height: f32,
+}
+
+impl Session {
+    /// Power on the machine `cfg` describes, running.
+    pub fn start(id: String, cfg: Config) -> Session {
+        let beep = Arc::new(AtomicU32::new(0));
+        let core = Arc::new(Mutex::new(Core {
+            machine: None,
+            running: false,
+            throttle: cfg.throttle,
+            restart_timing: true,
+            last_tick: Instant::now(),
+            speed: 0.0,
+            speed_window: (Instant::now(), 0),
+            stop: false,
+            crashed: None,
+        }));
+        let runner = {
+            let (core, beep) = (core.clone(), beep.clone());
+            std::thread::Builder::new().name(format!("machine {id}")).spawn(move || runner(core, beep)).ok()
+        };
+        let mut s = Session {
+            id,
+            cfg,
+            visible: true,
+            running: true,
+            error: None,
+            texture: None,
+            config_changed: false,
+            focused: false,
+            requests: Vec::new(),
+            beep,
+            machine: None,
+            core,
+            runner,
+            message: None,
+            phosphor: Vec::new(),
+            last_frame: u64::MAX,
+            speed: 0.0,
+            captured: false,
+            mods: egui::Modifiers::NONE,
+            fullscreen: false,
+            fitted: None,
+            dialog: FileDialog::new(),
+            pick: None,
+            confirm: None,
+            keyboard_open: false,
+            raise: true,
+            shot: None,
+            menu_height: if NATIVE_MENU { 0.0 } else { 24.0 },
+        };
+        s.power_on();
+        s
+    }
+
+    pub fn name(&self) -> String {
+        self.cfg.display_name()
+    }
+
+    /// (Re)create the machine from the configuration: a power cycle.
+    fn power_on(&mut self) {
+        let old = self.machine.take().or_else(|| lock(&self.core).machine.take());
+        if let Some(mut m) = old {
+            m.shutdown();
+        }
+        match machine::create(&self.cfg) {
+            Ok(m) => {
+                self.machine = Some(m);
+                self.error = None;
+            }
+            Err(e) => {
+                self.running = false;
+                self.error = Some(e.to_string());
+            }
+        }
+        lock(&self.core).restart_timing = true;
+        self.last_frame = u64::MAX;
+        self.fitted = None;
+    }
+
+    /// Run `f` on the machine wherever it is (held for the frame, or with
+    /// the runner).
+    fn with_machine<R>(&mut self, f: impl FnOnce(&mut dyn Machine) -> R) -> Option<R> {
+        if let Some(m) = self.machine.as_mut() {
+            return Some(f(m.as_mut()));
+        }
+        let mut g = lock(&self.core);
+        g.machine.as_mut().map(|m| f(m.as_mut()))
+    }
+
+    /// Stop the machine for good: save its disks and end its thread.
+    pub fn power_off(&mut self) {
+        self.with_machine(|m| m.shutdown());
+        {
+            let mut g = lock(&self.core);
+            g.stop = true;
+            g.machine = None;
+        }
+        self.machine = None;
+        if let Some(t) = self.runner.take() {
+            let _ = t.join();
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.power_on();
+    }
+
+    pub fn set_running(&mut self, on: bool) {
+        if self.machine.is_some() || lock(&self.core).machine.is_some() {
+            self.running = on;
+            lock(&self.core).restart_timing = true;
+        }
+    }
+
+    /// The emulated speed, as a fraction of the real machine's.
+    pub fn speed(&self) -> f64 {
+        self.speed
+    }
+
+    /// Bring the window up (or back).
+    pub fn show(&mut self) {
+        self.visible = true;
+        self.raise = true;
+    }
+
+    /// New settings from the Settings window: what can change now does;
+    /// the rest waits for a reset. Returns whether a reset is needed.
+    pub fn apply_settings(&mut self, cfg: Config) -> bool {
+        let restart = super::settings::needs_restart(&self.cfg, &cfg);
+        let floppy_changed = cfg.floppy != self.cfg.floppy;
+        self.fitted = None;
+        self.cfg = cfg;
+        if floppy_changed {
+            let f = self.cfg.floppy.clone();
+            if let Some(Err(e)) = self.with_machine(|m| m.insert_floppy(f.as_deref())) {
+                self.note(format!("Cannot load the floppy: {e}"));
+            }
+        }
+        if restart {
+            self.note("Changes take effect when the machine is reset");
+        }
+        restart
+    }
+
+    fn note(&mut self, msg: impl Into<String>) {
+        self.message = Some((msg.into(), Instant::now()));
+    }
+
+    fn save_config(&mut self) {
+        match self.cfg.save(None) {
+            Ok(()) => self.config_changed = true,
+            Err(e) => self.note(format!("Could not save the configuration: {e}")),
+        }
+    }
+
+    /// A command from the control console (stdin).
+    pub fn console(&mut self, c: console::Command) {
+        match c {
+            console::Command::Reset => self.power_on(),
+            c => {
+                self.with_machine(|m| console::apply(m, c));
+            }
+        }
+    }
+
+    // ---- Each frame ----
+
+    /// Take the machine from its runner for this frame and bring the
+    /// picture up to date. Call before `ui`, and `end_frame` after.
+    pub fn begin_frame(&mut self, ctx: &egui::Context) {
+        {
+            let mut g = lock(&self.core);
+            if self.machine.is_none() {
+                self.machine = g.machine.take();
+            }
+            self.speed = g.speed;
+            if let Some(e) = g.crashed.take() {
+                self.running = false;
+                self.error = Some(format!("The emulation stopped with an internal error: {e}. Power the machine on again to restart it."));
+            }
+        }
+        let frame = self.machine.as_ref().map(|m| m.now_ns() / 16_000_000).unwrap_or(0);
+        if frame != self.last_frame || self.texture.is_none() {
+            self.last_frame = frame;
+            if let Some(m) = self.machine.as_mut() {
+                m.refresh_display();
+            }
+            self.update_texture(ctx);
+        }
+    }
+
+    pub fn end_frame(&mut self) {
+        let mut g = lock(&self.core);
+        if g.machine.is_none() {
+            g.machine = self.machine.take();
+        }
+        g.running = self.running;
+        g.throttle = self.cfg.throttle;
+    }
+
+    fn update_texture(&mut self, ctx: &egui::Context) {
+        let Some(m) = self.machine.as_ref() else { return };
+        let fb = m.framebuffer();
+        let n = fb.width * fb.height;
+        let mut rgba = Vec::with_capacity(n * 4);
+        if self.cfg.slow_phosphor {
+            if self.phosphor.len() != n {
+                self.phosphor = vec![0.0; n];
+            }
+            for (p, &px) in self.phosphor.iter_mut().zip(&fb.pixels) {
+                let v = (px & 0xff) as f32;
+                *p = if v >= *p { v } else { *p * 0.55 + v * 0.45 };
+                let b = *p as u8;
+                rgba.extend_from_slice(&[b, b, b, 255]);
+            }
+        } else {
+            for &px in &fb.pixels {
+                rgba.extend_from_slice(&[(px >> 16) as u8, (px >> 8) as u8, px as u8, 255]);
+            }
+        }
+        let img = egui::ColorImage::from_rgba_unmultiplied([fb.width, fb.height], &rgba);
+        match &mut self.texture {
+            Some(t) => t.set(img, egui::TextureOptions::NEAREST),
+            None => self.texture = Some(ctx.load_texture(format!("screen-{}", self.id), img, egui::TextureOptions::NEAREST)),
+        }
+    }
+
+    /// The window's size for the picture at the configured scale.
+    fn fit_size(&self) -> egui::Vec2 {
+        let (w, h) = self.machine.as_ref().map(|m| (m.framebuffer().width, m.framebuffer().height)).unwrap_or((1024, 808));
+        let s = self.cfg.display_scale.max(1) as f32;
+        egui::vec2(w as f32 * s, h as f32 * s + self.menu_height + STATUS_BAR_HEIGHT)
+    }
+
+    /// Draw the machine's window, if it is open.
+    pub fn ui(&mut self, ctx: &egui::Context) {
+        if !self.visible {
+            return;
+        }
+        self.menu_height = menu_bar_height(ctx);
+        let vid = egui::ViewportId::from_hash_of(("machine", &self.id));
+        let title = format!("{} – Dunnock", self.name());
+        let builder = egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_inner_size(self.fit_size())
+            .with_min_inner_size([480.0, 360.0]);
+        ctx.show_viewport_immediate(vid, builder, |root, _| self.window(root));
+    }
+
+    fn window(&mut self, root: &mut egui::Ui) {
+        let ctx = root.ctx().clone();
+        if std::mem::take(&mut self.raise) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        if ctx.input(|i| i.viewport().close_requested()) {
+            // Hidden, still running.
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if self.captured {
+                self.set_capture(&ctx, false);
+            }
+            self.visible = false;
+            return;
+        }
+        self.focused = ctx.input(|i| i.focused);
+        self.input(&ctx);
+        self.dialog.update(&ctx);
+        if let Some(path) = self.dialog.take_picked() {
+            if let Some(p) = self.pick.take() {
+                self.picked(p, path);
+            }
+        }
+
+        if !self.fullscreen {
+            if !NATIVE_MENU {
+                egui::Panel::top("menu").show(root, |ui| self.menu_bar(ui, &ctx));
+            }
+            egui::Panel::bottom("status").exact_size(STATUS_BAR_HEIGHT).show(root, |ui| self.status_bar(ui));
+            // Fit the window to the picture whenever its size or the
+            // scale changes (the guest can switch display sizes).
+            if let Some(m) = &self.machine {
+                let fb = m.framebuffer();
+                let key = (fb.width, fb.height, self.cfg.display_scale);
+                if self.fitted != Some(key) {
+                    if self.fitted.is_some() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(self.fit_size()));
+                    }
+                    self.fitted = Some(key);
+                }
+            }
+        }
+
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(egui::Color32::BLACK)).show(root, |ui| {
+            let avail = ui.available_size();
+            if let (Some(tex), None) = (&self.texture, &self.error) {
+                let ts = tex.size_vec2();
+                let size = if self.fullscreen && self.cfg.fullscreen_stretch {
+                    avail
+                } else {
+                    let s = (avail.x / ts.x).min(avail.y / ts.y);
+                    // Whole-number scaling, up to the configured scale (a
+                    // window a pixel or two short still gets it).
+                    let want = self.cfg.display_scale.max(1) as f32;
+                    let s = if self.fullscreen || s < 1.0 { s } else if s + 0.02 >= want { want } else { s.floor().max(1.0) };
+                    ts * s
+                };
+                let resp = ui.centered_and_justified(|ui| ui.add(egui::Image::new((tex.id(), size)).sense(egui::Sense::click()))).inner;
+                if resp.clicked() && !self.captured && self.running {
+                    self.set_capture(&ctx, true);
+                }
+            } else if let Some(e) = &self.error {
+                ui.centered_and_justified(|ui| ui.label(egui::RichText::new(format!("The machine cannot start: {e}")).color(egui::Color32::WHITE)));
+            }
+        });
+
+        if let Some((msg, _)) = &self.confirm {
+            let msg = msg.clone();
+            let mut open = true;
+            let mut answer = None;
+            widgets::dialog("Dunnock", &mut open).show(&ctx, |ui| {
+                ui.set_max_width(360.0);
+                ui.label(msg);
+                ui.add_space(style::PAD);
+                answer = widgets::dialog_buttons(ui, "Continue", true, false);
+            });
+            if !open {
+                answer = Some(false);
+            }
+            if let Some(a) = answer {
+                let (_, f) = self.confirm.take().unwrap();
+                if a {
+                    f(self);
+                }
+            }
+        }
+        if self.keyboard_open {
+            super::keyboard::window(&ctx, &mut self.keyboard_open, self.cfg.model);
+        }
+        if self.fullscreen && !self.captured && ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+            self.fullscreen = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_centered(|ui| {
+            let on = self.machine.is_some() && self.error.is_none();
+            let running = on && self.running;
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(10., 12.), egui::Sense::hover());
+            super::icons::paint(
+                ui.painter(),
+                if running { super::icons::Icon::Play } else { super::icons::Icon::Pause },
+                rect.center(),
+                10.,
+                if running { ui.visuals().text_color() } else { style::tally(ui.visuals(), false) },
+            );
+            if running {
+                ui.label(format!("{:.0}%", self.speed * 100.0));
+            }
+            // What the machine says: its error, or the 8010's maintenance
+            // panel (the 6085 shows its codes on the display instead).
+            let status = if let Some(e) = &self.error {
+                e.clone()
+            } else if !on {
+                "Powered off".into()
+            } else if self.cfg.model == Model::Dandelion {
+                let mp = self.machine.as_ref().and_then(|m| m.mp_code());
+                mp.map(|v| format!("MP {v:04}")).unwrap_or_else(|| "MP ----".into())
+            } else if !self.running {
+                "Paused".into()
+            } else {
+                String::new()
+            };
+            ui.add(egui::Label::new(status).truncate());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let note = self.message.as_ref().filter(|(_, t)| t.elapsed() < Duration::from_secs(8));
+                if let Some((msg, t)) = note {
+                    widgets::quiet(ui, msg.clone());
+                    ui.ctx().request_repaint_after(Duration::from_secs(8).saturating_sub(t.elapsed()));
+                } else if self.captured {
+                    let release = if cfg!(target_os = "macos") { "⌘⌥" } else { "Ctrl+Alt" };
+                    widgets::quiet(ui, format!("Mouse captured, {release} to release"));
+                } else if on {
+                    widgets::quiet(ui, "Click to capture the mouse");
+                }
+            });
+        });
+    }
+
+    fn set_capture(&mut self, ctx: &egui::Context, on: bool) {
+        self.captured = on;
+        // macOS can only lock the pointer, not confine it; movement
+        // arrives as raw deltas either way.
+        let grab = if cfg!(target_os = "macos") { egui::CursorGrab::Locked } else { egui::CursorGrab::Confined };
+        ctx.send_viewport_cmd(egui::ViewportCommand::CursorGrab(if on { grab } else { egui::CursorGrab::None }));
+        ctx.send_viewport_cmd(egui::ViewportCommand::CursorVisible(!on));
+    }
+
+    fn input(&mut self, ctx: &egui::Context) {
+        if self.confirm.is_some() || *self.dialog.state() == egui_file_dialog::DialogState::Open {
+            return;
+        }
+        let (events, mods) = ctx.input(|i| (i.events.clone(), i.modifiers));
+        let captured = self.captured;
+        // Ctrl+Alt (Cmd+Alt on macOS) lets go of the mouse.
+        let chord = |m: &egui::Modifiers| m.alt && (m.ctrl || m.mac_cmd);
+        let release = chord(&mods) && !chord(&self.mods) && captured;
+        self.mods = mods;
+        let Some(m) = self.machine.as_mut() else { return };
+        for e in events {
+            match e {
+                egui::Event::Key { key, physical_key, pressed, repeat, .. } => {
+                    if repeat {
+                        continue;
+                    }
+                    if let Some(k) = map_key(physical_key.unwrap_or(key)) {
+                        m.key(k, pressed);
+                    }
+                }
+                egui::Event::MouseMoved(d) if captured => {
+                    m.mouse_move(d.x.round() as i32, d.y.round() as i32);
+                }
+                egui::Event::PointerButton { button, pressed, .. } if captured => {
+                    let b = match button {
+                        egui::PointerButton::Primary => MouseButton::Left,
+                        egui::PointerButton::Secondary => MouseButton::Right,
+                        egui::PointerButton::Middle => MouseButton::Middle,
+                        _ => continue,
+                    };
+                    m.mouse_button(b, pressed);
+                }
+                _ => {}
+            }
+        }
+        if release {
+            self.set_capture(ctx, false);
+        }
+    }
+
+    // ---- Menus ----
+
+    /// What the macOS menu shows for this machine.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn menu_state(&self) -> super::macmenu::MenuState {
+        super::macmenu::MenuState {
+            has_machine: true,
+            running: self.running,
+            model: self.cfg.model,
+            boot: self.cfg.boot,
+            floppy: self.cfg.floppy.as_ref().map(|p| file_name(p)),
+            hard_disk: self.cfg.hard_disk.as_ref().map(|p| file_name(p)),
+            write_protect: self.cfg.floppy_write_protect,
+            fullscreen: self.fullscreen,
+            scanner: (self.has_scanner()).then(|| crate::scan::page().map(|p| p.name)),
+        }
+    }
+
+    fn has_scanner(&self) -> bool {
+        matches!(self.cfg.model, Model::Daybreak | Model::Duke) && self.cfg.daybreak.laser_option() == sysconfig::LaserOption::Spo
+    }
+
+    /// Carry out a menu command.
+    pub(crate) fn act(&mut self, ctx: &egui::Context, a: MenuAction) {
+        match a {
+            MenuAction::StartStop => self.set_running(!self.running),
+            MenuAction::Reset => self.power_on(),
+            MenuAction::PowerOff => self.requests.push(Request::PowerOff),
+            MenuAction::Boot(b) => {
+                self.cfg.boot = b;
+                self.save_config();
+                self.note(format!("Alternate boot: {} (at the next reset)", b.label()));
+            }
+            MenuAction::FloppyLoad => self.open(Pick::Floppy),
+            MenuAction::FloppyUnload => {
+                self.with_machine(|m| m.insert_floppy(None));
+                self.cfg.floppy = None;
+                self.save_config();
+            }
+            MenuAction::FloppyWriteProtect => {
+                self.cfg.floppy_write_protect = !self.cfg.floppy_write_protect;
+                self.save_config();
+                self.note("Write protection applies to the next floppy loaded");
+            }
+            MenuAction::DiskLoad => self.open(Pick::RigidLoad),
+            MenuAction::DiskNew(key) => self.open(Pick::RigidNew(key)),
+            MenuAction::DiskUnload => {
+                self.confirm("Removing the rigid disk restarts the machine.", |s| {
+                    s.cfg.hard_disk = None;
+                    s.save_config();
+                    s.power_on();
+                });
+            }
+            MenuAction::Configuration => self.requests.push(Request::Settings(Page::General)),
+            MenuAction::FullScreen => {
+                self.fullscreen = !self.fullscreen;
+                ctx.send_viewport_cmd_to(egui::ViewportId::from_hash_of(("machine", &self.id)), egui::ViewportCommand::Fullscreen(self.fullscreen));
+            }
+            MenuAction::Scale(s) => {
+                self.cfg.display_scale = s;
+                self.save_config();
+            }
+            MenuAction::Screenshot => self.open(Pick::Screenshot),
+            MenuAction::ShowManager => self.requests.push(Request::ShowManager),
+            MenuAction::NewMachine => self.requests.push(Request::NewMachine),
+            MenuAction::Exit => self.requests.push(Request::Quit),
+            MenuAction::Keyboard => self.keyboard_open = true,
+            MenuAction::About => self.requests.push(Request::About),
+            MenuAction::ScanPlace => self.open(Pick::ScanPage),
+            MenuAction::ScanRemove => {
+                crate::scan::place(None);
+                self.note("Scanner glass cleared");
+            }
+        }
+    }
+
+    fn open(&mut self, pick: Pick) {
+        self.pick = Some(pick);
+        let folder = self.cfg.dir().unwrap_or_else(|| PathBuf::from("."));
+        match pick {
+            Pick::RigidNew(_) => {
+                let disks = folder.join("disks");
+                let _ = std::fs::create_dir_all(&disks);
+                self.dialog = FileDialog::new().title("New Rigid Disk").initial_directory(disks).default_file_name("disk.rd");
+                self.dialog.save_file();
+            }
+            Pick::Screenshot => {
+                let name = format!("{}-{}.png", crate::library::slug(&self.name()), DateTime::now().to_string().replace([' ', ':'], "-"));
+                self.dialog = FileDialog::new().title("Save Screenshot").initial_directory(folder).default_file_name(&name);
+                // The picture is taken now, not when the dialog closes.
+                self.shot = self.machine.as_mut().map(|m| {
+                    m.refresh_display();
+                    m.framebuffer().to_png()
+                });
+                self.dialog.save_file();
+            }
+            _ => {
+                self.dialog = FileDialog::new();
+                self.dialog.pick_file();
+            }
+        }
+    }
+
+    fn confirm(&mut self, msg: &str, f: impl FnOnce(&mut Session) + 'static) {
+        if self.running && self.error.is_none() {
+            self.confirm = Some((msg.to_string(), Box::new(f)));
+        } else {
+            f(self);
+        }
+    }
+
+    fn picked(&mut self, pick: Pick, path: PathBuf) {
+        match pick {
+            Pick::ScanPage => match crate::scan::load(&path) {
+                Ok(p) => {
+                    let (w, h) = p.inches();
+                    self.note(format!("On the scanner: {} ({w:.1} x {h:.1} in)", p.name));
+                    crate::scan::place(Some(p));
+                }
+                Err(e) => self.note(format!("Cannot place {}: {e}", path.display())),
+            },
+            Pick::Floppy => match self.with_machine(|m| m.insert_floppy(Some(&path))).unwrap_or(Ok(())) {
+                Ok(()) => {
+                    self.cfg.floppy = Some(path);
+                    self.save_config();
+                }
+                Err(e) => self.note(format!("Cannot load {}: {e}", path.display())),
+            },
+            Pick::RigidLoad => self.confirm("Changing the rigid disk restarts the machine.", move |s| s.load_rigid(path)),
+            Pick::RigidNew(kind) => match machine::new_disk(self.cfg.model, kind, &path, self.cfg.host_id) {
+                Ok(desc) => {
+                    self.note(format!("Created {}: {desc}", file_name(&path)));
+                    self.confirm("Loading the new rigid disk restarts the machine.", move |s| s.load_rigid(path));
+                }
+                Err(e) => self.note(e),
+            },
+            Pick::Screenshot => match self.shot.take() {
+                Some(png) => match std::fs::write(&path, png) {
+                    Ok(()) => self.note(format!("Saved {}", file_name(&path))),
+                    Err(e) => self.note(format!("Screenshot: {e}")),
+                },
+                None => self.note("There is no picture to save"),
+            },
+        }
+    }
+
+    fn load_rigid(&mut self, path: PathBuf) {
+        self.cfg.hard_disk = Some(path);
+        if matches!(self.cfg.model, Model::Daybreak | Model::Duke) {
+            self.cfg.daybreak.disk_auto = true;
+        }
+        self.save_config();
+        self.power_on();
+    }
+
+    fn menu_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let chosen = std::cell::Cell::new(None);
+        let pick = |ui: &mut egui::Ui, text: &str, enabled: bool, a: MenuAction| {
+            if ui.add_enabled(enabled, egui::Button::new(text)).clicked() {
+                chosen.set(Some(a));
+                ui.close();
+            }
+        };
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("Machine", |ui| {
+                ui.spacing_mut().item_spacing.y = 2.;
+                pick(ui, if self.running { "Pause" } else { "Resume" }, self.error.is_none(), MenuAction::StartStop);
+                pick(ui, "Reset", true, MenuAction::Reset);
+                pick(ui, "Power Off", true, MenuAction::PowerOff);
+                ui.menu_button("Alternate Boot", |ui| {
+                    for b in BootDevice::ALL {
+                        if self.cfg.model != Model::Dandelion && b.dandelion_only() || !matches!(self.cfg.model, Model::Dandelion | Model::Daybreak | Model::Duke) {
+                            continue;
+                        }
+                        if ui.radio(self.cfg.boot == b, b.label()).clicked() {
+                            chosen.set(Some(MenuAction::Boot(b)));
+                            ui.close();
+                        }
+                    }
+                });
+                ui.separator();
+                pick(ui, "Settings…", true, MenuAction::Configuration);
+                pick(ui, "Show Manager", true, MenuAction::ShowManager);
+                pick(ui, "New Machine…", true, MenuAction::NewMachine);
+                ui.separator();
+                pick(ui, "Quit Dunnock", true, MenuAction::Exit);
+            });
+            ui.menu_button("Media", |ui| {
+                ui.spacing_mut().item_spacing.y = 2.;
+                widgets::caption(ui, "Floppy disk");
+                let label = self.cfg.floppy.as_ref().map(|p| file_name(p)).unwrap_or_else(|| "Empty".into());
+                widgets::quiet(ui, label);
+                pick(ui, "Insert Floppy…", true, MenuAction::FloppyLoad);
+                pick(ui, "Eject Floppy", self.cfg.floppy.is_some(), MenuAction::FloppyUnload);
+                let mut wp = self.cfg.floppy_write_protect;
+                if ui.checkbox(&mut wp, "Write Protect").changed() {
+                    chosen.set(Some(MenuAction::FloppyWriteProtect));
+                }
+                ui.separator();
+                widgets::caption(ui, "Rigid disk");
+                let label = self.cfg.hard_disk.as_ref().map(|p| file_name(p)).unwrap_or_else(|| "None".into());
+                widgets::quiet(ui, label);
+                pick(ui, "Choose Rigid Disk…", true, MenuAction::DiskLoad);
+                let types = machine::disk_types(self.cfg.model);
+                ui.add_enabled_ui(!types.is_empty(), |ui| {
+                    ui.menu_button("New Rigid Disk", |ui| {
+                        for (key, desc) in types {
+                            if ui.button(desc).clicked() {
+                                chosen.set(Some(MenuAction::DiskNew(key)));
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                pick(ui, "Remove Rigid Disk", self.cfg.hard_disk.is_some(), MenuAction::DiskUnload);
+                if self.has_scanner() {
+                    ui.separator();
+                    widgets::caption(ui, "Scanner");
+                    let label = crate::scan::page().map(|p| p.name).unwrap_or_else(|| "No page on the glass".into());
+                    widgets::quiet(ui, label);
+                    pick(ui, "Place Page…", true, MenuAction::ScanPlace);
+                    pick(ui, "Remove Page", crate::scan::page().is_some(), MenuAction::ScanRemove);
+                }
+            });
+            ui.menu_button("View", |ui| {
+                ui.spacing_mut().item_spacing.y = 2.;
+                for s in 1..=4 {
+                    if ui.radio(self.cfg.display_scale == s, format!("{s}×")).clicked() {
+                        chosen.set(Some(MenuAction::Scale(s)));
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                let mut fs = self.fullscreen;
+                if ui.checkbox(&mut fs, "Full Screen").clicked() {
+                    chosen.set(Some(MenuAction::FullScreen));
+                    ui.close();
+                }
+                pick(ui, "Save Screenshot…", self.machine.is_some(), MenuAction::Screenshot);
+            });
+            ui.menu_button("Help", |ui| {
+                ui.spacing_mut().item_spacing.y = 2.;
+                pick(ui, "Keyboard…", true, MenuAction::Keyboard);
+                pick(ui, "About Dunnock", true, MenuAction::About);
+            });
+        });
+        if let Some(a) = chosen.get() {
+            self.act(ctx, a);
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.power_off();
+    }
+}
+
+pub fn file_name(p: &Path) -> String {
+    p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
+}
+
+/// Host key (by position, US layout) to Dunnock key.
+fn map_key(k: egui::Key) -> Option<Key> {
+    use egui::Key as E;
+    Some(match k {
+        E::A => Key::A, E::B => Key::B, E::C => Key::C, E::D => Key::D, E::E => Key::E, E::F => Key::F,
+        E::G => Key::G, E::H => Key::H, E::I => Key::I, E::J => Key::J, E::K => Key::K, E::L => Key::L,
+        E::M => Key::M, E::N => Key::N, E::O => Key::O, E::P => Key::P, E::Q => Key::Q, E::R => Key::R,
+        E::S => Key::S, E::T => Key::T, E::U => Key::U, E::V => Key::V, E::W => Key::W, E::X => Key::X,
+        E::Y => Key::Y, E::Z => Key::Z,
+        E::Num0 => Key::Num0, E::Num1 => Key::Num1, E::Num2 => Key::Num2, E::Num3 => Key::Num3, E::Num4 => Key::Num4,
+        E::Num5 => Key::Num5, E::Num6 => Key::Num6, E::Num7 => Key::Num7, E::Num8 => Key::Num8, E::Num9 => Key::Num9,
+        E::Minus => Key::Minus, E::Equals | E::Plus => Key::Equals, E::OpenBracket => Key::LBracket, E::CloseBracket => Key::RBracket,
+        E::Semicolon => Key::Semicolon, E::Quote => Key::Quote, E::Backtick => Key::Backquote, E::Backslash => Key::Backslash,
+        E::Comma => Key::Comma, E::Period => Key::Period, E::Slash => Key::Slash, E::Space => Key::Space,
+        E::Enter => Key::Return, E::Backspace => Key::Backspace, E::Tab => Key::Tab, E::Escape => Key::Escape,
+        E::F1 => Key::F1, E::F2 => Key::F2, E::F3 => Key::F3, E::F4 => Key::F4, E::F5 => Key::F5, E::F6 => Key::F6,
+        E::F7 => Key::F7, E::F8 => Key::F8, E::F9 => Key::F9, E::F10 => Key::F10, E::F11 => Key::F11, E::F12 => Key::F12,
+        E::ArrowUp => Key::Up, E::ArrowDown => Key::Down, E::ArrowLeft => Key::Left, E::ArrowRight => Key::Right,
+        E::Home => Key::Home, E::End => Key::End, E::PageUp => Key::PageUp, E::PageDown => Key::PageDown,
+        E::Insert => Key::Insert, E::Delete => Key::Delete,
+        // Modifier keys arrive as their own physical keys, left and right apart.
+        E::ShiftLeft => Key::LShift, E::ShiftRight => Key::RShift,
+        E::ControlLeft => Key::LCtrl, E::ControlRight => Key::RCtrl,
+        E::AltLeft => Key::LAlt, E::AltRight => Key::RAlt,
+        E::SuperLeft => Key::LMeta, E::SuperRight => Key::RMeta,
+        E::CapsLock => Key::CapsLock, E::Pause => Key::Pause,
+        E::PrintScreen => Key::PrintScreen, E::ScrollLock => Key::ScrollLock, E::NumLock => Key::NumLock,
+        _ => return None,
+    })
+}

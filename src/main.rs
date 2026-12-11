@@ -9,14 +9,20 @@ use std::time::Instant;
 const USAGE: &str = "\
 Dunnock - Xerox 8010 / 6085 workstation emulator
 
-usage: dunnock [-config FILE] [-start] [options]
+usage: dunnock [--machine NAME | -config FILE] [-start] [options]
 
-Settings come from the configuration file (FILE, or dunnock.cfg in the
-current directory, or ~/.config/dunnock/dunnock.cfg), which the
-Configuration dialog edits; the options below override it for this run.
+With no arguments Dunnock opens its machine manager, which keeps each
+machine in a folder of its own (see --list-machines for where). The
+options below override a machine's settings for this run: the library
+machine NAME, or the configuration FILE (which the manager then shows
+beside the library's machines and saves its settings back to). Headless
+runs without either use dunnock.cfg in the current directory or
+~/.config/dunnock/dunnock.cfg.
 
-  -config FILE         configuration file to load (and save from the dialog)
-  -start               start the system as soon as the window opens
+  -m, --machine NAME   a machine of the library (by folder or name)
+  -config FILE         a configuration file outside the library
+  -start               start the machine as soon as the window opens
+  --list-machines      list the library's machines and exit
   --type M             system type: 8010 (default), 6085, 6085-II
   --hd PATH            rigid disk image
   --floppy PATH        floppy image (.imd or .dmk)
@@ -86,12 +92,22 @@ fn die(msg: impl std::fmt::Display) -> ! {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
-    // The configuration file comes first; everything else overrides it.
-    let cfg_path = args
-        .iter()
-        .position(|a| a == "-config" || a == "--config")
-        .map(|i| PathBuf::from(args.get(i + 1).unwrap_or_else(|| die("-config needs a file"))))
-        .unwrap_or_else(Config::default_path);
+    // The configuration comes first (a file, or a machine of the
+    // library); everything else overrides it.
+    let value_of = |names: &[&str]| args.iter().position(|a| names.contains(&a.as_str())).map(|i| args.get(i + 1).cloned().unwrap_or_else(|| die(format!("{} needs a value", args[i]))));
+    let explicit_config = value_of(&["-config", "--config"]).map(PathBuf::from);
+    let machine_name = value_of(&["-m", "--machine"]);
+    let cfg_path = match (&explicit_config, &machine_name) {
+        (Some(p), _) => p.clone(),
+        (None, Some(name)) => {
+            let lib = dunnock::library::Library::open(&dunnock::library::data_dir());
+            match lib.profiles.iter().find(|p| p.id == *name || p.config.display_name().eq_ignore_ascii_case(name)) {
+                Some(p) => p.config.path.clone().unwrap(),
+                None => die(format!("there is no machine called {name} in {}", lib.root.display())),
+            }
+        }
+        (None, None) => Config::default_path(),
+    };
     let (mut cfg, warnings) = Config::load(&cfg_path);
     for w in warnings {
         eprintln!("dunnock: {w}");
@@ -118,8 +134,16 @@ fn main() {
                 print!("{USAGE}");
                 return;
             }
-            "-config" | "--config" => {
+            "-config" | "--config" | "-m" | "--machine" => {
                 need(&mut i);
+            }
+            "--list-machines" => {
+                let lib = dunnock::library::Library::open(&dunnock::library::data_dir());
+                println!("Machines in {}:", lib.root.display());
+                for p in &lib.profiles {
+                    println!("  {:<24} {:<28} {}", p.id, p.config.display_name(), p.config.model.label());
+                }
+                return;
             }
             "-start" | "--start" => cfg.start = true,
             "--type" | "--model" => {
@@ -252,7 +276,17 @@ fn main() {
         run_headless(m.as_mut(), seconds, shot, shot_every, print_mp, realtime, script);
     } else {
         #[cfg(feature = "gui")]
-        dunnock::frontend::window::run(cfg);
+        {
+            // A configuration file named on the command line runs as it
+            // is, beside the library's machines; a library machine starts.
+            let start = cfg.start;
+            let launch = match (explicit_config, machine_name) {
+                (Some(_), _) => dunnock::frontend::window::Launch { start: start.then(String::new), external: Some(cfg) },
+                (None, Some(name)) => dunnock::frontend::window::Launch { start: Some(name), external: None },
+                (None, None) => dunnock::frontend::window::Launch::default(),
+            };
+            dunnock::frontend::window::run(launch);
+        }
     }
 }
 

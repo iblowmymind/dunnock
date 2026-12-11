@@ -44,9 +44,52 @@ or see the packaging scripts under `scripts/`.
 ## Usage
 
 ```
-dunnock
-dunnock -config star.cfg -start  # specify a different configuration and start immediately
+dunnock                          # the machine manager
+dunnock -m "Desk 6085"           # open the manager and start a machine from the library
+dunnock -config star.cfg -start  # run a configuration file outside the library
 ```
+
+### The machine manager
+
+Dunnock opens on a machine manager: a list of your machines on the left and
+the selected machine's details and a live picture of its screen on the right.
+Any number of machines can run at once, each in its own window and on its own
+thread; closing a machine's window only hides it (it keeps running), and Show
+brings it back.
+
+- **New** makes a machine: give it a name, a type and, if you like, a new
+  rigid disk, which is created in the machine's own folder.
+- **Start/Show**, **Pause/Resume**, **Reset** and **Power Off** act on the
+  selected machine; **Settings** opens its settings window (pages for General,
+  System, Display, Storage, Network and Time). Settings that need a restart say
+  so, and are applied at the next power-on.
+- **Import** adds an existing configuration file (its disks stay where they
+  are); right-click a machine to move it in the list, show its folder or
+  remove it. Removing a machine deletes its folder, the disks made for it
+  included; disks kept elsewhere are left alone.
+- Quitting with machines running asks first; their disks are saved on the way out.
+
+On first start, an existing `~/.config/dunnock/dunnock.cfg` from an earlier
+version is imported as a machine.
+
+### The machine library
+
+Each machine is a folder holding its configuration and, by default, its disks:
+
+```
+<data dir>/
+  gui.cfg                       # list order and selection
+  machines/
+    desk-6085/
+      desk-6085.cfg
+      disks/vp.rd
+```
+
+The data directory is `$XDG_DATA_HOME/dunnock` (usually `~/.local/share/dunnock`)
+on Linux, `~/Library/Application Support/dunnock` on macOS and the folder
+holding `dunnock.exe` on Windows; set `DUNNOCK_DATA_DIR` to use another.
+Paths in a machine's configuration are relative to its folder, so a machine
+folder can be moved or copied as a whole.
 
 ### Prebuilt disks
 
@@ -72,10 +115,13 @@ On top of Darkstar, Dunnock offers some new and exciting features:
 
 ### Configuration
 
-Dunnock uses `~/.config/dunnock/dunnock.cfg` for its configuration by default, unless another configuration is specified from the command line with `-config`.
+Each machine in the library has its own configuration file (see above); one
+outside the library can be run with `-config`. Without either, the command
+line and headless runs use `~/.config/dunnock/dunnock.cfg`.
 
 ```
-[system]
+[machine]                    # [system] is accepted too
+name = "Desk 6085"           # the name shown in the manager
 type = 6085                  # 8010, 6085 or 6085-II
 memory = 768                 # 8010 memory in KW (128..1792; above 768 = XSIS 1108 MCC-P2)
 control_store = 4            # 8010 control store in K words: 4, or 8/12/16 for the extended CP (CPE)
@@ -108,6 +154,8 @@ option1 = none               # lp (LPO, with a 4045 on its printer port) or sp (
 `dunnock --help`:
 
 * `-config FILE`, `-start`
+* `-m`/`--machine NAME` (a machine from the library, by name or folder name;
+  also works with `--headless`), `--list-machines`
 * `--type 8010|6085|6085-II`, `--hd PATH`, `--floppy PATH`, `--memory KW`,
   `--host-id ID`, `--net none|nethub:HOST:PORT`, `--tod host|OFFSET|DATE`,
   `--boot DEVICE`, `--disk-type T`, `--fast`

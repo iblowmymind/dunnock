@@ -353,7 +353,7 @@ impl Sa1000Drive {
             self.index = false;
         }
         // Buffered seeks: once 350 us pass without a step pulse, perform the seek.
-        self.time_since_step += (self.kind.word_ns() / 10) as u32;
+        self.time_since_step = self.time_since_step.saturating_add((self.kind.word_ns() / 10) as u32);
         if self.time_since_step > 35_000 && self.step_count > 0 {
             let delta = self.step_count as i64 * if self.direction_in { 1 } else { -1 };
             self.dest_cylinder = (self.cylinder as i64 + delta).clamp(0, self.cylinders as i64 - 1) as usize;

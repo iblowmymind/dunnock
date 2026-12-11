@@ -6,6 +6,7 @@ pub mod cp;
 pub mod cpu;
 pub mod frontend;
 pub mod input;
+pub mod library;
 pub mod machine;
 pub mod media;
 pub mod net;
