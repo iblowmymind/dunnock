@@ -7,9 +7,7 @@
 //! (`session::Session`); closing it hides it while the machine runs on,
 //! and Show brings it back. Quitting with machines running asks first.
 
-use super::session::{self, Request, Session};
-#[cfg(target_os = "macos")]
-use super::session::MenuAction;
+use super::session::{self, MenuAction, MenuState, Request, Session};
 use super::settings::{self, Page, Settings};
 use super::{icons::Icon, style, widgets};
 use crate::config::{Config, NetInterface};
@@ -36,7 +34,7 @@ pub struct Launch {
 /// Open the manager; returns when it is closed.
 pub fn run(launch: Launch) {
     console::catch_signals();
-    let viewport = egui::ViewportBuilder::default().with_title("Dunnock").with_inner_size([960.0, 640.0]).with_min_inner_size([640.0, 420.0]);
+    let viewport = egui::ViewportBuilder::default().with_title("Dunnock").with_inner_size([860.0, 600.0]).with_min_inner_size([640.0, 420.0]);
     // On macOS the Dock shows the bundle's icon, and the window sets none
     // (eframe would otherwise replace it with its own at run time).
     #[cfg(target_os = "macos")]
@@ -87,6 +85,9 @@ struct App {
     _audio: Option<cpal::Stream>,
     #[cfg(target_os = "macos")]
     native_menu: Option<super::macmenu::NativeMenu>,
+    /// The machine whose window was last in front (none: the manager's).
+    #[cfg(target_os = "macos")]
+    menu_target: Option<String>,
     /// macOS: the activity that keeps App Nap away while the window is open.
     #[cfg(target_os = "macos")]
     _activity: Option<objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>>,
@@ -113,7 +114,9 @@ impl App {
             _audio: start_audio(beeps.clone()),
             beeps,
             #[cfg(target_os = "macos")]
-            native_menu: super::macmenu::NativeMenu::install(),
+            native_menu: super::macmenu::NativeMenu::install(&cc.egui_ctx),
+            #[cfg(target_os = "macos")]
+            menu_target: None,
             #[cfg(target_os = "macos")]
             _activity: {
                 use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
@@ -307,6 +310,7 @@ impl App {
     /// A request from a machine's window.
     fn request(&mut self, ctx: &egui::Context, id: &str, r: Request) {
         match r {
+            Request::Menu(a) => self.menu_action(ctx, a, self.session_index(id)),
             Request::Settings(page) => self.open_settings(id, page),
             Request::ShowManager => {
                 ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(true));
@@ -359,29 +363,51 @@ impl App {
     /// out what was chosen there.
     #[cfg(target_os = "macos")]
     fn native_menu_frame(&mut self, ctx: &egui::Context) {
-        let Some(menu) = self.native_menu.as_mut() else { return };
+        let Some(mut menu) = self.native_menu.take() else { return };
         let actions = menu.take_actions();
-        let active = self.active.clone().and_then(|id| self.session_index(&id));
-        let state = match active {
-            Some(i) => self.sessions[i].menu_state(),
-            None => super::macmenu::MenuState::idle(self.profile().map(|p| p.config.model).unwrap_or(Model::Dandelion)),
-        };
-        menu.refresh(state);
+        // The menu is the active machine window's; with the manager (or
+        // another of its windows) in front, the selected machine's.
+        let target = self.menu_target.clone().and_then(|id| self.session_index(&id));
+        menu.refresh(self.menu_state(target));
+        self.native_menu = Some(menu);
         for a in actions {
-            match (a, active) {
-                (MenuAction::NewMachine, _) => self.new_machine_dialog(),
-                (MenuAction::ShowManager, _) => self.request(ctx, "", Request::ShowManager),
-                (MenuAction::About, _) => self.about_open = true,
-                (MenuAction::Exit, _) => self.quit(ctx),
-                (MenuAction::Configuration, None) => {
-                    if let Some(id) = self.profile().map(|p| p.id.clone()) {
-                        self.open_settings(&id, Page::General);
-                    }
-                }
-                (MenuAction::StartStop, None) => self.start(self.selected),
-                (a, Some(i)) => self.sessions[i].act(ctx, a),
-                _ => {}
+            self.menu_action(ctx, a, target);
+        }
+    }
+
+    /// What the menus show for machine window `target`, or with none, for
+    /// the manager's selected machine.
+    fn menu_state(&self, target: Option<usize>) -> MenuState {
+        let target = target.or_else(|| self.profile().and_then(|p| self.session_index(&p.id)));
+        match target {
+            Some(i) => self.sessions[i].menu_state(),
+            None => MenuState::idle(self.profile().map(|p| p.config.model)),
+        }
+    }
+
+    /// Carry out a menu command, for machine window `target`, or with none,
+    /// for the manager's selected machine.
+    fn menu_action(&mut self, ctx: &egui::Context, a: MenuAction, target: Option<usize>) {
+        let target = target.or_else(|| self.profile().and_then(|p| self.session_index(&p.id)));
+        match (a, target) {
+            (MenuAction::NewMachine, _) => self.new_machine_dialog(),
+            (MenuAction::Import, _) => self.tool(ctx, Tool::Import),
+            (MenuAction::ShowManager, _) => self.request(ctx, "", Request::ShowManager),
+            (MenuAction::About, _) => self.about_open = true,
+            (MenuAction::Exit, _) => self.quit(ctx),
+            (MenuAction::Remove, None) => self.tool(ctx, Tool::Remove),
+            (MenuAction::Configuration, Some(i)) => {
+                let id = self.sessions[i].id.clone();
+                self.open_settings(&id, Page::General);
             }
+            (MenuAction::Configuration, None) => self.tool(ctx, Tool::Settings),
+            (MenuAction::Start, None) => {
+                if !self.library.profiles.is_empty() {
+                    self.start(self.selected);
+                }
+            }
+            (a, Some(i)) => self.sessions[i].act(ctx, a),
+            _ => {}
         }
     }
 
@@ -394,6 +420,14 @@ impl App {
         let running = session.is_some_and(|s| self.sessions[s].running);
         let mut chosen: Option<Tool> = None;
 
+        if !super::session::NATIVE_MENU {
+            let state = self.menu_state(None);
+            let mut picked = None;
+            egui::Panel::top("menu").show(root, |ui| picked = super::session::menu_bar(ui, &state));
+            if let Some(a) = picked {
+                self.menu_action(&ctx, a, None);
+            }
+        }
         egui::Panel::top("manager-toolbar").frame(egui::Frame::side_top_panel(&ctx.global_style()).inner_margin(egui::Margin::symmetric(8, 6))).show(root, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.;
@@ -737,7 +771,13 @@ impl eframe::App for App {
         }
         self.handle_console(&ctx);
         #[cfg(target_os = "macos")]
-        self.native_menu_frame(&ctx);
+        {
+            super::macmenu::edit_events(&ctx);
+            if ctx.input(|i| i.viewport().focused.unwrap_or(false)) {
+                self.menu_target = None;
+            }
+            self.native_menu_frame(&ctx);
+        }
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && !self.sessions.is_empty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.ask = Some(Ask::Quit);
@@ -751,6 +791,10 @@ impl eframe::App for App {
             self.sessions[i].ui(&ctx);
             if self.sessions[i].focused {
                 self.active = Some(self.sessions[i].id.clone());
+                #[cfg(target_os = "macos")]
+                {
+                    self.menu_target = Some(self.sessions[i].id.clone());
+                }
             }
             if std::mem::take(&mut self.sessions[i].config_changed) {
                 let (id, cfg) = (self.sessions[i].id.clone(), self.sessions[i].cfg.clone());

@@ -102,6 +102,8 @@ impl Settings {
 
     fn ui(&mut self, root: &mut egui::Ui) -> Option<Outcome> {
         let ctx = root.ctx().clone();
+        #[cfg(target_os = "macos")]
+        super::macmenu::edit_events(&ctx);
         let mut out = None;
         if ctx.input(|i| i.viewport().close_requested()) {
             out = Some(Outcome::Cancel);
