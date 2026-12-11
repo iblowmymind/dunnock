@@ -7,8 +7,8 @@ Dunnock is a multisystem emulator for the Xerox **8010/1108** ("Dandelion"), **6
 | Machine | State |
 |---|---|
 | 8010 Dandelion | Working under Mesa, Lisp. Cedar 6.1 pending investigation. Serial implemented but untested, LSEP not implemented |
-| 6085 Dove | Working under Mesa, Lisp, Smalltalk. LPO and SPO are WIP (SPO missing software). PCE is implemented. |
-| 6085-2 Duke | Working under Mesa. LPO and SPO are WIP. PCE is implemented. 386 PCX (PC Companion) is pending investigation and software. |
+| 6085 Dove | Working under Mesa, Lisp, Smalltalk. LPO prints from ViewPoint 2.0's Local Laser Printing to an emulated 4045. SPO is WIP (missing software). PCE is implemented. |
+| 6085-2 Duke | Working under Mesa. LPO as on the 6085 (tested there); SPO is WIP. PCE is implemented. 386 PCX (PC Companion) is pending investigation and software. |
 | Dorado | Maybe one day... |
 
 ![ViewPoint 2.0 on the emulated 6085](docs/img/6085-viewpoint-2.0.png)
@@ -19,7 +19,7 @@ Dunnock is a multisystem emulator for the Xerox **8010/1108** ("Dandelion"), **6
 **8010:** CP, IOP, 8" floppy, beeper, SA1004/Q2040/Q2080/SA4008 rigid disks, display, 10 Mb Ethernet, serial
 
 **6085:** MPB, IOP w/ DTE and DCE, 80186 PCE, MEB (up to 3.7 MB), DCM, 5.25" floppy,
-rigid disk controller w/ 36 drive types, on-the-fly EEPROM generation and modification from configuration, Ethernet, speaker, LPO or SPO (outputs are WIP)
+rigid disk controller w/ 36 drive types, on-the-fly EEPROM generation and modification from configuration, Ethernet, speaker, LPO or SPO (the LPO drives an emulated 4045 Laser CP; SPO devices are WIP)
 
 **6085-2:* Same as above, but spicier.
 
@@ -58,7 +58,7 @@ On top of Darkstar, Dunnock offers some new and exciting features:
 - Pre-formatted (NOT PARTITIONED!) disks upon creation, so you no longer need to go through diagnostics!
 - RS232 serial support
 - 6085 and 6085-2...
-- LPO/SPO printer support and 4045 printer emulation (WIP)
+- LPO printing: ViewPoint 2.0's Local Laser Printing prints to an emulated 4045 Laser CP, and each job becomes a PDF (SPO devices WIP)
 - PC Emulation board, featuring the 80186. Boots to DOS 3.10 with VP PC Emulation 2.0!
 - NetHub network support (Npcap network support WIP)
 - Read/write IMD, DMK and raw floppy disk image support
@@ -92,7 +92,7 @@ display_large = true         # 19" (false = 15")
 keyboard = us
 boot_device = rigid
 pc_board = true              # PC Emulation option board
-option1 = none               # lp (LPO) or sp (SPO, which also needs control_store = 8k)
+option1 = none               # lp (LPO, with a 4045 on its printer port) or sp (SPO, which also needs control_store = 8k)
 ...
 ```
 
@@ -139,7 +139,8 @@ disk timeline), `DUNNOCK_RS232_LOG` (6085 serial output), `DUNNOCK_OPHIST=N` (60
 `DUNNOCK_TRACE_PORTS` (8010), `DUNNOCK_CP_TRACE_EB`, `DUNNOCK_CP_EVENTS`,
 `DUNNOCK_FDC_LOG` (6085 floppy commands), `DUNNOCK_PCE_LOG` (6085 PC option
 board: the IOP's accesses, the PC's traps and IN results),
-`DUNNOCK_WATCH_PC=ADDR,...` (6085: IOP registers at those addresses).
+`DUNNOCK_WATCH_PC=ADDR,...` (6085: IOP registers at those addresses),
+`DUNNOCK_LPO_LOG` (6085 LPO/SPO register accesses and the bytes sent to the printer).
 
 ## Changelog 
 
@@ -154,7 +155,7 @@ board: the IOP's accesses, the PC's traps and IN results),
 
 ## Roadmap
 
-- Finish up LPO and SPO
+- Finish up the SPO (scanner and printer software)
 - Npcap networking
 - Add Tempest 80/300MB drive support to 8010, opens the way for a Services File Service
 

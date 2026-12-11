@@ -6,7 +6,11 @@
 //! and `PPOHndlr.asm` (the IOP handler) and `DukeDiagMicrocode/.../MoonPPO.asm`
 //! (the boot diagnostics, whose loopback and fault tests fix the behaviour
 //! of the maintenance, data and status registers).
+//!
+//! What the host sends to a printer port goes to a Xerox 4045 Laser CP
+//! ([`Laser4045`]), the printer ViewPoint's Local Laser Printing drives.
 
+use crate::print::laser4045::Laser4045;
 use std::collections::VecDeque;
 use std::io::Write;
 
@@ -42,15 +46,15 @@ pub struct Lpo {
     irq: bool,
     /// Bytes the device on each port has sent towards the host.
     pub input: [VecDeque<u8>; 2],
-    /// Bytes the host has sent to the device on each port.
-    pub output: [Vec<u8>; 2],
+    /// The 4045 Laser CP on each printer port, once the host sends it data.
+    pub printer: [Option<Laser4045>; 2],
     log: Option<std::fs::File>,
 }
 
 impl Lpo {
     pub fn new(kind: Kind) -> Lpo {
         let log = std::env::var_os("DUNNOCK_LPO_LOG").and_then(|p| std::fs::File::create(p).ok());
-        Lpo { kind, config: 0, command: 0, intr_select: 0, data: 0, maint: 0, prom_error: false, irq: false, input: Default::default(), output: Default::default(), log }
+        Lpo { kind, config: 0, command: 0, intr_select: 0, data: 0, maint: 0, prom_error: false, irq: false, input: Default::default(), printer: Default::default(), log }
     }
 
     pub fn handles(port: u16) -> bool {
@@ -205,16 +209,17 @@ impl Lpo {
                 self.data = if word { v } else { (self.data & 0xff00) | (v & 0xff) };
                 // The maintenance register shows the byte lane last driven.
                 self.maint = if word { (v >> 8) as u8 } else { v as u8 };
-                if self.on() && self.config & (CFG_MAINT | CFG_IN) == 0 {
+                // Output to a printer (not to a scanner) goes out low byte
+                // first.
+                if self.on() && self.config & (CFG_MAINT | CFG_IN | CFG_SCAN) == 0 {
                     let p = self.port();
-                    self.output[p].push(v as u8);
-                    if word {
-                        self.output[p].push((v >> 8) as u8);
-                    }
+                    let bytes = v.to_le_bytes();
+                    let bytes = &bytes[..if word { 2 } else { 1 }];
                     if let Some(f) = &mut self.log {
-                        let n = if word { 2 } else { 1 };
-                        let _ = writeln!(f, "{} {} {}", p, if self.config & CFG_CONTROL != 0 { "C" } else { "D" }, v.to_le_bytes()[..n].iter().map(|b| format!("{b:02x}")).collect::<String>());
+                        let _ = writeln!(f, "{} {} {}", p, if self.config & CFG_CONTROL != 0 { "C" } else { "D" }, bytes.iter().map(|b| format!("{b:02x}")).collect::<String>());
                     }
+                    let kind = self.kind;
+                    self.printer[p].get_or_insert_with(|| Laser4045::new(if kind == Kind::Spo && p == 1 { "4045 Laser CP (SPO port 2)" } else { "4045 Laser CP" })).write(bytes);
                 }
             }
             _ => {}
@@ -242,7 +247,23 @@ mod tests {
         assert_eq!(l.read(BASE + 0xc, false), 0x42);
         l.write(BASE + 0xa, 0x4142, true);
         assert_eq!(l.read(BASE + 0xc, false), 0x41);
-        assert!(l.output[0].is_empty());
+        assert!(l.printer[0].is_none());
+    }
+
+    #[test]
+    fn data_reaches_the_4045_low_byte_first() {
+        let mut l = Lpo::new(Kind::Lpo);
+        set_up(&mut l, 0x0046);
+        l.write(BASE + 2, 0x0b, false);
+        // ESC + 01, one word of pixels, end of line, print the page.
+        for w in [0x2b1b, 0x0c01, 0xbbaa, 0x4606, 0x0100] {
+            l.write(BASE + 0xa, w, true);
+        }
+        let job = l.printer[0].as_mut().unwrap().take_jobs().pop().unwrap();
+        match &job.pages[0] {
+            crate::print::Page::Raster { width, height, bits, .. } => assert_eq!((*width, *height, bits.as_slice()), (16, 1, [0xaa, 0xbb].as_slice())),
+            _ => panic!(),
+        }
     }
 
     #[test]

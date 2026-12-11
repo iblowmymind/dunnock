@@ -68,6 +68,48 @@ leaves it); `--disk-type` or `[6085] disk_type` picks its drive type.
    get the Workstation Administration window (Desktop Creation, Deletion,
    Changes).
 
+## Local Laser Printing (LPO and a 4045)
+
+With `[6085] option1 = lp` the option slot holds the laser printing option
+(LPO), with a Xerox 4045 Laser CP on its printer port.  ViewPoint 2.0's
+Local Laser Printing drives it; it is in bitsavers' `Xerox/6085/Fonts` set
+(130P26544, VP Local Laser Printing) with the 300 dpi printer fonts.
+
+1. Install ViewPoint 2.0 and Document Editor 2.0.5 as above, log on, and
+   copy Local Laser Printing from its floppy to the Loader.
+2. Copy the printer fonts to Local Laser Printing's font folder: Required
+   Fonts 300DPI #1–#4 (Modern in roman, bold, italic and bold italic),
+   Classic (XC1-1-1, two floppies) and Xerox.Graphics.Newvec.
+3. Copy the 4045 printer icon to the desktop from Directory ▸ Workstation ▸
+   Local Devices.
+4. Run Local Laser Printing from the Loader (its Auto Run is off, so after
+   each boot).
+5. Select a document, press COPY (↑ on the host keyboard) and point at the
+   printer icon; in the option sheet, choose Start.  ViewPoint shows
+   "printing completed" in its message area.
+
+Each job becomes one PDF, at Letter, A4 or Legal size by the length of its
+pages: with a window the print dialog opens; headless, the PDF is saved on
+the Desktop (`XDG_DESKTOP_DIR`), and the log says where.
+
+The LPO's printer stream is not documented in what survives.  What
+`src/print/laser4045.rs` understands was read off Local Laser Printing's
+output (`DUNNOCK_LPO_LOG` logs it) and the boot diagnostics' compressed test
+pages (mesa-archive `MoonPPO.asm`): `ESC + 01` enters the 4045's bitmap
+mode, where each byte is a count and an operation (white, black or repeated
+words, raw pixel words, end of scan line, filler, and commands with a
+two-byte argument that start a document, end each page and leave bitmap
+mode); `ESC CR P` (reset) ends the job.  Pages are 300 dpi scan lines from the sheet's top-left
+corner.
+
+Getting there needed one processor fix.  Local Laser Printing renders each
+band with the BandBLT opcode, whose microcode forms the band list address
+with `MAR ← Map ← [rh, r + 0]`: a MAR← that also loads the map.  The CP
+model skipped the MAR← address splice (upper byte from the B register) when
+the map was loaded too, so BandBLT returned the wrong band list address.
+The next band then read glyph rasters as its band list, every page came out
+white, and later prints crashed (MP 8888/9999).
+
 ## Medley 1.1 (Interlisp on the 1186)
 
 1. Boot 010_001 (Installation Utility); Return through the prompts, date

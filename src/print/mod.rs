@@ -9,6 +9,7 @@
 //! or a headless run) the PDF is saved on the Desktop instead.
 
 pub mod diablo;
+pub mod laser4045;
 pub mod pdf;
 pub mod text;
 
