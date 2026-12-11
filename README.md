@@ -26,7 +26,7 @@ Dunnock is a multisystem emulator for the Xerox **8010/1108** ("Dandelion"), **6
 **6085:** MPB, IOP w/ DTE and DCE, 80186 PCE, MEB, DCM, 5.25" floppy,
 rigid disk controller w/ 36 drive types, on-the-fly EEPROM generation and modification from configuration, Ethernet, speaker, LPO or SPO (LPO has 4045, SPO has 4045 + 7650)
 
-**6085-2:* Same as above, but spicier. PCX pending investigation.
+**6085-2:** Same as above, but spicier. PCX pending investigation.
 
 ## Running
 
