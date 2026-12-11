@@ -454,6 +454,14 @@ impl Machine for Dandelion {
         }
     }
 
+    /// `dumpmem PATH`: CP main memory as big-endian words (PATH.main) and the
+    /// IOP's RAM (PATH.iopram).
+    fn dump_memory(&mut self, p: &str) {
+        let main: Vec<u8> = self.dev.mem.words.iter().flat_map(|w| w.to_be_bytes()).collect();
+        let _ = std::fs::write(format!("{p}.main"), main);
+        let _ = std::fs::write(format!("{p}.iopram"), &self.dev.ram);
+    }
+
     fn mp_code(&self) -> Option<u16> {
         if self.dev.mp_blank {
             None
