@@ -629,9 +629,11 @@ mod trace_tests {
         // taking commands from <dir>/cmd (one per line; the file is removed
         // once read): "type <text>", "key <name> down|up", "shot <png>",
         // "save" (write the disk), "state" (the disk's position), "mesa on|off" (trace Mesa
-        // opcodes to stderr), "quit".  Each command done is appended
+        // opcodes to stderr), "mesa mp <n>" (trace from when the MP shows n), "quit".  Each command done is appended
         // to <dir>/log; <dir>/status holds the emulated time and MP.
         let ctl: Option<std::path::PathBuf> = std::env::var_os("D0CTL").map(Into::into);
+        // "mesa mp <n>": start the Mesa trace when the MP shows n.
+        let mut mesa_at_mp: Option<u16> = None;
         let n: usize = std::env::var("D0STEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(if ctl.is_some() { usize::MAX } else { 5_000_000 });
         let mut last = u16::MAX;
         // Runs of IncMPanel count-ups: (step, final value, task, pc).
@@ -792,6 +794,10 @@ mod trace_tests {
                                 if r.is_empty() { "ok".into() } else { r.join("; ") }
                             }
                             "state" => d.bus.boards.iter().map(|b| b.debug_state()).filter(|s| s.starts_with("rdc")).collect::<Vec<_>>().join("; "),
+                            "mesa" if arg.starts_with("mp ") => {
+                                mesa_at_mp = arg[3..].trim().parse().ok();
+                                format!("armed {mesa_at_mp:?}")
+                            }
                             "mesa" => {
                                 d.cpu.mesa_trace = arg == "on";
                                 format!("task {} cia {:o}", d.cpu.ctask, d.cpu.cia)
@@ -824,6 +830,10 @@ mod trace_tests {
                 let t = shots.pop_front().unwrap() / 1_000_000;
                 let base = std::env::var("D0PNG").unwrap_or("/tmp/d0".into());
                 std::fs::write(format!("{base}.{t}.png"), d.framebuffer().to_png()).unwrap();
+            }
+            if mesa_at_mp.is_some_and(|m| d.cpu.mpanel == m) {
+                mesa_at_mp = None;
+                d.cpu.mesa_trace = true;
             }
             if mesa_from.is_some_and(|m| d.cpu.mpanel == m) || mesa_ns.is_some_and(|t| d.now_ns >= t) {
                 d.cpu.mesa_trace = true;
