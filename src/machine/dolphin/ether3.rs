@@ -399,6 +399,22 @@ const PEX_CLIENT_TIME: u16 = 1;
 const NS_HOST: [u16; 3] = [0x0000, 0xaa00, 0x0001];
 /// Seconds from 1 January 1901 (the NS and Pilot epoch) to 1 January 1970.
 const EPOCH_1901_TO_1970: u64 = 2_177_452_800;
+
+/// The 14610 days (40 years, ten leap days) from 1986 to 2026: the
+/// emulated network's clock runs this far behind the host's, keeping the
+/// month, day and time of day.
+const PERIOD_SHIFT_SECS: u64 = 14_610 * 86_400;
+
+/// Unix time as this emulated network's time servers give it: the host's
+/// clock moved back 40 years. Pilot's universal IDs carry the seconds
+/// since 1 January 1968 as their sequence, and a Dolphin's packed page
+/// label keeps only bit 2 of the three high bits of it (RDC.PackedLabel:
+/// sequence0Bit2, sequence0Bits3Thru15), so a volume made after 2001 gets
+/// labels that no longer match its root page's ID and cannot be asserted.
+pub fn period_unix_time() -> u64 {
+    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    unix.saturating_sub(PERIOD_SHIFT_SECS)
+}
 const BFI_OFFSET: u16 = 0o3000;
 /// Words of file data per answer packet (3N for the EPROM loader).
 const CHUNK: usize = 3 * 84;
@@ -445,7 +461,7 @@ impl BootServer {
                 }
             }
             _ => {
-                let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                let unix = period_unix_time();
                 let t = unix + EPOCH_1901_TO_1970;
                 (0o207, vec![(t >> 16) as u16, t as u16, 0, 366, 366], 10)
             }
@@ -497,7 +513,7 @@ impl BootServer {
         if f[19] != PEX_CLIENT_TIME || f[20] != 2 || f[21] != 1 {
             return;
         }
-        let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let unix = period_unix_time();
         let t = unix + EPOCH_1901_TO_1970;
         let from = frame[0] as u8;
         let mut r = vec![(from as u16) << 8 | self.host as u16, NS, 0xffff, 0, IDP_PEX];

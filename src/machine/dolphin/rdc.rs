@@ -505,6 +505,9 @@ impl Rdc {
                     match hdr {
                         Some(h) => {
                             if (h[0] != self.buf[0] || h[1] != self.buf[1]) && op & INH_HDR_ABORT == 0 {
+                                if std::env::var_os("RDCOPLOG").is_some() {
+                                    eprintln!("rdc header verify mismatch: disk {:o} {:o} expected {:o} {:o}", h[0], h[1], self.buf[0], self.buf[1]);
+                                }
                                 self.abort = true;
                             }
                             self.buf[2] = h[0];
@@ -546,6 +549,9 @@ impl Rdc {
                     }
                     for i in range {
                         if op & LBL_VERIFY != 0 && lbl[i] != self.verify_label[i] {
+                            if std::env::var_os("RDCOPLOG").is_some() {
+                                eprintln!("rdc label verify mismatch word {i}: disk {:o} expected {:o} (disk {:?} expected {:?})", lbl[i], self.verify_label[i], lbl.map(|v| format!("{v:o}")), self.verify_label.map(|v| format!("{v:o}")));
+                            }
                             self.abort = true;
                         }
                         self.buf[6 + i] = lbl[i];
