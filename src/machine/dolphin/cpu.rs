@@ -258,6 +258,8 @@ pub struct Cpu {
     csin_ext: u8,
     pub csdata: u16,
     pub pcf: u8,
+    /// Debugging: the last MC1 fault (virtual address, task, reference type).
+    pub last_fault: (u32, u8, u8),
     pub pcx: u8,
     pub bytecode: u8,
     /// Debugging: log Mesa opcode dispatches (NextInst in task 0).
@@ -277,6 +279,8 @@ pub struct Cpu {
     pub fault: bool,
     /// Instructions until a detected error faults (None = no error).
     fault_delay: Option<u8>,
+    /// MC1 holds off new references between an MC1 error and the fault trap.
+    mc1_hold: bool,
     pub boot_reason: u8,
     /// Maintenance panel, a four-digit decimal counter.
     pub mpanel: u16,
@@ -342,6 +346,7 @@ impl Cpu {
             csin_ext: 0,
             csdata: 0,
             pcf: 0,
+            last_fault: (0, 0, 0),
             mesa_trace: false,
             pcx: 0,
             bytecode: 0,
@@ -358,6 +363,7 @@ impl Cpu {
             parity: 0,
             fault: false,
             fault_delay: None,
+            mc1_hold: false,
             boot_reason: 0,
             mpanel: 0,
             powered: false,
@@ -425,6 +431,7 @@ impl Cpu {
         self.parity = 0;
         self.fault = false;
         self.fault_delay = None;
+        self.mc1_hold = false;
         self.csop = false;
         self.ctask = 0;
         self.inctask = 0;
@@ -682,6 +689,7 @@ impl Cpu {
                 self.ctask = 15;
                 self.next = 1;
                 self.csop = false;
+                self.mc1_hold = false;
             } else {
                 self.fault_delay = Some(d - 1);
             }
@@ -1381,6 +1389,11 @@ impl Cpu {
     /// A storage reference through the map.  Returns transport cycles.
     fn reference(&mut self, typ: u8, va: u32, n: usize, r0: u8, iaddr: u8, bus: &mut dyn IoBus) -> u32 {
         let store = matches!(typ, MT_PSTORE1 | MT_PSTORE2 | MT_PSTORE4 | MT_IOSTORE4 | MT_IOSTORE16);
+        // After an MC1 error, MC1 starts no further reference until the
+        // processor has begun the fault handling microcode (5.5).
+        if self.mc1_hold {
+            return 2;
+        }
         let slot = self.pipe_slot;
         self.pipe_slot ^= 1;
         let idx = ((va >> 8) & 0x3fff) as usize;
@@ -1394,7 +1407,9 @@ impl Cpu {
                 eprintln!("D0 io fault task {} va {:o} type {} cia {:o} tpc {:o}", self.ctask, va, typ, self.cia, self.tpc[self.ctask as usize]);
             }
             self.mc1_err[slot] = true;
+            self.mc1_hold = true;
             self.map_bnd = bounds;
+            self.last_fault = (va, self.ctask, typ);
             self.raise(PAR_MEMERR);
             if self.fault_delay == Some(1) {
                 self.fault_delay = Some(2);

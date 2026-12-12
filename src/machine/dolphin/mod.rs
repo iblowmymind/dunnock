@@ -787,6 +787,8 @@ mod trace_tests {
             eprintln!("step {:>10} MP {:>4} task {} pc {:04o}", r.0, r.1, r.2, r.3);
         }
         eprintln!("end: task {} pc {:04o}", d.cpu.ctask, d.cpu.next);
+        let lf = d.cpu.last_fault;
+        eprintln!("last fault: va {:o} (page {:o}) task {} type {}", lf.0, lf.0 >> 8, lf.1, lf.2);
         if !pc_hist.is_empty() {
             let mut h: Vec<(u16, u32)> = pc_hist.into_iter().collect();
             h.sort_by(|a, b| b.1.cmp(&a.1));
