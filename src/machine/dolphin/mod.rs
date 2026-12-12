@@ -502,6 +502,45 @@ mod trace_tests {
         }
     }
 
+    /// Queue key transitions typing text from emulated time t ('|' is
+    /// Return, '^X' Ctrl-X, '←' the Alto ← key); returns the time after.
+    fn queue_text(typing: &mut std::collections::VecDeque<(u64, crate::input::Key, bool)>, mut t: u64, text: &str) -> u64 {
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            // '^X' types Ctrl-X.
+            if c == '^' {
+                let k = chars.next().and_then(|n| crate::input::Key::from_char(n)).map(|(k, _)| k).unwrap();
+                typing.push_back((t, crate::input::Key::LCtrl, true));
+                typing.push_back((t + 40_000_000, k, true));
+                typing.push_back((t + 80_000_000, k, false));
+                typing.push_back((t + 120_000_000, crate::input::Key::LCtrl, false));
+                t += 160_000_000;
+                continue;
+            }
+            let Some((k, shift)) = (match c {
+                '|' => Some((crate::input::Key::Return, false)),
+                // The Alto keyboard's own ← key (host Backquote).
+                '←' => Some((crate::input::Key::Backquote, false)),
+                _ => crate::input::Key::from_char(c),
+            }) else {
+                eprintln!("cannot type {c:?}");
+                continue;
+            };
+            // Shift leads and trails the key by 40 ms, so the keyboard
+            // scan (Lisp's runs every few ms) sees it alone.
+            if shift {
+                typing.push_back((t, crate::input::Key::LShift, true));
+            }
+            typing.push_back((t + 40_000_000, k, true));
+            typing.push_back((t + 80_000_000, k, false));
+            if shift {
+                typing.push_back((t + 120_000_000, crate::input::Key::LShift, false));
+            }
+            t += 160_000_000;
+        }
+        t
+    }
+
     #[test]
     #[ignore]
     fn mp_history() {
@@ -586,7 +625,14 @@ mod trace_tests {
             d.boot_keys = super::BOOT_SELECTIONS.iter().find(|s| s.0 == b).map(|s| s.2);
             d.select_boot();
         }
-        let n: usize = std::env::var("D0STEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(5_000_000);
+        // D0CTL=<dir>: a persistent session.  Runs until told to quit,
+        // taking commands from <dir>/cmd (one per line; the file is removed
+        // once read): "type <text>", "key <name> down|up", "shot <png>",
+        // "save" (write the disk), "state" (the disk's position), "mesa on|off" (trace Mesa
+        // opcodes to stderr), "quit".  Each command done is appended
+        // to <dir>/log; <dir>/status holds the emulated time and MP.
+        let ctl: Option<std::path::PathBuf> = std::env::var_os("D0CTL").map(Into::into);
+        let n: usize = std::env::var("D0STEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(if ctl.is_some() { usize::MAX } else { 5_000_000 });
         let mut last = u16::MAX;
         // Runs of IncMPanel count-ups: (step, final value, task, pc).
         let mut runs: Vec<(usize, u16, u8, u16)> = Vec::new();
@@ -602,37 +648,7 @@ mod trace_tests {
         // Several "<ms>:<text>" may be given, separated by ";".
         for spec in std::env::var("D0TYPE").unwrap_or_default().split(';').filter(|s| !s.is_empty()) {
             let (ms, text) = spec.split_once(':').unwrap();
-            let mut t: u64 = ms.parse::<u64>().unwrap() * 1_000_000;
-            let mut chars = text.chars();
-            while let Some(c) = chars.next() {
-                // '^X' types Ctrl-X.
-                if c == '^' {
-                    let k = chars.next().and_then(|n| crate::input::Key::from_char(n)).map(|(k, _)| k).unwrap();
-                    typing.push_back((t, crate::input::Key::LCtrl, true));
-                    typing.push_back((t + 40_000_000, k, true));
-                    typing.push_back((t + 80_000_000, k, false));
-                    typing.push_back((t + 120_000_000, crate::input::Key::LCtrl, false));
-                    t += 160_000_000;
-                    continue;
-                }
-                let (k, shift) = match c {
-                    '|' => (crate::input::Key::Return, false),
-                    // The Alto keyboard's own ← key (host Backquote).
-                    '←' => (crate::input::Key::Backquote, false),
-                    _ => crate::input::Key::from_char(c).unwrap(),
-                };
-                // Shift leads and trails the key by 40 ms, so the
-                // keyboard scan (Lisp's runs every few ms) sees it alone.
-                if shift {
-                    typing.push_back((t, crate::input::Key::LShift, true));
-                }
-                typing.push_back((t + 40_000_000, k, true));
-                typing.push_back((t + 80_000_000, k, false));
-                if shift {
-                    typing.push_back((t + 120_000_000, crate::input::Key::LShift, false));
-                }
-                t += 160_000_000;
-            }
+            queue_text(&mut typing, ms.parse::<u64>().unwrap() * 1_000_000, text);
         }
         // D0SHOTS=<ms>,<ms>,...: screenshots to D0PNG with the time appended.
         let mut shots: std::collections::VecDeque<u64> =
@@ -747,6 +763,55 @@ mod trace_tests {
                 if trace_left == 0 {
                     d.cpu.trace = false;
                     trace_left = usize::MAX;
+                }
+            }
+            if let Some(dir) = ctl.as_ref().filter(|_| k % 65_536 == 0) {
+                use crate::machine::Machine;
+                let cmdf = dir.join("cmd");
+                if let Ok(text) = std::fs::read_to_string(&cmdf) {
+                    let _ = std::fs::remove_file(&cmdf);
+                    let mut quit = false;
+                    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                        let (cmd, arg) = line.split_once(' ').unwrap_or((line, ""));
+                        let result = match cmd {
+                            "type" => {
+                                let from = typing.back().map_or(d.now_ns, |e| e.0.max(d.now_ns) + 40_000_000);
+                                queue_text(&mut typing, from, arg);
+                                "queued".to_string()
+                            }
+                            "key" => match arg.split_once(' ').and_then(|(k, s)| crate::input::Key::from_name(k).map(|k| (k, s == "down"))) {
+                                Some((key, down)) => {
+                                    d.key(key, down);
+                                    "ok".into()
+                                }
+                                None => "bad key".into(),
+                            },
+                            "shot" => std::fs::write(arg, d.framebuffer().to_png()).map_or_else(|e| e.to_string(), |_| "ok".into()),
+                            "save" => {
+                                let r: Vec<String> = d.bus.boards.iter_mut().filter_map(|b| b.flush().err().map(|e| e.to_string())).collect();
+                                if r.is_empty() { "ok".into() } else { r.join("; ") }
+                            }
+                            "state" => d.bus.boards.iter().map(|b| b.debug_state()).filter(|s| s.starts_with("rdc")).collect::<Vec<_>>().join("; "),
+                            "mesa" => {
+                                d.cpu.mesa_trace = arg == "on";
+                                format!("task {} cia {:o}", d.cpu.ctask, d.cpu.cia)
+                            }
+                            "quit" => {
+                                quit = true;
+                                "ok".into()
+                            }
+                            _ => "unknown command".into(),
+                        };
+                        let mut log = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("log")).unwrap();
+                        use std::io::Write;
+                        writeln!(log, "{} ms MP {}: {line} -> {result}", d.now_ns / 1_000_000, d.cpu.mpanel).unwrap();
+                    }
+                    if quit {
+                        break;
+                    }
+                }
+                if k % (65_536 * 16) == 0 {
+                    let _ = std::fs::write(dir.join("status"), format!("{} ms MP {} typing {}\n", d.now_ns / 1_000_000, d.cpu.mpanel, typing.len()));
                 }
             }
             while typing.front().is_some_and(|e| e.0 <= d.now_ns) {
