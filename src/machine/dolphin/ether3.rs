@@ -520,7 +520,20 @@ const BOL_PERIOD_NS: u64 = 5_000_000_000;
 /// packets, which Pilot 11 and later use beside Pup.
 const NS: u16 = 0o3000;
 const IDP_PEX: u16 = 4;
+/// The packet type Pilot 10 (Othello 10.0) gives its time requests: a
+/// Packet Exchange of client type 1 with no request body, from before
+/// the Packet Exchange type was fixed at 4.
+const IDP_OLD_PEX: u16 = 0o173;
 const NS_TIME_SOCKET: u16 = 8;
+/// Routing Information Protocol: IDP packet type 1 to socket 1.  Pilot
+/// broadcasts a request at start-up to learn its network's number and
+/// waits (the hourglass) until a router answers.
+const IDP_RIP: u16 = 1;
+const NS_RIP_SOCKET: u16 = 1;
+const RIP_REQUEST: u16 = 1;
+const RIP_RESPONSE: u16 = 2;
+/// The emulated Ethernet's NS network number (32 bits).
+const NS_NET: [u16; 2] = [0, 0o1];
 const PEX_CLIENT_TIME: u16 = 1;
 /// The server's 48-bit NS host number (a made-up processor ID).
 const NS_HOST: [u16; 3] = [0x0000, 0xaa00, 0x0001];
@@ -683,17 +696,35 @@ impl BootServer {
         }
         let words = frame.len().min(2 + frame[3] as usize / 2);
         let f = &frame[..words];
-        if f.len() < 22 || f[4] & 0xff != IDP_PEX || f[10] != NS_TIME_SOCKET {
+        let ptype = f[4] & 0xff;
+        if f.len() >= 18 && ptype == IDP_RIP && f[10] == NS_RIP_SOCKET && f[17] == RIP_REQUEST {
+            // Answer as the network's router: the local net is one hop away.
+            let from = frame[0] as u8;
+            let mut r = vec![(from as u16) << 8 | self.host as u16, NS, 0xffff, 0, IDP_RIP];
+            r.extend_from_slice(&NS_NET);
+            r.extend_from_slice(&f[13..17]); // requester's host and socket
+            r.extend_from_slice(&NS_NET);
+            r.extend_from_slice(&NS_HOST);
+            r.push(NS_RIP_SOCKET);
+            r.extend_from_slice(&[RIP_RESPONSE, NS_NET[0], NS_NET[1], 1]);
+            r[3] = ((r.len() - 2) * 2) as u16;
+            self.log.push(format!("routing request from {from:o}"));
+            self.pending.push_back((now + 2_000_000, r, false));
             return;
         }
-        // Client type Time; Time Protocol version 2, request (1).
-        if f[19] != PEX_CLIENT_TIME || f[20] != 2 || f[21] != 1 {
+        if f.len() < 20 || !matches!(ptype, IDP_PEX | IDP_OLD_PEX) || f[10] != NS_TIME_SOCKET {
+            return;
+        }
+        // Client type Time; Time Protocol version 2, request (1), or the
+        // old exchange's bare client type.
+        let old = ptype == IDP_OLD_PEX && f[19] == PEX_CLIENT_TIME;
+        if !old && (f.len() < 22 || f[19] != PEX_CLIENT_TIME || f[20] != 2 || f[21] != 1) {
             return;
         }
         let unix = period_unix_time();
         let t = unix + EPOCH_1901_TO_1970;
         let from = frame[0] as u8;
-        let mut r = vec![(from as u16) << 8 | self.host as u16, NS, 0xffff, 0, IDP_PEX];
+        let mut r = vec![(from as u16) << 8 | self.host as u16, NS, 0xffff, 0, ptype];
         r.extend_from_slice(&f[11..17]); // requester's net, host, socket
         r.extend_from_slice(&f[5..7]); // the net it addressed
         r.extend_from_slice(&NS_HOST);

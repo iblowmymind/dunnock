@@ -274,6 +274,12 @@ pub struct Rdc {
     // Drive state.
     cyl: usize,
     seek_done_at: u64,
+    /// When the pack is up to speed after power-on (the SA4000 takes about
+    /// two minutes): until then the drive shows neither SeekComplete nor
+    /// DevSelOK, so Boot falls back to the 3 Mb Ethernet ("The standard
+    /// trick for forcing an ether boot is to turn power off and then back
+    /// on", Dolphin Booting and MP Codes).  D0SPINUP=<ms> sets it.
+    ready_at: u64,
     sel_pulses: u8,
     sector: usize,
     sector_start: u64,
@@ -305,6 +311,7 @@ impl Rdc {
             rate_error: false,
             cyl: 0,
             seek_done_at: 0,
+            ready_at: std::env::var("D0SPINUP").ok().and_then(|v| v.parse::<u64>().ok()).map_or(0, |ms| ms * 1_000_000),
             sel_pulses: 2,
             sector: 0,
             sector_start: 0,
@@ -326,7 +333,7 @@ impl Rdc {
     }
 
     fn dev_sel_ok(&self) -> bool {
-        self.selected() && self.sel_pulses >= 2
+        self.selected() && self.sel_pulses >= 2 && self.now >= self.ready_at
     }
 
     fn head(&self) -> usize {
@@ -334,7 +341,7 @@ impl Rdc {
     }
 
     fn seek_complete(&self) -> bool {
-        self.now >= self.seek_done_at
+        self.now >= self.seek_done_at && self.now >= self.ready_at
     }
 
     fn status(&self) -> u16 {
