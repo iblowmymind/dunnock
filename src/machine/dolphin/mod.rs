@@ -919,7 +919,9 @@ mod trace_tests {
         if let Ok(spec) = std::env::var("D0FIND") {
             let pat: Vec<u16> = spec.split(',').map(|w| u16::from_str_radix(w, 8).unwrap()).collect();
             let rd = |va: u32| d.cpu.mem.translate(va).and_then(|ra| d.cpu.mem.read(ra));
-            for va in 0..0x10000u32 {
+            // D0FINDALL: search all 4M words of virtual memory, not the first 64K.
+            let top = if std::env::var_os("D0FINDALL").is_some() { 0x40_0000u32 } else { 0x10000 };
+            for va in 0..top {
                 if pat.iter().enumerate().all(|(i, &w)| rd(va + i as u32) == Some(w)) {
                     let ws: Vec<String> = (va..va + 16).map(|a| format!("{:o}", rd(a).unwrap_or(0))).collect();
                     eprintln!("found {va:o}: {}", ws.join(" "));
