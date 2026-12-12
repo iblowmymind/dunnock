@@ -978,8 +978,12 @@ impl Cpu {
                 if self.mesa_trace && htask == 0 {
                     // Pilot register layout (GlobalDefs.mc): PCB 30, LOCAL 34, CODE 42.
                     let (pcb, code) = (self.rm[0o30] as i32, self.rm[0o42] as i32);
+                    // The byte after the opcode (alpha), read from the code.
+                    let ab = (self.pcf & 7) as u32 + 1;
+                    let ava = ((self.rm[0o31] as u32 >> 8) << 16 | self.rm[0o30] as u32) + ab / 2;
+                    let alpha = self.mem.translate(ava).and_then(|r| self.mem.read(r)).map_or(0xffff, |w| if ab & 1 == 0 { w >> 8 } else { w & 0xff });
                     eprintln!(
-                        "MESA op {:03o} bpc {:o} pcf {:o} pcb {:o} code {:o}/{:o} L {:o} G {:o} stk {:o} T {:o} w4633 {:o} MDS {:o}/{:o} S {:?}",
+                        "MESA op {:03o} a {alpha:o} bpc {:o} pcf {:o} pcb {:o} code {:o}/{:o} L {:o} G {:o} stk {:o} T {:o} w4633 {:o} MDS {:o}/{:o} S {:?}",
                         self.bytecode,
                         (pcb - code) * 2 + (self.pcf & 7) as i32,
                         self.pcf,
@@ -1351,7 +1355,7 @@ impl Cpu {
                 let flags = ((e.map >> 12) & 0xf) << 4 | (card as u16) << 1 | ((quad >> 14) & 1) as u16;
                 let words = [hb | row, hb | col, hb | tr, hb | mrow, hb | mcol, hb | (!flags & 0xff)];
                 for (k, w) in words.iter().enumerate() {
-                    self.mem_write_r(r0.wrapping_add(k as u8), *w);
+                    self.mem_write_r(rm_blk(r0, k as u8), *w);
                 }
                 transport = 6;
             }
@@ -1450,7 +1454,7 @@ impl Cpu {
     fn note_unfilled(&mut self, typ: u8, r0: u8, n: usize) {
         if matches!(typ, MT_PFETCH1 | MT_PFETCH2 | MT_PFETCH4 | MT_PSTORE1 | MT_PSTORE2 | MT_PSTORE4) {
             for k in 0..n as u8 {
-                self.unfilled.push(r0.wrapping_add(k));
+                self.unfilled.push(rm_blk(r0, k));
             }
         }
     }
@@ -1511,7 +1515,7 @@ impl Cpu {
                 MT_IOSTORE4 | MT_IOSTORE16 => bus.io_store(iaddr, &mut words[..n]),
                 _ => {
                     for k in 0..n {
-                        words[k] = self.mem_read_r(r0.wrapping_add(k as u8));
+                        words[k] = self.mem_read_r(rm_blk(r0, k as u8));
                     }
                 }
             }
@@ -1534,7 +1538,7 @@ impl Cpu {
                 MT_IOFETCH4 | MT_IOFETCH16 => bus.io_fetch(iaddr, &words[..n]),
                 _ => {
                     for k in 0..n {
-                        self.mem_write_r(r0.wrapping_add(k as u8), words[k]);
+                        self.mem_write_r(rm_blk(r0, k as u8), words[k]);
                     }
                 }
             }
@@ -1735,4 +1739,12 @@ mod tests {
         assert_eq!(i.bsel, 2);
         assert!(i.parity_ok);
     }
+}
+
+/// The RM address of word `k` of a multiword reference whose first word
+/// goes to `r0`: the memory controller counts only the low four bits, so
+/// the address wraps within its 16-register block (Trinity MesaP.Mc
+/// RSLoadAndGo: "PFetch4 wraps the RM address from 17b back to 0").
+fn rm_blk(r0: u8, k: u8) -> u8 {
+    (r0 & 0xf0) | (r0.wrapping_add(k) & 0x0f)
 }

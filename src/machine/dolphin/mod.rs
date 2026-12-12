@@ -505,7 +505,8 @@ mod trace_tests {
     #[test]
     #[ignore]
     fn mp_history() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("roms/1100");
+        // D0ROMDIR=<dir>: ROMs and boot-server files from there instead.
+        let dir = std::env::var_os("D0ROMDIR").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("roms/1100"));
         // D0BOOTFILE=<.eb>: mount an SA4000 with that file as its boot chain.
         let disk = std::env::var("D0BOOTFILE").ok().map(|f| {
             let mut d = super::rdc::Sa4000::formatted();
