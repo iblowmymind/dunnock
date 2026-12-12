@@ -497,6 +497,19 @@ mod trace_tests {
             // D0ALTODISK=<Alto .dsk>: install it as Alto partition 1.
             if let Ok(a) = std::env::var("D0ALTODISK") {
                 let mut pack = super::altopack::AltoPack::parse(&std::fs::read(a).unwrap()).unwrap();
+                // D0ALTOKEEP=<name>,<name>...: delete every other file
+                // (SysDir and DiskDescriptor are always kept).
+                if let Ok(keep) = std::env::var("D0ALTOKEEP") {
+                    let keep: Vec<String> = keep.split(',').map(|k| k.trim_end_matches('.').to_ascii_lowercase()).collect();
+                    for e in pack.directory().unwrap() {
+                        let n = e.name.trim_end_matches('.').to_ascii_lowercase();
+                        if n == "sysdir" || n == "diskdescriptor" || keep.contains(&n) {
+                            continue;
+                        }
+                        pack.delete_file(&e.name).unwrap();
+                    }
+                    eprintln!("kept {:?}; free pages: {}", keep, pack.free_pages().unwrap());
+                }
                 // D0ALTOADD=<file>,<file>...: add files (an archive's ".1"
                 // version suffix dropped) to the Alto partition.
                 if let Ok(list) = std::env::var("D0ALTOADD") {
