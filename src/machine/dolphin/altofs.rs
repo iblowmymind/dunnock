@@ -445,3 +445,24 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod find_tests {
+    #[test]
+    #[ignore]
+    /// ALTOPACK=<pack> ALTOWORDS=<w>,<w>,... (octal): the pages whose data
+    /// starts with those words, with their header and label.
+    fn find_page() {
+        let p = super::AltoPack::parse(&std::fs::read(std::env::var("ALTOPACK").unwrap()).unwrap()).unwrap();
+        let pat: Vec<u16> = std::env::var("ALTOWORDS").unwrap().split(',').map(|w| u16::from_str_radix(w, 8).unwrap()).collect();
+        for (v, page) in p.pages.iter().enumerate() {
+            if page[10..].windows(pat.len()).any(|w| w == &pat[..]) {
+                let w: Vec<String> = page[..10].iter().map(|x| format!("{x:o}")).collect();
+                eprintln!("vda {v} da {:o}: {}", p.real_da(v), w.join(" "));
+            }
+        }
+        for e in p.directory().unwrap() {
+            eprintln!("{:30} sn {:o} {:o} leader {}", e.name, e.fp.sn[0], e.fp.sn[1], e.fp.leader);
+        }
+    }
+}
