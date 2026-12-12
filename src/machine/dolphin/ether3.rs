@@ -68,6 +68,12 @@ pub struct Ether3 {
     rx_next_word: u64,
     rx_ended: bool,
     excess: u16,
+    /// Purge mode with no packet in progress: the next packet is thrown
+    /// away (p2 a10a, p7); the boot EPROM and E3Load use this to skip the
+    /// echo of their own request.
+    purge: bool,
+    /// Loopback and jam-enable bits of the input state (status bits 10, 1).
+    in_state: u16,
     rx_queue: VecDeque<Frame>,
     // Output half.
     out_enable: bool,
@@ -91,6 +97,8 @@ impl Ether3 {
             rx_next_word: u64::MAX,
             rx_ended: false,
             excess: 0,
+            purge: false,
+            in_state: 0,
             rx_queue: VecDeque::new(),
             out_enable: false,
             out_eop: false,
@@ -106,16 +114,27 @@ impl Ether3 {
         if std::env::var_os("D0ETHERLOG").is_some() {
             eprintln!("ether3 {}: input state {:o} (fifo {} wire {} ended {})", self.now, v, self.rx_fifo.len(), self.rx_wire.len(), self.rx_ended);
         }
+        let in_progress = !self.rx_wire.is_empty() || !self.rx_fifo.is_empty();
         if v & 0o40 != 0 || v & 0o20 == 0 {
-            // Purge mode (or disable) throws away the packet in progress.
+            // Purge mode (or disable) throws away the packet in progress;
+            // purge with none in progress lasts until the next one ends.
             self.rx_fifo.clear();
             self.rx_wire.clear();
             self.rx_next_word = u64::MAX;
+            // An end of packet still latched (rx_ended) ends it at once:
+            // the boot EPROM rewrites purge+enable after each packet it takes.
+            self.purge = v & 0o40 != 0 && !in_progress && !self.rx_ended;
         }
+        let redundant = self.in_enable && v & 0o60 == 0o20;
         self.in_enable = v & 0o20 != 0;
-        self.rx_ended = false;
-        self.excess = 0;
-        self.status &= !0o124400;
+        self.in_state = v & 0o11;
+        if !redundant {
+            // A repeated enable (220B, as Pilot's QueueInput may issue)
+            // leaves the end-of-packet state of a received packet alone.
+            self.rx_ended = false;
+            self.excess = 0;
+            self.status &= !0o124400;
+        }
         self.start_receive();
     }
 
@@ -145,6 +164,12 @@ impl Ether3 {
 
     fn start_receive(&mut self) {
         if self.in_enable && self.rx_wire.is_empty() && self.rx_fifo.is_empty() && !self.rx_ended {
+            while self.purge {
+                match self.rx_queue.pop_front() {
+                    Some(_) => self.purge = false,
+                    None => return,
+                }
+            }
             if let Some(f) = self.rx_queue.pop_front() {
                 if std::env::var_os("D0ETHERLOG").is_some() {
                     let head: Vec<String> = f.iter().take(12).map(|w| format!("{w:o}")).collect();
@@ -195,6 +220,12 @@ impl Ether3 {
                         let pkt = std::mem::take(&mut self.tx_packet);
                         if !pkt.is_empty() {
                             self.node.receive(&pkt, t);
+                            // The receiver listens to the transceiver, so the
+                            // board hears its own packets (p15); Pilot's
+                            // EthernetOneHeadD0 sets hearSelf and relies on it.
+                            if self.rx_queue.len() < 64 {
+                                self.rx_queue.push_back(pkt.into());
+                            }
                         }
                         self.out_eop = false;
                         self.tx_done = true;
@@ -222,7 +253,17 @@ impl Controller for Ether3 {
     fn input(&mut self, unit: usize, reg: u8) -> u16 {
         match (unit, reg & 3) {
             (_, 1) => self.host as u16,
-            (_, 2) => self.status | (self.excess & 3) << 6,
+            // Low byte: the state bits (p8): 40 purge, 20 input enabled, 10
+            // loopback, 4 end of packet, 2 output enabled, 1 jam enable.
+            (_, 2) => {
+                self.status
+                    | (self.excess & 3) << 6
+                    | if self.purge { 0o40 } else { 0 }
+                    | if self.in_enable { 0o20 } else { 0 }
+                    | self.in_state
+                    | if self.out_eop { 0o4 } else { 0 }
+                    | if self.out_enable { 0o2 } else { 0 }
+            }
             (1, 3) => match self.rx_fifo.pop_front() {
                 Some(w) => w,
                 None => {
@@ -263,6 +304,10 @@ impl Controller for Ether3 {
                 }
                 if self.out_enable && !self.out_eop && self.tx_fifo.len() < FIFO {
                     self.tx_fifo.push_back(v);
+                    // Hardware starts at 12 words (p11 e8d/f7c) but also wakes
+                    // the task at <= 11; without the wakeup hold-off timers
+                    // (p13) the wakeup here is at <= 8, so start at 4 or a
+                    // 9-11 word packet would never get its end-of-packet.
                     if self.tx_next_word == u64::MAX && self.tx_fifo.len() >= 4 {
                         self.tx_next_word = self.now + WORD_NS;
                     }
@@ -288,7 +333,9 @@ impl Controller for Ether3 {
         if unit == 1 {
             self.rx_ended && self.rx_fifo.is_empty()
         } else {
-            self.status & 0o050000 != 0
+            // Output IOAttn rises at the end of every packet and stays up
+            // until output is reset (p11).
+            self.status & 0o050000 != 0 || self.tx_done
         }
     }
 
@@ -314,6 +361,8 @@ impl Controller for Ether3 {
         self.rx_ended = false;
         self.rx_next_word = u64::MAX;
         self.excess = 0;
+        self.purge = false;
+        self.in_state = 0;
         self.tx_fifo.clear();
         self.tx_packet.clear();
         self.tx_next_word = u64::MAX;

@@ -373,7 +373,8 @@ impl Cpu {
             rs232_out: 0,
             printer_out: 0,
             printer_in: 0xffff,
-            rs232_in: 0,
+            // An idle RS232 line is at mark (misc p13).
+            rs232_in: 0x00ff,
             parity: 0,
             fault: false,
             fault_delay: None,
@@ -551,12 +552,10 @@ impl Cpu {
             0o43 => ((self.apctask as u16) << 12) | (self.apc & 0xfff),
             // InCTsk follows CTask and stays frozen only while Fault is
             // asserted (4.6), when CTask itself has been forced to 15.
-            0o47 => {
-                let t = if self.fault { self.inctask } else { self.ctask };
-                ((t as u16) << 12) | (!self.cia & 0xfff)
-            }
+            0o47 => ((self.inctask as u16) << 12) | (!self.cia & 0xfff),
             0o53 => self.csdata,
-            0o57 => ((self.page as u16) << 12) | ((self.parity as u16) << 8) | (!self.boot_reason as u16 & 0xff),
+            // R[8:9] are grounded (cs p3).
+            0o57 => ((self.page as u16) << 12) | ((self.parity as u16) << 8) | (!self.boot_reason as u16 & 0x3f),
             _ => 0xffff,
         }
     }
@@ -711,18 +710,33 @@ impl Cpu {
                 }
             }
         }
+        // While MC1 holds a faulted reference, a memory instruction is
+        // aborted and repeated (memory busy, HM 4.5 case 2; Fault.mc: "a
+        // following reference is aborted if a page or write protect fault is
+        // about to happen for a PREVIOUS reference"), and so is the first mi
+        // of a bytecode while the emulator's reference is still being mapped
+        // (EmRef & NewInst, D0misc p.2 abort logic, HM 3.6.4.1).
+        if self.mc1_hold && self.fault_at.is_some() && !self.fault {
+            let a = self.next & 0xfff;
+            let i = self.decoded[a as usize];
+            if i.mem || (a & 0o6003 == 0o2001 && self.last_fault.1 <= 1) {
+                self.cycles += 2;
+                self.tick_misc(2, bus);
+                return 2;
+            }
+        }
         // A detected error faults a later instruction (4.6, D0 Gotchas).
         if let Some(d) = self.fault_delay {
             if d == 0 {
                 self.fault_delay = None;
-                if self.fault && self.ctask == 15 {
-                    // Fault while task 15 is handling one: boot.
+                if self.inctask == 15 {
+                    // CS p13: an error while InCTsk = 15 boots (ParityBoot);
+                    // otherwise it wakes task 15 (ParErrWakeup).
                     self.boot(BootReason::Parity, bus);
                     return 2;
                 }
                 if !self.fault {
                     self.fault = true;
-                    self.inctask = self.ctask;
                     self.cia = self.next;
                 }
                 self.ctask = 15;
@@ -772,6 +786,9 @@ impl Cpu {
         // PCF as it stood at t0: PCX latches this, not a NextData/NextInst
         // increment made by the same instruction (BackPC does PCF _ PCX-1).
         let pcf0 = self.pcf;
+        // SStkP and StkP are clocked on the same edge (ALU p11; manual 3.2.2):
+        // SStkP gets StkP as it stood before this instruction.
+        let stkp0 = self.stkp;
         let fn_ok = i.bsel == 2;
         let f1 = if fn_ok { Some(i.f1) } else { None };
         let gb = if f1 == Some(F1_GROUPB) { Some(i.f2) } else { None };
@@ -781,7 +798,11 @@ impl Cpu {
 
         // NextInst/NextData with an empty buffer trap to location 0 (4.5).
         if (f1 == Some(F1_NEXTINST) || f1 == Some(F1_NEXTDATA)) && self.pcf & 8 != 0 {
-            self.tpc[self.ctask as usize] = addr;
+            // CS p2: LoadTPC = Call | NIRet; without a Call TPC is left alone.
+            if i.jc == 5 {
+                self.tpc[self.ctask as usize] = addr;
+            }
+            self.cia = addr;
             self.next = 0;
             return 0;
         }
@@ -794,16 +815,17 @@ impl Cpu {
         let reading_r = i.aluf != 0 || i.bsel == 3 || matches!(f1, Some(F1_RF | F1_WFA | F1_WFB | F1_BBFA | F1_BBFB | F1_NEXTINST | F1_NEXTDATA));
         let h1 = match ra {
             Some(a) => {
-                // R bypass delivers the value being written, also when the
-                // write was held in H3P across memory references.  Only T
-                // (whose write address CTD is frozen by MemInst, 3.3) sees
-                // the address sum: the "bypass kludge" of 5.2.5.  AltoD0's
-                // Disk.Mc needs this: "rdcTemp1 _ x; Output[rdcTemp1,..];
-                // rdcTemp1 _ RSh[rdcTemp1,2]" (Output's RSEL is unused,
-                // D0Lang) and "rdcAltoCommand _ rdcAltoCommand, Return;
-                // PFetch1[..]; rdcAltoCommand _ rdcAltoCommand".
+                // The hardware bypass source is ALUOUT (ALU p1 e16b, p6
+                // H1_ALU'), and WA/CTD are frozen across memory instructions
+                // (ALU p15, CS p14): right after a memory reference the
+                // bypass gives the base-register sum (manual 5.2.5 rule 5,
+                // D0 Gotchas #11-13; SA4000Boot.Mc needs a NOP there).
+                // OPEN: taking ALUOUT here (D0BYPASS=alu) crashes Othello
+                // with MP 232 right after it comes up, so until that is
+                // understood the R bypass delivers the value being written;
+                // only T (frozen CTD, 3.3) sees the address sum.
                 if self.pw.r == Some(a) {
-                    self.pw.value
+                    if bypass_alu() { self.alu_prev } else { self.pw.value }
                 } else {
                     self.rm[a as usize]
                 }
@@ -1020,7 +1042,12 @@ impl Cpu {
             _ => {}
         }
         match f2 {
-            Some(F2_STKP) => self.stkp = alua as u8,
+            Some(F2_STKP) => {
+                self.stkp = alua as u8;
+                if self.stkp == STACK_LIMIT {
+                    self.raise(PAR_STACKOVF);
+                }
+            }
             Some(F2_STACKSHIFT) => bus.io_strobe(self.ctask),
             Some(F2_CYCLECONTROL) => {
                 self.dbx = (self.dbx & 0x30) | ((alua >> 4) & 0xf) as u8;
@@ -1042,7 +1069,6 @@ impl Cpu {
                 // (4.6) and InCTask follows it again.
                 self.parity = 0;
                 self.fault = false;
-                self.inctask = self.ctask;
                 freeze = false;
             }
             Some(GB_INCMPANEL) => self.mp_inc(),
@@ -1053,16 +1079,18 @@ impl Cpu {
                 self.boot(BootReason::Function, bus);
                 return 0;
             }
-            Some(GB_SETFAULT) => self.raise(0),
+            Some(GB_SETFAULT) => {
+                // CS p12: Breakpoint' drives FaultGo directly; the next
+                // instruction is the one aborted.
+                self.raise(0);
+                self.fault_delay = Some(0);
+            }
             Some(GB_APC) => apc_load = Some((alua & 0xfff, (alua >> 12) as u8)),
             Some(GB_RESTORE) => {
                 apc_load = Some((alua & 0xfff, (alua >> 12) as u8));
                 restore = true;
             }
-            Some(GB_RESETFAULT) => {
-                self.fault = false;
-                self.inctask = self.ctask;
-            }
+            Some(GB_RESETFAULT) => self.fault = false,
             Some(GB_USECTASK) => use_ctask = true,
             Some(g @ (GB_WRITECS02 | GB_WRITECS1 | GB_READCS)) => cs_func = Some(g),
             Some(GB_D0OFF) => {
@@ -1071,11 +1099,14 @@ impl Cpu {
             }
             _ => {}
         }
+        // APC and APCTask load from ALUA (CS p1, p14): APCTask = ALUA[0:3],
+        // normally 0 (D0 Gotcha #22: a Return after a Dispatch goes to task 0).
+        let dtask = (alua >> 12) as u8;
         if let Some(d) = dispatch {
-            apc_load = Some((d, htask));
+            apc_load = Some((d, dtask));
         }
         if let Some(d) = bb_disp {
-            apc_load = Some((d, htask));
+            apc_load = Some((d, dtask));
         }
 
         // ---- Control store read/write under CSOp (4.9).
@@ -1142,6 +1173,8 @@ impl Cpu {
                         self.tpc[self.ctask as usize] = 0o2001 + 4 * self.bytecode as u16;
                     }
                     let a = self.apc & 0xfff;
+                    // InCTsk is clocked only by a real Return (CS p2, p14).
+                    self.inctask = self.apctask;
                     if !self.fault {
                         self.ctask = self.apctask;
                     }
@@ -1177,7 +1210,7 @@ impl Cpu {
         // SStkP and PCX at bytecode starts: locations 2001b + 4n, n = 0-377b
         // (Hardware Manual 3.6.4.1), i.e. only within 2000b-3777b.
         if addr & 0o6003 == 0o2001 {
-            self.sstkp = self.stkp;
+            self.sstkp = stkp0;
             self.pcx = pcf0;
             if self.mesa_trace {
                 eprintln!("SSTK op {:03o} stkp {}", (addr - 0o2001) / 4, self.stkp);
@@ -1189,10 +1222,11 @@ impl Cpu {
 
         // ---- t3: Result, H3P.
         if restore {
-            self.res_neg = h2 & 0x8000 != 0;
-            self.res_carry = h2 & 0x4000 != 0;
-            self.res_nz = h2 & 0x2000 != 0;
-            self.res_noovf = h2 & 0x1000 != 0;
+            // ALU p10: Restore selects ALUOUT.00-03 into Result.
+            self.res_neg = aluout & 0x8000 != 0;
+            self.res_carry = aluout & 0x4000 != 0;
+            self.res_nz = aluout & 0x2000 != 0;
+            self.res_noovf = aluout & 0x1000 != 0;
         } else if !freeze {
             self.res_neg = aluout & 0x8000 != 0;
             self.res_carry = carry;
@@ -1227,6 +1261,7 @@ impl Cpu {
         let df2 = i.rmod;
         let f2 = if df2 { None } else { Some(i.f2) };
         let typ = i.aluf;
+        let stkp0 = self.stkp;
         // Base register (normal addressing; RMOD means DF2 here).
         let (ra, _) = self.raddr(i, i.rsel);
         let base = ra.unwrap_or(0);
@@ -1235,8 +1270,9 @@ impl Cpu {
         // pending register gets the held value even after other references.
         // (A non-memory instruction after a reference gets the ALU output,
         // i.e. the address sum: the "bypass kludge" in normal_inst.)
-        let h1 = if self.pw.r == Some(base) { self.pw.value } else { self.rm[base as usize] };
-        let tval = if self.pw.t == Some(self.ctask) { self.pw.value } else { self.t[self.ctask as usize] };
+        let byp = if bypass_alu() { self.alu_prev } else { self.pw.value };
+        let h1 = if self.pw.r == Some(base) { byp } else { self.rm[base as usize] };
+        let tval = if self.pw.t == Some(self.ctask) { byp } else { self.t[self.ctask as usize] };
         let h2 = if df2 { i.f2 as u16 } else { tval };
         let (sum, carry, ovf) = Self::alu(h1, h2, 0o14, false);
         // The odd base register, read in cycle 1 without bypass.
@@ -1288,6 +1324,11 @@ impl Cpu {
             };
             r0 = Self::stkp_add(n, ra);
             self.stkp = Self::stkp_add(n, fin);
+            // StackOvf is a PROM function of the StkP register (ALU p11 a2,
+            // CS p13 i3e), whatever changed it.
+            if self.stkp == STACK_LIMIT {
+                self.raise(PAR_STACKOVF);
+            }
         }
         let iaddr = match typ {
             MT_INPUT | MT_OUTPUT | MT_READPIPE => (h2 as u8) | (self.ctask << 4),
@@ -1347,8 +1388,9 @@ impl Cpu {
                     | ((!self.mc1_err[0] as u16) << 13)
                     | ((!self.mc1_err[1] as u16) << 12)
                     | ((self.h4pe as u16) << 11)
-                    | ((self.map_bnd as u16) << 10)
-                    | 0x0300;
+                    | ((self.map_bnd as u16) << 10);
+                // R.06/R.07 are grounded (D0mem p.15, S241 a7i): Fault.mc's
+                // MC1Notify needs them 0 to tell write protect from vacant.
                 // Figure 5.5, as Fault.Mc decodes it: n = map row' (VPage
                 // low 7 bits), n+1 = map column' (VPage high 7 bits), n+2 =
                 // task',,reftype', n+3 = Blk.1',,main row', n+4 = main
@@ -1359,8 +1401,8 @@ impl Cpu {
                 let real = ((e.map as u32 & 0x0fff) << 8) | (e.va & 0xff);
                 let quad = (real >> 2) & 0x7fff;
                 let card = (real >> 17) & 7;
-                let row = !(vpage & 0x7f) as u16 & 0xff;
-                let col = !(vpage >> 7) as u16 & 0xff;
+                let row = !(vpage & 0x7f) as u16 & 0x7f;
+                let col = !(vpage >> 7) as u16 & 0x7f;
                 let tr = !(((e.task as u16) << 4) | e.reftype as u16) & 0xff;
                 let mrow = !((quad >> 6) & 0xff) as u16 & 0xff;
                 let mcol = !(quad & 0x3f) as u16 & 0xff;
@@ -1380,7 +1422,12 @@ impl Cpu {
         // Functions available in memory instructions (F2 only, DF2=0).
         let freeze = f2 == Some(F2_FREEZERESULT) || self.fault;
         match f2 {
-            Some(F2_STKP) => self.stkp = h1 as u8,
+            Some(F2_STKP) => {
+                self.stkp = h1 as u8;
+                if self.stkp == STACK_LIMIT {
+                    self.raise(PAR_STACKOVF);
+                }
+            }
             Some(F2_STACKSHIFT) => bus.io_strobe(self.ctask),
             Some(F2_SALUF) => self.saluf = h2 as u8,
             _ => {}
@@ -1407,6 +1454,7 @@ impl Cpu {
                     self.tpc[self.ctask as usize] = 0o2001 + 4 * self.bytecode as u16;
                 }
                 let a = self.apc & 0xfff;
+                self.inctask = self.apctask;
                 if !self.fault {
                     self.ctask = self.apctask;
                 }
@@ -1425,7 +1473,7 @@ impl Cpu {
         self.csin_ext = (h2 & 0xf) as u8;
         self.csop = false;
         if addr & 0o6003 == 0o2001 {
-            self.sstkp = self.stkp;
+            self.sstkp = stkp0;
             self.pcx = self.pcf;
         }
         if !freeze {
@@ -1502,6 +1550,8 @@ impl Cpu {
                 self.ring_frozen = true;
             }
             self.raise(PAR_MEMERR);
+            // A faulted reference moves no data, so it suspends nothing
+            // (HM Fig 5.8) except PStore4's four-cycle transfer.
             // An MC1 fault aborts the first instruction that starts about
             // six cycles after the reference (Klamath Fault.Mc: "allow ~6
             // cycles after the PFetch/PStore; the mi after that is
@@ -1515,10 +1565,10 @@ impl Cpu {
             // fetch is lost.
             if self.fault_delay == Some(1) {
                 self.fault_delay = None;
-                self.fault_at = Some(self.cycles + if typ == MT_PSTORE4 { 5 } else { 7 });
+                self.fault_at = Some(self.cycles + if typ == MT_PSTORE4 { 9 } else { 7 });
             }
             self.note_unfilled(typ, r0, n);
-            return 2;
+            return if typ == MT_PSTORE4 { 4 } else { 0 };
         }
         me.0 |= if store { 0x3000 } else { 0x1000 };
         self.mem.map[idx] = me;
@@ -1601,12 +1651,16 @@ impl Cpu {
         let mut nd = data;
         let mut ns = state;
         let mut wake = false;
+        // The Carry flip-flop is reloaded every slot from the PROM's SetCarry
+        // output, which is 1 only in states 0 and 9 (misc p12/p13; table
+        // t12sb1 in cyan/d0/D0cardtester misc6.tst; HWM Table 3.10).
+        let mut set_carry = false;
         match state {
             0 => {
                 if carry {
                     nd = data.wrapping_sub(1);
                 }
-                self.timer_carry = zero && carry;
+                set_carry = zero && carry;
             }
             1 | 2 | 3 => {
                 if carry {
@@ -1637,7 +1691,7 @@ impl Cpu {
             8 => nd = data.wrapping_sub(1),
             9 => {
                 nd = data.wrapping_sub(1);
-                self.timer_carry = zero;
+                set_carry = zero;
             }
             12 | 13 => {
                 nd = data.wrapping_sub(1);
@@ -1648,6 +1702,7 @@ impl Cpu {
             }
             _ => {}
         }
+        self.timer_carry = set_carry;
         if wake {
             self.timer_wake = true;
             // The slot number reads back complemented: Timer.Mc dispatches
@@ -1766,6 +1821,13 @@ mod tests {
 /// goes to `r0`: the memory controller counts only the low four bits, so
 /// the address wraps within its 16-register block (Trinity MesaP.Mc
 /// RSLoadAndGo: "PFetch4 wraps the RM address from 17b back to 0").
+/// D0BYPASS=alu: hardware R/T bypass from ALUOUT across memory references.
+fn bypass_alu() -> bool {
+    use std::sync::OnceLock;
+    static V: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| std::env::var("D0BYPASS").map_or(false, |v| v == "alu"))
+}
+
 fn rm_blk(r0: u8, k: u8) -> u8 {
     (r0 & 0xf0) | (r0.wrapping_add(k) & 0x0f)
 }
