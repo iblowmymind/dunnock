@@ -284,14 +284,17 @@ impl AltoPack {
     /// can be made contiguous (as Lisp.VirtualMem must be), counting its
     /// leader page.
     pub fn largest_free_run(&self) -> Result<usize, String> {
+        Ok(self.largest_free_runs(1)?)
+    }
+
+    /// The pages in the `k` longest free runs together: the largest file
+    /// that can be made in at most `k` extents.
+    pub fn largest_free_runs(&self, k: usize) -> Result<usize, String> {
         let dd = self.lookup("DiskDescriptor")?.ok_or("no DiskDescriptor")?;
         let bt = self.bit_table(&self.read_file(&dd.fp)?)?;
-        let (mut best, mut run) = (0, 0);
-        for v in 1..bt.pages {
-            run = if bt.get(v) { 0 } else { run + 1 };
-            best = best.max(run);
-        }
-        Ok(best)
+        let mut lens: Vec<usize> = bt.free_runs().into_iter().map(|r| r.1).collect();
+        lens.sort_unstable_by(|a, b| b.cmp(a));
+        Ok(lens.iter().take(k).sum())
     }
 
     pub fn free_pages(&self) -> Result<usize, String> {
@@ -356,11 +359,41 @@ impl BitTable {
                 return Some(r);
             }
         }
-        let free: Vec<usize> = (1..self.pages).filter(|&v| !self.get(v)).take(n).collect();
+        // No single run: take the longest runs first, so the file has as
+        // few extents as possible (Lisp's vmem file map has few entries).
+        let mut runs = self.free_runs();
+        runs.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let mut free = Vec::new();
+        for (start, len) in runs {
+            let k = len.min(n - free.len());
+            free.extend(start..start + k);
+            if free.len() == n {
+                break;
+            }
+        }
+        free.sort_unstable();
         (free.len() == n).then(|| {
             free.iter().for_each(|&p| self.set(p, true));
             free
         })
+    }
+
+    /// The runs of free pages, as (first page, length), in address order.
+    fn free_runs(&self) -> Vec<(usize, usize)> {
+        let mut runs = Vec::new();
+        let mut v = 1;
+        while v < self.pages {
+            if self.get(v) {
+                v += 1;
+                continue;
+            }
+            let start = v;
+            while v < self.pages && !self.get(v) {
+                v += 1;
+            }
+            runs.push((start, v - start));
+        }
+        runs
     }
 
     fn alloc_near(&mut self, after: usize) -> Option<usize> {

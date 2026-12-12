@@ -539,15 +539,14 @@ mod trace_tests {
                     }
                     eprintln!("free pages: {}", pack.free_pages().unwrap());
                 }
-                // D0ALTOVMEM=<pages>|max: a contiguous Lisp.VirtualMem of
-                // that many pages (as "CreateFile Lisp.VirtualMem <pages>"
-                // makes; "max" takes the longest free run, leaving at least
-                // 200 pages free).
+                // D0ALTOVMEM=<pages>|max: a Lisp.VirtualMem of that many
+                // pages (as "CreateFile Lisp.VirtualMem <pages>" makes);
+                // "max" takes the two longest free runs (the DiskDescriptor
+                // sits mid-pack), less the leader and the empty last page,
+                // leaving at least 200 pages free.
                 if let Ok(v) = std::env::var("D0ALTOVMEM") {
-                    // "max": the longest contiguous run (less the leader and
-                    // the empty last page), leaving 200 pages free.
                     let n = if v == "max" {
-                        (pack.largest_free_run().unwrap().saturating_sub(2)).min(pack.free_pages().unwrap().saturating_sub(200))
+                        (pack.largest_free_runs(2).unwrap().saturating_sub(2)).min(pack.free_pages().unwrap().saturating_sub(200))
                     } else {
                         v.parse().unwrap()
                     };
