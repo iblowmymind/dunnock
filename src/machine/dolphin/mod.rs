@@ -1089,4 +1089,50 @@ mod trace_tests {
         let out = std::env::var("D0PNG").unwrap_or("/tmp/d0display.png".into());
         std::fs::write(out, fb.to_png()).unwrap();
     }
+
+    /// Run a Xerox microdiagnostic (.MB) the way its Midas command file
+    /// does: Boot, load, start at GO in task 0, and stop at the first
+    /// instruction marked as a breakpoint (PASSED-xxx-TEST on success).
+    /// D0DIAG=<path to .MB>, D0STEPS=<instruction limit>.
+    #[test]
+    #[ignore]
+    fn microdiag() {
+        let path = std::env::var("D0DIAG").expect("D0DIAG=<file.MB>");
+        let mb = crate::machine::dolphin::microcode::parse_mb(&std::fs::read(&path).unwrap()).unwrap();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("roms/1100");
+        let mut d = super::Dolphin::with_parts(super::load_boot_rom(&dir).unwrap(), &[96, 96, 96, 96], super::default_boards(&dir));
+        d.cpu.boot(super::cpu::BootReason::Tester, &mut d.bus);
+        for &(a, w) in &mb.im {
+            d.cpu.write_cs(a as usize, w);
+        }
+        for &(a, v) in &mb.rm {
+            d.cpu.rm[a as usize & 0xff] = v;
+        }
+        let im_sym = |name: &str| mb.symbols.iter().find(|s| s.0.eq_ignore_ascii_case(name) && s.1 == 1).map(|s| mb.im_addr[s.2 as usize]);
+        let name_of = |a: u16| mb.symbols.iter().filter(|s| s.1 == 1 && mb.im_addr.get(s.2 as usize) == Some(&a)).map(|s| s.0.clone()).collect::<Vec<_>>().join("/");
+        let start = im_sym("GO").or_else(|| im_sym("START")).expect("no GO/START");
+        d.cpu.next = start;
+        d.cpu.tpc[0] = start;
+        d.cpu.page = (start >> 8) as u8;
+        d.cpu.trace = std::env::var_os("D0TRACE").is_some();
+        let limit: u64 = std::env::var("D0STEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(200_000_000);
+        let bps: std::collections::HashSet<u16> = mb.breakpoints.iter().copied().collect();
+        let mut n = 0u64;
+        loop {
+            d.step();
+            n += 1;
+            let a = d.cpu.next & 0xfff;
+            if bps.contains(&a) {
+                eprintln!("BREAK at {a:o} {} after {n} instructions, task {} MP {} {}", name_of(a), d.cpu.ctask, d.cpu.mpanel, d.cpu.state_line());
+                let r: Vec<String> = (0..64).map(|i| format!("{:o}", d.cpu.rm[i])).collect();
+                eprintln!("RM 0-77: {}", r.join(" "));
+                eprintln!("T: {:?}", d.cpu.t.iter().map(|v| format!("{v:o}")).collect::<Vec<_>>());
+                break;
+            }
+            if n >= limit {
+                eprintln!("TIMEOUT after {n}: next {a:o} {} {}", name_of(a), d.cpu.state_line());
+                break;
+            }
+        }
+    }
 }

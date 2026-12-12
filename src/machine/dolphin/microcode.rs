@@ -33,6 +33,10 @@ pub struct MbFile {
     pub im: Vec<(u16, u64)>,
     pub rm: Vec<(u16, u16)>,
     pub symbols: Vec<(String, u16, u16)>,
+    /// CS address of each IM word, in .mb order (IM symbol values index this).
+    pub im_addr: Vec<u16>,
+    /// CS addresses of instructions MicroD marked as Midas breakpoints.
+    pub breakpoints: Vec<u16>,
 }
 
 pub fn parse_mb(data: &[u8]) -> Result<MbFile, String> {
@@ -83,6 +87,11 @@ pub fn parse_mb(data: &[u8]) -> Result<MbFile, String> {
                         }
                         if name == "IM" {
                             out.im.push((d[3] & 0o7777, cs_word(d[0], d[1], d[2])));
+                            out.im_addr.push(d[3] & 0o7777);
+                            // W3[0] carries D0Lang's BRKP@ bit.
+                            if d[3] & 0x8000 != 0 {
+                                out.breakpoints.push(d[3] & 0o7777);
+                            }
                         } else if name == "RM" {
                             out.rm.push((addr, d[0]));
                         }
