@@ -163,6 +163,9 @@ impl Ether3 {
             match self.rx_wire.pop_front() {
                 Some(w) => {
                     if self.rx_fifo.len() >= FIFO {
+                        if std::env::var_os("D0ETHERLOG").is_some() {
+                            eprintln!("ether3 {t}: input data late");
+                        }
                         self.status |= ST_IDL;
                     } else {
                         self.rx_fifo.push_back(w);

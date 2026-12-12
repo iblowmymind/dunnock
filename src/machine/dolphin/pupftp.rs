@@ -140,6 +140,23 @@ pub struct FtpServer {
     pub log: Vec<String>,
 }
 
+/// The Pup software checksum of the words from the length word through the
+/// last data word: a ones-complement add-and-left-cycle, with 177777 (no
+/// checksum) turned into 0.
+pub fn pup_checksum(words: &[u16]) -> u16 {
+    let mut sum: u16 = 0;
+    for &w in words {
+        let (t, c) = sum.overflowing_add(w);
+        sum = t.wrapping_add(c as u16);
+        sum = sum.rotate_left(1);
+    }
+    if sum == 0xffff {
+        0
+    } else {
+        sum
+    }
+}
+
 fn plist(props: &[(&str, String)]) -> Vec<u8> {
     let mut s = String::from("(");
     for (k, v) in props {
@@ -249,7 +266,7 @@ impl FtpServer {
         for c in data.chunks(2) {
             f.push(u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)]));
         }
-        f.push(0xffff); // no checksum
+        f.push(pup_checksum(&f[2..]));
         f
     }
 
