@@ -10,7 +10,7 @@ Dunnock is a multisystem emulator for the Xerox **8010/1108** ("Dandelion"), **6
 | 6085/1186 (Dove) | Working under Mesa, Lisp, Smalltalk. Every standard and optional hardware feature (MEB, LPO, SPO, PCE) implemented. |
 | 6085-2 (Duke) | Working under Mesa. Same as 6085, but 386 PCX (PC Companion) is pending investigation and software. |
 | Dorado | Maybe one day... |
-| 1100 (Dolphin) | In progress. Boots the AltoD0 Alto emulator, Pilot (Othello 11.0) and Interlisp-D Chorus, Fugue 4/5/6, Carol and Harmony from microcode. Koto and later releases dropped the Dolphin. |
+| 1100 (Dolphin) | In progress. Boots the AltoD0 Alto emulator, Pilot (Othello 11.0) and Interlisp-D Chorus, Fugue 4/5/6, Carol, Harmony, Intermezzo and JCAI from microcode. Koto and later releases dropped the Dolphin. |
 
 ### Screenshots
 
