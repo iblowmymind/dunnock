@@ -1,0 +1,447 @@
+//! The Alto file system on an [`AltoPack`]: reading the directory and
+//! files, and adding files, so that software kept in archives as separate
+//! files (Smalltalk-80 for the Dolphin, for instance) can be put on an
+//! Alto partition.
+//!
+//! The format is from AltoFileSys.d and Disks.d (Alto OS sources, CHM):
+//! - every page has a label [next DA, previous DA, blank, byte count, page
+//!   number, version, serial number (2 words)] where the DAs are real disk
+//!   addresses; a free page has an all-ones label;
+//! - page 0 of a file is its leader page (times, name, properties, hints);
+//!   the data pages follow, all full (512 bytes) except the last, which
+//!   holds fewer than 512 bytes (possibly none);
+//! - SysDir, whose leader is at virtual address 1, holds directory
+//!   entries [type(6) length(10), FP (5 words), name (BCPL string)];
+//! - DiskDescriptor holds the KDH header (16 words) and the bit table of
+//!   pages in use, indexed by virtual address, most significant bit first.
+
+use super::altopack::AltoPack;
+
+const LABEL: usize = 2;
+const DATA: usize = 10;
+const FREE_LABEL: [u16; 8] = [0xffff; 8];
+
+/// The file pointer of a file: serial number, version, leader page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fp {
+    pub sn: [u16; 2],
+    pub version: u16,
+    pub leader: usize,
+}
+
+impl Fp {
+    fn words(&self) -> [u16; 5] {
+        [self.sn[0], self.sn[1], self.version, 0, self.leader as u16]
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DirEntry {
+    pub name: String,
+    pub fp: Fp,
+}
+
+/// Alto time (seconds since 1 January 1901, GMT) of 15 November 1982.
+const FILE_TIME: u32 = 2_667_686_400;
+
+impl AltoPack {
+    fn label(&self, v: usize) -> &[u16] {
+        &self.pages[v][LABEL..LABEL + 8]
+    }
+
+    /// The virtual addresses of a file's pages, leader first, following
+    /// the label chain and checking serial numbers and page numbers.
+    pub fn chain(&self, fp: &Fp) -> Result<Vec<usize>, String> {
+        let mut v = fp.leader;
+        let mut out = Vec::new();
+        loop {
+            let l = self.label(v);
+            if l[6] != fp.sn[0] || l[7] != fp.sn[1] || l[4] as usize != out.len() {
+                return Err(format!("page {v} is not page {} of file {:o}/{:o}", out.len(), fp.sn[0], fp.sn[1]));
+            }
+            out.push(v);
+            if l[0] == 0 {
+                return Ok(out);
+            }
+            v = self.vda(l[0]).ok_or_else(|| format!("bad next address {:o} on page {v}", l[0]))?;
+            if out.len() > self.pages() {
+                return Err("label chain loops".into());
+            }
+        }
+    }
+
+    /// The contents of a file (its data pages).
+    pub fn read_file(&self, fp: &Fp) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+        for &v in &self.chain(fp)?[1..] {
+            let n = (self.label(v)[3] as usize).min(512);
+            let data = &self.pages[v][DATA..];
+            out.extend((0..n).map(|i| (data[i / 2] >> if i % 2 == 0 { 8 } else { 0 }) as u8));
+        }
+        Ok(out)
+    }
+
+    /// SysDir's file pointer, from the label of its leader page.
+    fn sysdir(&self) -> Fp {
+        let l = self.label(1);
+        Fp { sn: [l[6], l[7]], version: l[5], leader: 1 }
+    }
+
+    /// The directory, as (byte offset of the entry, entry) pairs.
+    fn dir_entries(&self, dir: &[u8]) -> Vec<(usize, Option<DirEntry>)> {
+        let word = |i: usize| u16::from_be_bytes([dir[i], dir[i + 1]]);
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i + 2 <= dir.len() {
+            let h = word(i);
+            let len = (h & 0x3ff) as usize * 2;
+            if len == 0 || i + len > dir.len() {
+                break;
+            }
+            let e = (h >> 10 == 1 && len >= 13).then(|| {
+                let fpw: Vec<u16> = (0..5).map(|k| word(i + 2 + 2 * k)).collect();
+                let n = dir[i + 12] as usize;
+                let name = dir[i + 13..(i + 13 + n).min(i + len)].iter().map(|&b| b as char).collect();
+                DirEntry { name, fp: Fp { sn: [fpw[0], fpw[1]], version: fpw[2], leader: fpw[4] as usize } }
+            });
+            out.push((i, e));
+            i += len;
+        }
+        out
+    }
+
+    pub fn directory(&self) -> Result<Vec<DirEntry>, String> {
+        let dir = self.read_file(&self.sysdir())?;
+        Ok(self.dir_entries(&dir).into_iter().filter_map(|e| e.1).collect())
+    }
+
+    pub fn lookup(&self, name: &str) -> Result<Option<DirEntry>, String> {
+        let want = alto_name(name);
+        Ok(self.directory()?.into_iter().find(|e| e.name.eq_ignore_ascii_case(&want)))
+    }
+
+    /// Rewrite a file's contents in place, keeping its page count (used for
+    /// SysDir and DiskDescriptor), or growing it with pages from `alloc`.
+    fn rewrite(&mut self, fp: &Fp, bytes: &[u8], bt: &mut BitTable) -> Result<(), String> {
+        let mut pages = self.chain(fp)?;
+        let need = bytes.len() / 512 + 1;
+        while pages.len() - 1 < need {
+            let v = bt.alloc_near(*pages.last().unwrap()).ok_or("the disk is full")?;
+            pages.push(v);
+        }
+        if pages.len() - 1 > need {
+            return Err("a system file would shrink".into());
+        }
+        self.write_chain(fp, &pages, bytes);
+        // Keep the leader's end-of-file hint (hintLastPageFa) true: the OS
+        // appends to a file (SysDir in particular) from it.
+        let last = *pages.last().unwrap();
+        let hint = [last as u16, (pages.len() - 1) as u16, (bytes.len() % 512) as u16];
+        self.pages[pages[0]][DATA + 253..DATA + 256].copy_from_slice(&hint);
+        Ok(())
+    }
+
+    /// Write the data pages of a file whose leader is pages[0], setting
+    /// every label.
+    fn write_chain(&mut self, fp: &Fp, pages: &[usize], bytes: &[u8]) {
+        for (n, &v) in pages.iter().enumerate() {
+            let next = pages.get(n + 1).map_or(0, |&p| self.real_da(p));
+            let prev = if n == 0 { 0 } else { self.real_da(pages[n - 1]) };
+            let count = if n == 0 { 512 } else { (bytes.len() - (n - 1) * 512).min(512) };
+            let label = [next, prev, 0, count as u16, n as u16, fp.version, fp.sn[0], fp.sn[1]];
+            self.pages[v][LABEL..LABEL + 8].copy_from_slice(&label);
+            if n > 0 {
+                let chunk = &bytes[(n - 1) * 512..(n - 1) * 512 + count];
+                let data = &mut self.pages[v][DATA..];
+                data.fill(0);
+                for (i, b) in chunk.iter().enumerate() {
+                    data[i / 2] |= (*b as u16) << if i % 2 == 0 { 8 } else { 0 };
+                }
+            }
+        }
+    }
+
+    /// Add a file (replacing one of the same name), allocating its pages
+    /// consecutively where possible.
+    pub fn add_file(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        let name = alto_name(name);
+        if name.len() > 39 {
+            return Err(format!("{name}: Alto file names have at most 39 characters"));
+        }
+        if self.lookup(&name)?.is_some() {
+            self.delete_file(&name)?;
+        }
+        let dd = self.lookup("DiskDescriptor")?.ok_or("no DiskDescriptor")?;
+        let mut ddb = self.read_file(&dd.fp)?;
+        let mut bt = BitTable::from_descriptor(&ddb, self.pages())?;
+        let n = bytes.len() / 512 + 2;
+        let pages = bt.alloc_run(n).ok_or_else(|| format!("{name}: the disk has no room for {n} pages"))?;
+        // Next serial number.
+        let w = |b: &[u8], i: usize| u16::from_be_bytes([b[2 * i], b[2 * i + 1]]);
+        let sn = ((w(&ddb, 4) as u32 & 0x1fff) << 16 | w(&ddb, 5) as u32) + 1;
+        let fp = Fp { sn: [(sn >> 16) as u16 & 0x1fff, sn as u16], version: 1, leader: pages[0] };
+        self.write_chain(&fp, &pages, bytes);
+        // Leader page.
+        let last = *pages.last().unwrap();
+        let mut ld = [0u16; 256];
+        for t in 0..3 {
+            ld[2 * t] = (FILE_TIME >> 16) as u16;
+            ld[2 * t + 1] = FILE_TIME as u16;
+        }
+        let mut nb = vec![name.len() as u8];
+        nb.extend(name.bytes());
+        for (i, b) in nb.iter().enumerate() {
+            ld[6 + i / 2] |= (*b as u16) << if i % 2 == 0 { 8 } else { 0 };
+        }
+        ld[246] = (26 << 8) | 210;
+        ld[247] = 0x8000; // consecutive
+        ld[248..253].copy_from_slice(&self.sysdir().words());
+        ld[253..256].copy_from_slice(&[last as u16, (pages.len() - 1) as u16, (bytes.len() % 512) as u16]);
+        self.pages[pages[0]][DATA..].copy_from_slice(&ld);
+        // Directory entry.
+        let sysdir = self.sysdir();
+        let mut dir = self.read_file(&sysdir)?;
+        let mut entry: Vec<u8> = Vec::new();
+        let len_words = (12 + nb.len()).div_ceil(2);
+        entry.extend(((1u16 << 10) | len_words as u16).to_be_bytes());
+        for v in fp.words() {
+            entry.extend(v.to_be_bytes());
+        }
+        entry.extend(&nb);
+        entry.resize(len_words * 2, 0);
+        // A free entry big enough (split if larger), else the end.
+        let slot = self.dir_entries(&dir).into_iter().find_map(|(i, e)| {
+            let free = (u16::from_be_bytes([dir[i], dir[i + 1]]) & 0x3ff) as usize * 2;
+            (e.is_none() && u16::from_be_bytes([dir[i], dir[i + 1]]) >> 10 == 0 && (free == entry.len() || free >= entry.len() + 2))
+                .then_some((i, free))
+        });
+        match slot {
+            Some((i, free)) => {
+                dir[i..i + entry.len()].copy_from_slice(&entry);
+                if free > entry.len() {
+                    let rest = ((free - entry.len()) / 2) as u16;
+                    dir[i + entry.len()..i + entry.len() + 2].copy_from_slice(&rest.to_be_bytes());
+                }
+            }
+            None => {
+                let end = self.dir_entries(&dir).last().map_or(0, |&(i, _)| i + (u16::from_be_bytes([dir[i], dir[i + 1]]) & 0x3ff) as usize * 2);
+                dir.truncate(end);
+                dir.extend(&entry);
+            }
+        }
+        self.rewrite(&sysdir, &dir, &mut bt)?;
+        // DiskDescriptor: last serial number, free count, bit table.
+        ddb[8..12].copy_from_slice(&[(fp.sn[0] >> 8) as u8, fp.sn[0] as u8, (fp.sn[1] >> 8) as u8, fp.sn[1] as u8]);
+        bt.store(&mut ddb);
+        self.rewrite(&dd.fp, &ddb, &mut bt.clone())?;
+        Ok(())
+    }
+
+    /// Remove a file: free its pages and its directory entry.
+    pub fn delete_file(&mut self, name: &str) -> Result<(), String> {
+        let e = self.lookup(name)?.ok_or_else(|| format!("{name}: no such file"))?;
+        let dd = self.lookup("DiskDescriptor")?.ok_or("no DiskDescriptor")?;
+        let mut ddb = self.read_file(&dd.fp)?;
+        let mut bt = BitTable::from_descriptor(&ddb, self.pages())?;
+        for v in self.chain(&e.fp)? {
+            self.pages[v][LABEL..LABEL + 8].copy_from_slice(&FREE_LABEL);
+            bt.set(v, false);
+        }
+        let sysdir = self.sysdir();
+        let mut dir = self.read_file(&sysdir)?;
+        for (i, de) in self.dir_entries(&dir) {
+            if de.is_some_and(|d| d.fp == e.fp) {
+                dir[i] &= 0x03; // type 0, length kept
+            }
+        }
+        self.rewrite(&sysdir, &dir, &mut bt)?;
+        bt.store(&mut ddb);
+        self.rewrite(&dd.fp, &ddb, &mut bt.clone())?;
+        Ok(())
+    }
+
+    pub fn free_pages(&self) -> Result<usize, String> {
+        let dd = self.lookup("DiskDescriptor")?.ok_or("no DiskDescriptor")?;
+        let bt = BitTable::from_descriptor(&self.read_file(&dd.fp)?, self.pages())?;
+        Ok((0..bt.pages).filter(|&v| !bt.get(v)).count())
+    }
+}
+
+/// Alto file names end in a period.
+fn alto_name(name: &str) -> String {
+    if name.ends_with('.') { name.to_string() } else { format!("{name}.") }
+}
+
+#[derive(Clone)]
+struct BitTable {
+    words: Vec<u16>,
+    pages: usize,
+}
+
+impl BitTable {
+    fn from_descriptor(dd: &[u8], pages: usize) -> Result<BitTable, String> {
+        let w = |i: usize| u16::from_be_bytes([dd[2 * i], dd[2 * i + 1]]);
+        if dd.len() < 32 {
+            return Err("short DiskDescriptor".into());
+        }
+        let size = w(7) as usize;
+        if dd.len() < 32 + 2 * size || size * 16 < pages {
+            return Err("DiskDescriptor bit table does not cover the disk".into());
+        }
+        Ok(BitTable { words: (0..size).map(|i| w(16 + i)).collect(), pages })
+    }
+
+    fn store(&self, dd: &mut [u8]) {
+        for (i, w) in self.words.iter().enumerate() {
+            dd[32 + 2 * i..34 + 2 * i].copy_from_slice(&w.to_be_bytes());
+        }
+        let free = (0..self.pages).filter(|&v| !self.get(v)).count() as u16;
+        dd[18..20].copy_from_slice(&free.to_be_bytes());
+    }
+
+    fn get(&self, v: usize) -> bool {
+        self.words[v / 16] & (0x8000 >> (v % 16)) != 0
+    }
+
+    fn set(&mut self, v: usize, used: bool) {
+        if used {
+            self.words[v / 16] |= 0x8000 >> (v % 16);
+        } else {
+            self.words[v / 16] &= !(0x8000 >> (v % 16));
+        }
+    }
+
+    /// n consecutive free pages if there are, else any n free pages.
+    fn alloc_run(&mut self, n: usize) -> Option<Vec<usize>> {
+        let mut run = 0;
+        for v in 1..self.pages {
+            run = if self.get(v) { 0 } else { run + 1 };
+            if run == n {
+                let r: Vec<usize> = (v + 1 - n..=v).collect();
+                r.iter().for_each(|&p| self.set(p, true));
+                return Some(r);
+            }
+        }
+        let free: Vec<usize> = (1..self.pages).filter(|&v| !self.get(v)).take(n).collect();
+        (free.len() == n).then(|| {
+            free.iter().for_each(|&p| self.set(p, true));
+            free
+        })
+    }
+
+    fn alloc_near(&mut self, after: usize) -> Option<usize> {
+        let v = (after + 1..self.pages).chain(1..after).find(|&v| !self.get(v))?;
+        self.set(v, true);
+        Some(v)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[ignore]
+    /// ALTOPACK=<pack>: list its directory and free space.
+    fn list_pack() {
+        let p = super::AltoPack::parse(&std::fs::read(std::env::var("ALTOPACK").unwrap()).unwrap()).unwrap();
+        eprintln!("{}x{}x{}", p.cylinders, p.heads, p.sectors);
+        for e in p.directory().unwrap() {
+            let n = p.read_file(&e.fp).map(|b| b.len() as i64).unwrap_or(-1);
+            eprintln!("{:40} sn {:o}/{:o} leader {} bytes {}", e.name, e.fp.sn[0], e.fp.sn[1], e.fp.leader, n);
+        }
+        eprintln!("free pages: {}", p.free_pages().unwrap());
+    }
+
+    #[test]
+    #[ignore]
+    /// ALTOPACK=<pack>: adding, replacing and deleting files round-trips.
+    fn add_file_round_trips() {
+        let mut p = super::AltoPack::parse(&std::fs::read(std::env::var("ALTOPACK").unwrap()).unwrap()).unwrap();
+        let free = p.free_pages().unwrap();
+        let data: Vec<u8> = (0..5000u32).map(|i| (i * 7) as u8).collect();
+        p.add_file("Test.data", &data).unwrap();
+        let e = p.lookup("test.DATA").unwrap().unwrap();
+        assert_eq!(p.read_file(&e.fp).unwrap(), data);
+        assert_eq!(p.free_pages().unwrap(), free - 11);
+        p.add_file("Test.data", &data[..1024]).unwrap();
+        let e = p.lookup("Test.data").unwrap().unwrap();
+        assert_eq!(p.read_file(&e.fp).unwrap(), &data[..1024]);
+        assert_eq!(p.free_pages().unwrap(), free - 4);
+        p.delete_file("Test.data").unwrap();
+        assert!(p.lookup("Test.data").unwrap().is_none());
+        assert_eq!(p.free_pages().unwrap(), free);
+        // Everything else still reads.
+        for e in p.directory().unwrap() {
+            p.read_file(&e.fp).unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore]
+    /// ALTOPACK=<pack> ALTOFILE=<name> [ALTOADD=<file>]: show a file's
+    /// leader page and labels.
+    fn show_file() {
+        let mut p = super::AltoPack::parse(&std::fs::read(std::env::var("ALTOPACK").unwrap()).unwrap()).unwrap();
+        if let Ok(f) = std::env::var("ALTOADD") {
+            p.add_file(&std::env::var("ALTOFILE").unwrap(), &std::fs::read(f).unwrap()).unwrap();
+        }
+        let e = p.lookup(&std::env::var("ALTOFILE").unwrap()).unwrap().unwrap();
+        eprintln!("{e:?}");
+        let ch = p.chain(&e.fp).unwrap();
+        for (n, &v) in ch.iter().enumerate().take(3).chain(ch.iter().enumerate().skip(ch.len().saturating_sub(2))) {
+            let w: Vec<String> = p.pages[v][..10].iter().map(|x| format!("{x:o}")).collect();
+            eprintln!("page {n} vda {v}: {}", w.join(" "));
+        }
+        let ld: Vec<String> = p.pages[ch[0]][10..].iter().map(|x| format!("{x:o}")).collect();
+        eprintln!("leader: {}", ld.join(" "));
+    }
+
+    #[test]
+    #[ignore]
+    /// ALTOPACK=<pack> ALTOFROM=<name> ALTOOUT=<file>: extract a file.
+    fn extract_file() {
+        let p = super::AltoPack::parse(&std::fs::read(std::env::var("ALTOPACK").unwrap()).unwrap()).unwrap();
+        let e = p.lookup(&std::env::var("ALTOFROM").unwrap()).unwrap().unwrap();
+        std::fs::write(std::env::var("ALTOOUT").unwrap(), p.read_file(&e.fp).unwrap()).unwrap();
+    }
+
+    #[test]
+    #[ignore]
+    /// ALTOPACK=<pack>: directory entries with their byte offsets.
+    fn dir_offsets() {
+        let p = super::AltoPack::parse(&std::fs::read(std::env::var("ALTOPACK").unwrap()).unwrap()).unwrap();
+        let dir = p.read_file(&p.sysdir()).unwrap();
+        for (i, e) in p.dir_entries(&dir) {
+            eprintln!("{i:6} page {:2} {:?}", i / 512 + 1, e.map(|e| (e.name, e.fp.leader, p.real_da(e.fp.leader))));
+        }
+    }
+
+    #[test]
+    #[ignore]
+    /// ALTOPACK=<pack> [ALTOADD=<f,f..>]: "realDA name page" for every page.
+    fn page_map() {
+        let mut p = super::AltoPack::parse(&std::fs::read(std::env::var("ALTOPACK").unwrap()).unwrap()).unwrap();
+        for f in std::env::var("ALTOADD").unwrap_or_default().split(',').filter(|f| !f.is_empty()) {
+            let base = std::path::Path::new(f).file_name().unwrap().to_string_lossy().to_string();
+            p.add_file(base.strip_suffix(".1").unwrap_or(&base), &std::fs::read(f).unwrap()).unwrap();
+        }
+        for e in p.directory().unwrap() {
+            for (n, v) in p.chain(&e.fp).unwrap().into_iter().enumerate() {
+                println!("{:o} {} {n}", p.real_da(v), e.name);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    /// ALTOPACK=<pack> ALTOVDA=<vda>[,<vda>]: a page's header and label, bit.
+    fn show_page() {
+        let p = super::AltoPack::parse(&std::fs::read(std::env::var("ALTOPACK").unwrap()).unwrap()).unwrap();
+        let dd = p.lookup("DiskDescriptor").unwrap().unwrap();
+        let bt = super::BitTable::from_descriptor(&p.read_file(&dd.fp).unwrap(), p.pages()).unwrap();
+        for v in std::env::var("ALTOVDA").unwrap().split(',') {
+            let v: usize = v.parse().unwrap();
+            let w: Vec<String> = p.pages[v][..10].iter().map(|x| format!("{x:o}")).collect();
+            eprintln!("vda {v} da {:o}: {} used {}", p.real_da(v), w.join(" "), bt.get(v));
+        }
+    }
+}

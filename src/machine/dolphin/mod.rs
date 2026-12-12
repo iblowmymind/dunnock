@@ -7,6 +7,7 @@
 //! Xerox microcode (Boot, Initial, AMesa, Pilot) from the Xerox PARC archive
 //! at the Computer History Museum, and the boot EPROMs on bitsavers.
 
+pub mod altofs;
 pub mod altopack;
 pub mod cpu;
 pub mod disasm;
@@ -487,7 +488,18 @@ mod trace_tests {
             d.install_boot_file(&words);
             // D0ALTODISK=<Alto .dsk>: install it as Alto partition 1.
             if let Ok(a) = std::env::var("D0ALTODISK") {
-                let pack = super::altopack::AltoPack::parse(&std::fs::read(a).unwrap()).unwrap();
+                let mut pack = super::altopack::AltoPack::parse(&std::fs::read(a).unwrap()).unwrap();
+                // D0ALTOADD=<file>,<file>...: add files (an archive's ".1"
+                // version suffix dropped) to the Alto partition.
+                if let Ok(list) = std::env::var("D0ALTOADD") {
+                    for f in list.split(',') {
+                        let base = std::path::Path::new(f).file_name().unwrap().to_string_lossy().to_string();
+                        let name = base.strip_suffix(".1").unwrap_or(&base);
+                        pack.add_file(name, &std::fs::read(f).unwrap()).unwrap();
+                        eprintln!("added {name}");
+                    }
+                    eprintln!("free pages: {}", pack.free_pages().unwrap());
+                }
                 let n = d.install_alto_partition(1, &pack).unwrap();
                 eprintln!("Alto partition 1: {n} pages");
             }
@@ -495,7 +507,9 @@ mod trace_tests {
         });
         // D0BLANKDISK: mount a freshly formatted SA4000 with nothing on it.
         let disk = disk.or_else(|| std::env::var_os("D0BLANKDISK").map(|_| super::rdc::Sa4000::formatted()));
-        let mut d = super::Dolphin::with_parts(super::load_boot_rom(&dir).unwrap(), &[96, 96, 96, 96], super::boards_with_disk(&dir, disk));
+        // D0CARDS=<K>,<K>...: storage cards (default four 96K cards).
+        let cards: Vec<u32> = std::env::var("D0CARDS").map(|v| v.split(',').map(|k| k.parse().unwrap()).collect()).unwrap_or(vec![96, 96, 96, 96]);
+        let mut d = super::Dolphin::with_parts(super::load_boot_rom(&dir).unwrap(), &cards, super::boards_with_disk(&dir, disk));
         // D0BOOT=<selection>: keyboard boot selection (see BOOT_SELECTIONS).
         if let Ok(b) = std::env::var("D0BOOT") {
             d.boot_keys = super::BOOT_SELECTIONS.iter().find(|s| s.0 == b).map(|s| s.2);
@@ -514,7 +528,8 @@ mod trace_tests {
         });
         // D0TYPE=<ms>:<text>: type text (| for Return) from that emulated time.
         let mut typing: std::collections::VecDeque<(u64, crate::input::Key, bool)> = Default::default();
-        if let Ok(spec) = std::env::var("D0TYPE") {
+        // Several "<ms>:<text>" may be given, separated by ";".
+        for spec in std::env::var("D0TYPE").unwrap_or_default().split(';').filter(|s| !s.is_empty()) {
             let (ms, text) = spec.split_once(':').unwrap();
             let mut t: u64 = ms.parse::<u64>().unwrap() * 1_000_000;
             for c in text.chars() {
@@ -572,7 +587,36 @@ mod trace_tests {
         let mut last_dcb = 0u16;
         let rm_watch: Option<usize> = std::env::var("D0RMWATCH").ok().map(|v| usize::from_str_radix(&v, 8).unwrap());
         let mut rm_last = 0u16;
+        // D0PCHIT=<task>,<addr> (octal): when that task first reaches that
+        // microaddress, print the last 2000 microinstructions executed.
+        // D0PCHIT=mp,<n> (decimal) instead stops when the MP shows n.
+        let pc_hit: Option<(u8, u16)> = std::env::var("D0PCHIT").ok().map(|v| {
+            let (a, b) = v.split_once(',').unwrap();
+            if a == "mp" {
+                return (0xff, b.parse().unwrap());
+            }
+            (u8::from_str_radix(a, 8).unwrap(), u16::from_str_radix(b, 8).unwrap())
+        });
+        let mut ring: std::collections::VecDeque<(u64, u8, u16, u16, u16)> = Default::default();
         for k in 0..n {
+            if let Some((t, a)) = pc_hit {
+                if ring.len() == 2000 {
+                    ring.pop_front();
+                }
+                ring.push_back((d.now_ns, d.cpu.ctask, d.cpu.cia, d.cpu.t[d.cpu.ctask as usize], d.cpu.mpanel));
+                // (An MP value counted up to by IncMPanel does not count.)
+                let mp_hit = t == 0xff && d.cpu.mpanel == a && ring.iter().rev().nth(1).is_some_and(|r| r.4 != a && r.4 != a.wrapping_sub(1));
+                // D0PCHITAFTER=<step>: ignore hits before that step.
+                let after = std::env::var("D0PCHITAFTER").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+                if k >= after && (mp_hit || (d.cpu.ctask == t && d.cpu.cia == a)) {
+                    for (ns, task, cia, tv, mp) in ring.drain(..) {
+                        let w = d.cpu.cs[cia as usize];
+                        eprintln!("HIT {ns} t{task:o} {cia:04o} T={tv:o} mp {mp}: {w:012o} {}", super::disasm::disasm(&super::cpu::Inst::decode(w)));
+                    }
+                    eprintln!("HIT reached at step {k}");
+                    break;
+                }
+            }
             if k == from {
                 d.cpu.trace = true;
             }

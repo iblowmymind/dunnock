@@ -89,6 +89,17 @@ pub fn cs_word(w0: u16, w1: u16, w2: u16) -> u64 {
     ((w0 as u64) << 20) | ((w1 as u64) << 4) | ((w2 as u64 >> 12) & 0xf)
 }
 
+/// WriteCS0&2 (4.9): bits 0-15 from CSIn and 32-35 from its extension;
+/// bits 16-31 are kept.
+pub fn merge_cs02(old: u64, csin: u16, ext: u8) -> u64 {
+    (old & (0xffffu64 << 4)) | ((csin as u64) << 20) | (ext as u64 & 0xf)
+}
+
+/// WriteCS1 (4.9): bits 16-31 from CSIn; the rest are kept.
+pub fn merge_cs1(old: u64, csin: u16) -> u64 {
+    (old & !(0xffffu64 << 4)) | ((csin as u64) << 4)
+}
+
 // F1 decodes (Table 3.8).
 const F1_BBFA: u8 = 0o0;
 const F1_RS232: u8 = 0o1;
@@ -383,6 +394,9 @@ impl Cpu {
 
     pub fn write_cs(&mut self, addr: usize, w: u64) {
         let a = addr & 0xfff;
+        if std::env::var("D0CSWATCH").ok().and_then(|v| usize::from_str_radix(&v, 8).ok()) == Some(a) {
+            eprintln!("CSWATCH {a:o}: {:012o} -> {:012o} task {} cia {:o} csin {:o}", self.cs[a], w, self.ctask, self.cia, self.csin);
+        }
         self.cs[a] = w & 0xf_ffff_ffff;
         self.decoded[a] = Inst::decode(self.cs[a]);
     }
@@ -989,11 +1003,11 @@ impl Cpu {
                 let w = self.cs[a];
                 match g {
                     GB_WRITECS02 => {
-                        let nw = (w & 0x0_0000_fff0) | ((self.csin as u64) << 20) | (self.csin_ext as u64 & 0xf);
+                        let nw = merge_cs02(w, self.csin, self.csin_ext);
                         self.write_cs(a, nw);
                     }
                     GB_WRITECS1 => {
-                        let nw = (w & !(0xffffu64 << 4)) | ((self.csin as u64) << 4);
+                        let nw = merge_cs1(w, self.csin);
                         self.write_cs(a, nw);
                     }
                     _ => {
@@ -1417,8 +1431,11 @@ impl Cpu {
                 }
             }
         }
-        if bad && !store {
-            // Non-existent storage reads as an uncorrectable error.
+        // Non-existent storage reads as an uncorrectable error.  After an
+        // MC2 error the controller sets Fault and becomes idle (5.6), so a
+        // reference already following it reports no second error before
+        // the fault task resets the error flags.
+        if bad && !store && !(self.mc2_err[0] || self.mc2_err[1]) {
             self.mc2_err[slot] = true;
             self.syndrome[slot] = 0x03;
             if !matches!(typ, MT_IOFETCH4 | MT_IOFETCH16) {
@@ -1586,6 +1603,17 @@ mod tests {
         // RSH[x,1] = LDF[x,0,17b]
         assert_eq!(Cpu::sfd(0x8002, 0o205).0, 0x4001);
         assert_eq!(Cpu::sfd(0x1234, 0o264).1, true);
+    }
+
+    #[test]
+    fn control_store_writes_keep_the_other_sections() {
+        // Either order of WriteCS1 and WriteCS0&2 gives the whole word
+        // (Smalltalk-80's loader writes some locations section 1 first).
+        let w = cs_word(0o30047, 0o31445, 0o3 << 12);
+        assert_eq!(merge_cs02(merge_cs1(0, 0o31445), 0o30047, 3), w);
+        assert_eq!(merge_cs1(merge_cs02(0, 0o30047, 3), 0o31445), w);
+        assert_eq!(merge_cs02(w, 0o30047, 3), w);
+        assert_eq!(merge_cs1(w, 0o31445), w);
     }
 
     #[test]

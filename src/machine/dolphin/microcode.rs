@@ -146,6 +146,11 @@ pub fn parse_eb(data: &[u8]) -> Result<Vec<EbOverlay>, String> {
         let mut sum = 0u16;
         loop {
             if i + 3 > w.len() {
+                // Some files end with a partial disk page of junk after
+                // the last overlay.
+                if !out.is_empty() {
+                    return Ok(out);
+                }
                 return Err("truncated .eb overlay".into());
             }
             let (a, b, c) = (w[i], w[i + 1], w[i + 2]);
@@ -191,5 +196,23 @@ mod tests {
         let i0 = Inst::decode(r[0]);
         assert!(i0.rmod && i0.lt && i0.jc == 4);
         assert_eq!(i0.rsel, 0o47);
+    }
+
+    #[test]
+    #[ignore]
+    /// EBDIS=<.eb> EBRANGE=<a>-<b> (octal): disassemble an .eb file.
+    fn eb_disasm() {
+        let ovs = parse_eb(&std::fs::read(std::env::var("EBDIS").unwrap()).unwrap()).unwrap();
+        let r = std::env::var("EBRANGE").unwrap_or("0-7777".into());
+        let (a, b) = r.split_once('-').unwrap();
+        let (a, b) = (u16::from_str_radix(a, 8).unwrap(), u16::from_str_radix(b, 8).unwrap());
+        for (n, ov) in ovs.iter().enumerate() {
+            eprintln!("overlay {n}: {} words, start {:o}, checksum {}", ov.inst.len(), ov.start, ov.checksum_ok);
+            let mut v = ov.inst.clone();
+            v.sort();
+            for (addr, w) in v.into_iter().filter(|e| (a..=b).contains(&e.0)) {
+                eprintln!("{addr:04o}: {w:012o} {}", crate::machine::dolphin::disasm::disasm(&Inst::decode(w)));
+            }
+        }
     }
 }
