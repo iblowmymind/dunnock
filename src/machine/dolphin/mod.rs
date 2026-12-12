@@ -645,6 +645,9 @@ mod trace_tests {
             (u8::from_str_radix(a, 8).unwrap(), u16::from_str_radix(b, 8).unwrap())
         });
         let mut last_dcb = 0u16;
+        let pc_sample_ns: Option<u64> = std::env::var("D0PCSAMPLE").ok().and_then(|v| v.parse::<u64>().ok()).map(|ms| ms * 1_000_000);
+        let mut pc_hist: std::collections::HashMap<u16, u32> = std::collections::HashMap::new();
+        let mut upc_hist: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
         let rm_watch: Option<usize> = std::env::var("D0RMWATCH").ok().map(|v| usize::from_str_radix(&v, 8).unwrap());
         let mut rm_last = 0u16;
         // D0PCHIT=<task>,<addr> (octal): when that task first reaches that
@@ -725,6 +728,17 @@ mod trace_tests {
                 d.cpu.mesa_trace = true;
             }
             d.step();
+            // D0PCSAMPLE=<ms>: from then on, histogram the emulator's word PC
+            // (PCB + PCF.word) in task 0, printed at the end.
+            if let Some(t) = pc_sample_ns {
+                if k % 997 == 0 && d.now_ns >= t && d.cpu.ctask == 0 {
+                    let pc = d.cpu.rm[0o30].wrapping_add((d.cpu.pcf as u16 & 7) >> 1);
+                    *pc_hist.entry(pc).or_insert(0u32) += 1;
+                }
+                if k % 89 == 0 && d.now_ns >= t {
+                    *upc_hist.entry(((d.cpu.ctask as u32) << 16) | d.cpu.cia as u32).or_insert(0u32) += 1;
+                }
+            }
             if let Some((wa, wb)) = watch.filter(|_| k % 8 == 0) {
               for va in wa..=wb {
                 let v = d.cpu.mem.translate(va).and_then(|r| d.cpu.mem.read(r));
@@ -773,6 +787,16 @@ mod trace_tests {
             eprintln!("step {:>10} MP {:>4} task {} pc {:04o}", r.0, r.1, r.2, r.3);
         }
         eprintln!("end: task {} pc {:04o}", d.cpu.ctask, d.cpu.next);
+        if !pc_hist.is_empty() {
+            let mut h: Vec<(u16, u32)> = pc_hist.into_iter().collect();
+            h.sort_by(|a, b| b.1.cmp(&a.1));
+            let top: Vec<String> = h.iter().take(40).map(|(pc, n)| format!("{pc:o}:{n}")).collect();
+            eprintln!("PC samples: {}", top.join(" "));
+            let mut h: Vec<(u32, u32)> = upc_hist.into_iter().collect();
+            h.sort_by(|a, b| b.1.cmp(&a.1));
+            let top: Vec<String> = h.iter().take(40).map(|(a, n)| format!("t{}:{:o}:{n}", a >> 16, a & 0xffff)).collect();
+            eprintln!("microcode samples: {}", top.join(" "));
+        }
         for b in d.bus.boards.iter() {
             eprintln!("{}", b.debug_state());
         }
@@ -801,7 +825,8 @@ mod trace_tests {
             eprintln!("map[{vp:o}] = {:o} page {:o} vacant {}", e.0, e.page(), e.vacant());
         }
         // D0DUMP=<va>,<count> (octal): dump virtual memory.
-        if let Ok(spec) = std::env::var("D0DUMP") {
+        // Several ranges may be given, separated by ';'.
+        for spec in std::env::var("D0DUMP").unwrap_or_default().split(';').filter(|s| !s.is_empty()) {
             let (a, c) = spec.split_once(',').unwrap();
             let (a, c) = (u32::from_str_radix(a, 8).unwrap(), u32::from_str_radix(c, 8).unwrap());
             for row in (a..a + c).step_by(8) {
