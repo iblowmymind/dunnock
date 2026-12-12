@@ -746,8 +746,16 @@ impl Cpu {
         let reading_r = i.aluf != 0 || i.bsel == 3 || matches!(f1, Some(F1_RF | F1_WFA | F1_WFB | F1_BBFA | F1_BBFB | F1_NEXTINST | F1_NEXTDATA));
         let h1 = match ra {
             Some(a) => {
+                // R bypass delivers the value being written, also when the
+                // write was held in H3P across memory references.  Only T
+                // (whose write address CTD is frozen by MemInst, 3.3) sees
+                // the address sum: the "bypass kludge" of 5.2.5.  AltoD0's
+                // Disk.Mc needs this: "rdcTemp1 _ x; Output[rdcTemp1,..];
+                // rdcTemp1 _ RSh[rdcTemp1,2]" (Output's RSEL is unused,
+                // D0Lang) and "rdcAltoCommand _ rdcAltoCommand, Return;
+                // PFetch1[..]; rdcAltoCommand _ rdcAltoCommand".
                 if self.pw.r == Some(a) {
-                    self.alu_prev
+                    self.pw.value
                 } else {
                     self.rm[a as usize]
                 }
