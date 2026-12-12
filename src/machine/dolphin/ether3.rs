@@ -334,7 +334,9 @@ impl Controller for Ether3 {
 pub struct BootServer {
     pub host: u8,
     pub dir: PathBuf,
-    pending: VecDeque<(u64, Frame)>,
+    /// Frames to send: time due, frame, and whether it is an EFTP packet
+    /// to resend until acknowledged.
+    pending: VecDeque<(u64, Frame, bool)>,
     pub log: Vec<String>,
     eftp: Option<Eftp>,
 }
@@ -372,6 +374,16 @@ const EFTP_TURNAROUND_NS: u64 = 10_000_000;
 /// Retransmission interval for unacknowledged EFTP packets.
 const EFTP_RETRY_NS: u64 = 1_000_000_000;
 const MISC_SOCKET: u16 = 4;
+/// 3 Mb Ethernet type of Xerox Network Systems (Internet Datagram Protocol)
+/// packets, which Pilot 11 and later use beside Pup.
+const NS: u16 = 0o3000;
+const IDP_PEX: u16 = 4;
+const NS_TIME_SOCKET: u16 = 8;
+const PEX_CLIENT_TIME: u16 = 1;
+/// The server's 48-bit NS host number (a made-up processor ID).
+const NS_HOST: [u16; 3] = [0x0000, 0xaa00, 0x0001];
+/// Seconds from 1 January 1901 (the NS and Pilot epoch) to 1 January 1970.
+const EPOCH_1901_TO_1970: u64 = 2_177_452_800;
 const BFI_OFFSET: u16 = 0o3000;
 /// Words of file data per answer packet (3N for the EPROM loader).
 const CHUNK: usize = 3 * 84;
@@ -403,6 +415,42 @@ impl BootServer {
         f
     }
 
+    /// Answer an NS Time Protocol request (Packet Exchange to socket 8) with
+    /// the host's clock, so Pilot need not ask for the date and time.
+    /// IDP layout after the 3 Mb header: checksum, length (bytes), transport
+    /// control/packet type, destination net (2) host (3) socket, source net
+    /// (2) host (3) socket; PEX adds ID (2) and client type.
+    fn ns_receive(&mut self, frame: &[u16], now: u64) {
+        let dst = (frame[0] >> 8) as u8;
+        if dst != 0 && dst != self.host {
+            return;
+        }
+        let words = frame.len().min(2 + frame[3] as usize / 2);
+        let f = &frame[..words];
+        if f.len() < 22 || f[4] & 0xff != IDP_PEX || f[10] != NS_TIME_SOCKET {
+            return;
+        }
+        // Client type Time; Time Protocol version 2, request (1).
+        if f[19] != PEX_CLIENT_TIME || f[20] != 2 || f[21] != 1 {
+            return;
+        }
+        let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let t = unix + EPOCH_1901_TO_1970;
+        let from = frame[0] as u8;
+        let mut r = vec![(from as u16) << 8 | self.host as u16, NS, 0xffff, 0, IDP_PEX];
+        r.extend_from_slice(&f[11..17]); // requester's net, host, socket
+        r.extend_from_slice(&f[5..7]); // the net it addressed
+        r.extend_from_slice(&NS_HOST);
+        r.push(NS_TIME_SOCKET);
+        r.extend_from_slice(&[f[17], f[18], PEX_CLIENT_TIME]);
+        // Version 2, response; time; zone west 0:00; no daylight saving;
+        // tolerance 10 ms.
+        r.extend_from_slice(&[2, 2, (t >> 16) as u16, t as u16, 0, 0, 0, 0, 0, 1, 0, 10]);
+        r[3] = ((r.len() - 2) * 2) as u16;
+        self.log.push(format!("time request from {from:o}"));
+        self.pending.push_back((now + 2_000_000, r, false));
+    }
+
     /// Queue the EFTP packet the transfer is waiting to have acknowledged.
     fn eftp_send(&mut self, now: u64) {
         let Some(e) = &self.eftp else { return };
@@ -418,7 +466,7 @@ impl BootServer {
         e.ending = ending;
         e.tries = 0;
         self.pending.clear();
-        self.pending.push_back((now + EFTP_TURNAROUND_NS, f));
+        self.pending.push_back((now + EFTP_TURNAROUND_NS, f, true));
     }
 
     fn eftp_receive(&mut self, frame: &[u16], now: u64) {
@@ -474,8 +522,12 @@ impl BootServer {
 impl Ether3Node for BootServer {
     fn receive(&mut self, frame: &[u16], now: u64) {
         if std::env::var_os("D0ETHERLOG").is_some() {
-            let head: Vec<String> = frame.iter().take(14).map(|w| format!("{w:o}")).collect();
+            let head: Vec<String> = frame.iter().take(40).map(|w| format!("{w:o}")).collect();
             eprintln!("ether3 {now}: D0 sent {} words: {}", frame.len(), head.join(" "));
+        }
+        if frame.len() >= 17 && frame[1] == NS {
+            self.ns_receive(frame, now);
+            return;
         }
         if frame.len() < 13 || frame[1] != PUP {
             return;
@@ -502,21 +554,21 @@ impl Ether3Node for BootServer {
         let body = &words[words.len().min(256)..];
         let mut t = now + 1_000_000;
         for (k, c) in body.chunks(CHUNK).enumerate() {
-            self.pending.push_back((t, self.answer(from, socket, id, k as u16, c)));
+            self.pending.push_back((t, self.answer(from, socket, id, k as u16, c), false));
             t += (c.len() as u64 + 20) * WORD_NS + 2_000_000;
         }
         let n = body.len().div_ceil(CHUNK) as u16;
-        self.pending.push_back((t, self.answer(from, socket, id, n, &[])));
+        self.pending.push_back((t, self.answer(from, socket, id, n, &[]), false));
     }
 
     fn poll(&mut self, now: u64) -> Option<Frame> {
         if self.pending.front().is_some_and(|p| p.0 <= now) {
-            let (_, f) = self.pending.pop_front().unwrap();
-            if let Some(e) = &mut self.eftp {
+            let (_, f, eftp) = self.pending.pop_front().unwrap();
+            if let (true, Some(e)) = (eftp, &mut self.eftp) {
                 // Keep a copy to resend if no acknowledgement comes.
                 e.tries += 1;
                 if e.tries <= 20 {
-                    self.pending.push_back((now + EFTP_RETRY_NS, f.clone()));
+                    self.pending.push_back((now + EFTP_RETRY_NS, f.clone(), true));
                 } else {
                     self.log.push("boot file transfer abandoned".into());
                     self.eftp = None;

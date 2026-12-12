@@ -493,6 +493,8 @@ mod trace_tests {
             }
             d
         });
+        // D0BLANKDISK: mount a freshly formatted SA4000 with nothing on it.
+        let disk = disk.or_else(|| std::env::var_os("D0BLANKDISK").map(|_| super::rdc::Sa4000::formatted()));
         let mut d = super::Dolphin::with_parts(super::load_boot_rom(&dir).unwrap(), &[96, 96, 96, 96], super::boards_with_disk(&dir, disk));
         // D0BOOT=<selection>: keyboard boot selection (see BOOT_SELECTIONS).
         if let Ok(b) = std::env::var("D0BOOT") {
@@ -557,14 +559,19 @@ mod trace_tests {
         // D0MESANS=<ns>: log Mesa opcodes from that emulated time.
         let mesa_ns: Option<u64> = std::env::var("D0MESANS").ok().and_then(|v| v.parse().ok());
         let dcblog = std::env::var("D0DCBLOG").is_ok();
-        // D0WATCH=<va> (octal): report every change of that word.
-        let watch: Option<u32> = std::env::var("D0WATCH").ok().map(|v| u32::from_str_radix(&v, 8).unwrap());
-        let mut watch_last: Option<u16> = None;
+        // D0WATCH=<va>[-<va>] (octal): report every change of those words.
+        let watch: Option<(u32, u32)> = std::env::var("D0WATCH").ok().map(|v| {
+            let (a, b) = v.split_once('-').unwrap_or((&v, &v));
+            (u32::from_str_radix(a, 8).unwrap(), u32::from_str_radix(b, 8).unwrap())
+        });
+        let mut watch_last: Vec<Option<u16>> = vec![None; watch.map_or(0, |w| (w.1 - w.0 + 1) as usize)];
         let trace_op: Option<(u8, u16)> = std::env::var("D0TRACEOP").ok().map(|v| {
             let (a, b) = v.split_once(',').unwrap();
             (u8::from_str_radix(a, 8).unwrap(), u16::from_str_radix(b, 8).unwrap())
         });
         let mut last_dcb = 0u16;
+        let rm_watch: Option<usize> = std::env::var("D0RMWATCH").ok().map(|v| usize::from_str_radix(&v, 8).unwrap());
+        let mut rm_last = 0u16;
         for k in 0..n {
             if k == from {
                 d.cpu.trace = true;
@@ -573,6 +580,14 @@ mod trace_tests {
                 if d.now_ns >= t && trace_left == 0 && !d.cpu.trace {
                     d.cpu.trace = true;
                     trace_left = c;
+                }
+            }
+            // D0RMWATCH=<reg> (octal): report changes of that RM register.
+            if let Some(r) = rm_watch {
+                let v = d.cpu.rm[r];
+                if v != rm_last {
+                    eprintln!("RMWATCH step {k} t={} rm[{r:o}] {rm_last:o} -> {v:o} task {} cia {:o}", d.now_ns, d.cpu.ctask, d.cpu.cia);
+                    rm_last = v;
                 }
             }
             if let Ok(spec) = std::env::var("D0TRACEREG") {
@@ -606,16 +621,19 @@ mod trace_tests {
                 d.cpu.mesa_trace = true;
             }
             d.step();
-            if let Some(va) = watch {
+            if let Some((wa, wb)) = watch.filter(|_| k % 8 == 0) {
+              for va in wa..=wb {
                 let v = d.cpu.mem.translate(va).and_then(|r| d.cpu.mem.read(r));
-                if v != watch_last {
+                let watch_last = &mut watch_last[(va - wa) as usize];
+                if v != *watch_last {
                     let (pcb, code) = (d.cpu.rm[0o30] as i32, d.cpu.rm[0o42] as i32);
                     eprintln!(
                         "WATCH {} {va:o}: {:?} -> {:?}  op {:03o} code {:o} bpc {:o} L {:o} G {:o}",
-                        d.now_ns, watch_last, v, d.cpu.bytecode, code, (pcb - code) * 2 + (d.cpu.pcf & 7) as i32, d.cpu.rm[0o34], d.cpu.rm[0o56]
+                        d.now_ns, *watch_last, v, d.cpu.bytecode, code, (pcb - code) * 2 + (d.cpu.pcf & 7) as i32, d.cpu.rm[0o34], d.cpu.rm[0o56]
                     );
-                    watch_last = v;
+                    *watch_last = v;
                 }
+              }
             }
             // D0TRACEOP=<op>,<pcb> (octal): microtrace 250 steps of that bytecode.
             if let Some((op, pcb)) = trace_op {
@@ -656,6 +674,12 @@ mod trace_tests {
         }
         let rm: Vec<String> = d.cpu.rm[..64].iter().map(|v| format!("{v:o}")).collect();
         eprintln!("RM0-77: {}", rm.join(" "));
+        if std::env::var_os("D0RMALL").is_some() {
+            for b in (64..256).step_by(64) {
+                let rm: Vec<String> = d.cpu.rm[b..b + 64].iter().map(|v| format!("{v:o}")).collect();
+                eprintln!("RM{:o}-{:o}: {}", b, b + 63, rm.join(" "));
+            }
+        }
         let mut pages: Vec<u16> = d.cpu.mem.map.iter().filter(|e| !e.vacant()).map(|e| e.page()).collect();
         pages.sort();
         let mut ranges = Vec::new();
@@ -667,6 +691,11 @@ mod trace_tests {
         }
         let r: Vec<String> = ranges.iter().map(|(a, b)| format!("{a:o}-{b:o}")).collect();
         eprintln!("mapped real pages: {}", r.join(" "));
+        // D0MAPENT=<vpage> (octal): show that map entry.
+        if let Some(vp) = std::env::var("D0MAPENT").ok().and_then(|v| usize::from_str_radix(&v, 8).ok()) {
+            let e = d.cpu.mem.map[vp];
+            eprintln!("map[{vp:o}] = {:o} page {:o} vacant {}", e.0, e.page(), e.vacant());
+        }
         // D0DUMP=<va>,<count> (octal): dump virtual memory.
         if let Ok(spec) = std::env::var("D0DUMP") {
             let (a, c) = spec.split_once(',').unwrap();
