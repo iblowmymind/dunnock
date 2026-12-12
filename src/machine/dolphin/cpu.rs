@@ -1242,8 +1242,12 @@ impl Cpu {
                 eprintln!("SSTK op {:03o} stkp {}", (addr - 0o2001) / 4, self.stkp);
             }
         }
+        // StkP_ (F2 = 1) takes precedence over the stack increment of the
+        // same instruction (EDTASK: "STKP _ STACK" then STACK&+1_).
         if let Some(s) = stk_write {
-            self.stkp = s;
+            if f2 != Some(F2_STKP) {
+                self.stkp = s;
+            }
         }
 
         // ---- t3: Result, H3P.
