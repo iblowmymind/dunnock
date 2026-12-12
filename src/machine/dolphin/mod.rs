@@ -607,10 +607,10 @@ mod trace_tests {
                 if c == '^' {
                     let k = chars.next().and_then(|n| crate::input::Key::from_char(n)).map(|(k, _)| k).unwrap();
                     typing.push_back((t, crate::input::Key::LCtrl, true));
-                    typing.push_back((t + 5_000_000, k, true));
-                    typing.push_back((t + 45_000_000, k, false));
-                    typing.push_back((t + 50_000_000, crate::input::Key::LCtrl, false));
-                    t += 90_000_000;
+                    typing.push_back((t + 40_000_000, k, true));
+                    typing.push_back((t + 80_000_000, k, false));
+                    typing.push_back((t + 120_000_000, crate::input::Key::LCtrl, false));
+                    t += 160_000_000;
                     continue;
                 }
                 let (k, shift) = match c {
@@ -619,15 +619,17 @@ mod trace_tests {
                     '←' => (crate::input::Key::Backquote, false),
                     _ => crate::input::Key::from_char(c).unwrap(),
                 };
+                // Shift leads and trails the key by 40 ms, so the
+                // keyboard scan (Lisp's runs every few ms) sees it alone.
                 if shift {
                     typing.push_back((t, crate::input::Key::LShift, true));
                 }
-                typing.push_back((t + 5_000_000, k, true));
-                typing.push_back((t + 45_000_000, k, false));
+                typing.push_back((t + 40_000_000, k, true));
+                typing.push_back((t + 80_000_000, k, false));
                 if shift {
-                    typing.push_back((t + 50_000_000, crate::input::Key::LShift, false));
+                    typing.push_back((t + 120_000_000, crate::input::Key::LShift, false));
                 }
-                t += 90_000_000;
+                t += 160_000_000;
             }
         }
         // D0SHOTS=<ms>,<ms>,...: screenshots to D0PNG with the time appended.
