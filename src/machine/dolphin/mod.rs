@@ -1157,6 +1157,13 @@ mod trace_tests {
             for kv in sets.split(',').filter(|x| !x.is_empty()) {
                 let (name, v) = kv.split_once('=').unwrap();
                 let v = u16::from_str_radix(v, 8).unwrap();
+                // "VMnnn=val": the Midas command file's "Addr VM nnn; Val v"
+                // memory preload (octal virtual address, through the map).
+                if let Some(va) = name.strip_prefix("VM").or_else(|| name.strip_prefix("vm")).and_then(|a| u32::from_str_radix(a, 8).ok()) {
+                    let e = d.cpu.mem.map[(va >> 8) as usize];
+                    d.cpu.mem.write(((e.page() as u32) << 8) | (va & 0xff), v);
+                    continue;
+                }
                 let sym = mb.symbols.iter().find(|s| s.0.eq_ignore_ascii_case(name) && s.1 == 2).unwrap_or_else(|| panic!("no RM symbol {name}"));
                 d.cpu.rm[sym.2 as usize & 0xff] = v;
             }

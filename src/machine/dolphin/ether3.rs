@@ -78,6 +78,10 @@ pub struct Ether3 {
     // Output half.
     out_enable: bool,
     out_eop: bool,
+    /// The OutputEOP state bit as last written (the state register is a
+    /// latch: EDPackets StateTest writes 375 with Enable clear and reads
+    /// back 75), cleared when the packet it ended has gone out.
+    eop_bit: bool,
     tx_fifo: VecDeque<u16>,
     tx_packet: Vec<u16>,
     tx_next_word: u64,
@@ -102,6 +106,7 @@ impl Ether3 {
             rx_queue: VecDeque::new(),
             out_enable: false,
             out_eop: false,
+            eop_bit: false,
             tx_fifo: VecDeque::new(),
             tx_packet: Vec::new(),
             tx_next_word: u64::MAX,
@@ -154,6 +159,7 @@ impl Ether3 {
             self.status &= !0o053000;
         }
         self.out_enable = enable;
+        self.eop_bit = v & 4 != 0;
         if enable && v & 4 != 0 && !self.out_eop {
             self.out_eop = true;
             if self.tx_next_word == u64::MAX {
@@ -228,7 +234,17 @@ impl Ether3 {
                             }
                         }
                         self.out_eop = false;
+                        self.eop_bit = false;
                         self.tx_done = true;
+                    } else if !self.tx_packet.is_empty() {
+                        // The buffer ran dry in mid-packet: output data
+                        // late (underrun) aborts the packet and raises
+                        // IOAttn (EDPackets subtest 11B, UnBuzz).
+                        if std::env::var_os("D0ETHERLOG").is_some() {
+                            eprintln!("ether3 {t}: output underrun after {} words", self.tx_packet.len());
+                        }
+                        self.tx_packet.clear();
+                        self.status |= 0o040000;
                     }
                     self.tx_next_word = u64::MAX;
                 }
@@ -261,7 +277,7 @@ impl Controller for Ether3 {
                     | if self.purge { 0o40 } else { 0 }
                     | if self.in_enable { 0o20 } else { 0 }
                     | self.in_state
-                    | if self.out_eop { 0o4 } else { 0 }
+                    | if self.eop_bit { 0o4 } else { 0 }
                     | if self.out_enable { 0o2 } else { 0 }
             }
             (1, 3) => match self.rx_fifo.pop_front() {
@@ -306,9 +322,12 @@ impl Controller for Ether3 {
                     self.tx_fifo.push_back(v);
                     // Hardware starts at 12 words (p11 e8d/f7c) but also wakes
                     // the task at <= 11; without the wakeup hold-off timers
-                    // (p13) the wakeup here is at <= 8, so start at 4 or a
-                    // 9-11 word packet would never get its end-of-packet.
-                    if self.tx_next_word == u64::MAX && self.tx_fifo.len() >= 4 {
+                    // (p13) the wakeup here is at <= 8, so start at 9, the
+                    // first count at which the task is no longer woken (a
+                    // 9-11 word packet would otherwise never get its
+                    // end-of-packet).  Starting any earlier underruns a slow
+                    // producer such as EDPackets' single-word tail.
+                    if self.tx_next_word == u64::MAX && self.tx_fifo.len() > FIFO - 8 {
                         self.tx_next_word = self.now + WORD_NS;
                     }
                 }
@@ -356,6 +375,7 @@ impl Controller for Ether3 {
         self.in_enable = false;
         self.out_enable = false;
         self.out_eop = false;
+        self.eop_bit = false;
         self.rx_fifo.clear();
         self.rx_wire.clear();
         self.rx_ended = false;
