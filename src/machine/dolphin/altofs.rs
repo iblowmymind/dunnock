@@ -173,7 +173,7 @@ impl AltoPack {
         }
         let dd = self.lookup("DiskDescriptor")?.ok_or("no DiskDescriptor")?;
         let mut ddb = self.read_file(&dd.fp)?;
-        let mut bt = BitTable::from_descriptor(&ddb, self.pages())?;
+        let mut bt = self.bit_table(&ddb)?;
         let n = bytes.len() / 512 + 2;
         let pages = bt.alloc_run(n).ok_or_else(|| format!("{name}: the disk has no room for {n} pages"))?;
         // Next serial number.
@@ -242,7 +242,7 @@ impl AltoPack {
         let e = self.lookup(name)?.ok_or_else(|| format!("{name}: no such file"))?;
         let dd = self.lookup("DiskDescriptor")?.ok_or("no DiskDescriptor")?;
         let mut ddb = self.read_file(&dd.fp)?;
-        let mut bt = BitTable::from_descriptor(&ddb, self.pages())?;
+        let mut bt = self.bit_table(&ddb)?;
         for v in self.chain(&e.fp)? {
             self.pages[v][LABEL..LABEL + 8].copy_from_slice(&FREE_LABEL);
             bt.set(v, false);
@@ -260,9 +260,22 @@ impl AltoPack {
         Ok(())
     }
 
+    /// The DiskDescriptor's bit table, with every page whose label is not
+    /// the free label marked busy as well: a pack dumped while its OS held
+    /// the bit table in memory can have a stale copy on the disk.
+    fn bit_table(&self, ddb: &[u8]) -> Result<BitTable, String> {
+        let mut bt = BitTable::from_descriptor(ddb, self.pages())?;
+        for v in 0..bt.pages.min(self.pages()) {
+            if self.pages[v][LABEL..LABEL + 8] != FREE_LABEL {
+                bt.set(v, true);
+            }
+        }
+        Ok(bt)
+    }
+
     pub fn free_pages(&self) -> Result<usize, String> {
         let dd = self.lookup("DiskDescriptor")?.ok_or("no DiskDescriptor")?;
-        let bt = BitTable::from_descriptor(&self.read_file(&dd.fp)?, self.pages())?;
+        let bt = self.bit_table(&self.read_file(&dd.fp)?)?;
         Ok((0..bt.pages).filter(|&v| !bt.get(v)).count())
     }
 }

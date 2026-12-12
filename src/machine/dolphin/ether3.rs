@@ -25,7 +25,7 @@
 //! Input wakes its task when four words are buffered or the packet has
 //! ended; IOAttn means the packet has ended and the buffer is empty.  The
 //! last word of a received packet is the hardware CRC.  Output wakes its
-//! task while there is room for four words, and again once an OutputEOP
+//! task while there is room for two quadwords, and again once an OutputEOP
 //! packet has gone; IOAttn on output signals an error.
 
 use super::Controller;
@@ -255,6 +255,9 @@ impl Controller for Ether3 {
                 }
             }
             (0, 1) => {
+                if !(self.out_enable && !self.out_eop && self.tx_fifo.len() < FIFO) && std::env::var_os("D0ETHERLOG").is_some() {
+                    eprintln!("ether3 {}: output word {v:o} dropped (enable {} eop {} fifo {})", self.now, self.out_enable, self.out_eop, self.tx_fifo.len());
+                }
                 if self.out_enable && !self.out_eop && self.tx_fifo.len() < FIFO {
                     self.tx_fifo.push_back(v);
                     if self.tx_next_word == u64::MAX && self.tx_fifo.len() >= 4 {
@@ -290,7 +293,12 @@ impl Controller for Ether3 {
         if unit == 1 {
             self.in_enable && (self.rx_fifo.len() >= 4 || self.rx_ended)
         } else {
-            self.out_enable && ((!self.out_eop && self.tx_fifo.len() <= FIFO - 4) || self.tx_done)
+            // A wakeup change reaches the processor at least three
+            // instructions late (Hardware Manual 6.2, "Wakeup Latency"), so
+            // the task, which does one IOFetch4 and Returns per wakeup
+            // (Ether.mc eoQuad), may run once more after filling the
+            // buffer: request only while two quadwords fit.
+            self.out_enable && ((!self.out_eop && self.tx_fifo.len() <= FIFO - 8) || self.tx_done)
         }
     }
 
@@ -622,6 +630,11 @@ impl Ether3Node for BootServer {
     }
 
     fn poll(&mut self, now: u64) -> Option<Frame> {
+        if !self.log.is_empty() && std::env::var_os("D0FTPLOG").is_some() {
+            for l in self.log.drain(..) {
+                eprintln!("{now}: {l}");
+            }
+        }
         if let Some(f) = self.ftp.as_mut().and_then(|s| s.poll(now)) {
             return Some(f);
         }

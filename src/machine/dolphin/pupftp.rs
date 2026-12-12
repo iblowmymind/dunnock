@@ -260,6 +260,11 @@ impl FtpServer {
     }
 
     pub fn poll(&mut self, now: u64) -> Option<Frame> {
+        if !self.log.is_empty() && std::env::var_os("D0FTPLOG").is_some() {
+            for l in self.log.drain(..) {
+                eprintln!("{now}: {l}");
+            }
+        }
         self.retransmit(now);
         if self.out.front().is_some_and(|p| p.0 <= now) {
             self.out.pop_front().map(|p| p.1)
