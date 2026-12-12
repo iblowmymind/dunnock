@@ -236,6 +236,9 @@ impl Controller for Ether3 {
     fn output(&mut self, unit: usize, reg: u8, v: u16) {
         match (unit, reg & 3) {
             (_, 0) => {
+                if std::env::var_os("D0ETHERLOG").is_some() {
+                    eprintln!("ether3 {}: unit {unit} state <- {v:o}", self.now);
+                }
                 // A Rev O board acts on the half selected by the task.
                 if unit == 1 && v & 0o200 != 0 {
                     self.input_state(v);

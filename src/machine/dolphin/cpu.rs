@@ -510,7 +510,12 @@ impl Cpu {
                 }
             }
             0o43 => ((self.apctask as u16) << 12) | (self.apc & 0xfff),
-            0o47 => ((self.inctask as u16) << 12) | (!self.cia & 0xfff),
+            // InCTsk follows CTask and stays frozen only while Fault is
+            // asserted (4.6), when CTask itself has been forced to 15.
+            0o47 => {
+                let t = if self.fault { self.inctask } else { self.ctask };
+                ((t as u16) << 12) | (!self.cia & 0xfff)
+            }
             0o53 => self.csdata,
             0o57 => ((self.page as u16) << 12) | ((self.parity as u16) << 8) | (!self.boot_reason as u16 & 0xff),
             _ => 0xffff,
