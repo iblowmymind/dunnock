@@ -1367,7 +1367,6 @@ impl Cpu {
 
         let mut transport = 0u32;
         self.qwo = false;
-        let stack = sd == 0;
         match typ {
             MT_PFETCH1 | MT_PFETCH2 | MT_PFETCH4 | MT_PSTORE1 | MT_PSTORE2 | MT_PSTORE4 | MT_IOFETCH4 | MT_IOFETCH16 | MT_IOSTORE4 | MT_IOSTORE16 => {
                 let n = match typ {
@@ -1376,7 +1375,12 @@ impl Cpu {
                     MT_PFETCH4 | MT_PSTORE4 | MT_IOFETCH4 | MT_IOSTORE4 => 4,
                     _ => 16,
                 };
-                if n == 2 && stack && va & 3 == 3 {
+                // Quadword overflow (5.2.3): a 2-word reference crossing a
+                // quadword is not done and sets QWO.  The manual describes
+                // it for stack references, but the InQuad logic does not
+                // look at SRC/DEST: EDMEMABORT SubTest 1 checks that a
+                // register PStore2 at 3 mod 4 leaves storage unchanged.
+                if n == 2 && va & 3 == 3 {
                     self.qwo = true;
                 } else {
                     transport = self.reference(typ, va, n, r0, iaddr, bus);

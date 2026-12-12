@@ -28,7 +28,7 @@ fn words_be(data: &[u8]) -> Vec<u16> {
 }
 
 /// Microinstructions and RM initial values from a MicroD .mb file.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct MbFile {
     pub im: Vec<(u16, u64)>,
     pub rm: Vec<(u16, u16)>,
