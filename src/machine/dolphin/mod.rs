@@ -581,13 +581,24 @@ mod trace_tests {
             let (a, b) = s.split_once(',').unwrap();
             (a.parse().unwrap(), b.parse().unwrap())
         });
-        // D0TYPE=<ms>:<text>: type text (| for Return) from that emulated time.
+        // D0TYPE=<ms>:<text>: type text (| for Return, ^X for Ctrl-X) from that emulated time.
         let mut typing: std::collections::VecDeque<(u64, crate::input::Key, bool)> = Default::default();
         // Several "<ms>:<text>" may be given, separated by ";".
         for spec in std::env::var("D0TYPE").unwrap_or_default().split(';').filter(|s| !s.is_empty()) {
             let (ms, text) = spec.split_once(':').unwrap();
             let mut t: u64 = ms.parse::<u64>().unwrap() * 1_000_000;
-            for c in text.chars() {
+            let mut chars = text.chars();
+            while let Some(c) = chars.next() {
+                // '^X' types Ctrl-X.
+                if c == '^' {
+                    let k = chars.next().and_then(|n| crate::input::Key::from_char(n)).map(|(k, _)| k).unwrap();
+                    typing.push_back((t, crate::input::Key::LCtrl, true));
+                    typing.push_back((t + 5_000_000, k, true));
+                    typing.push_back((t + 45_000_000, k, false));
+                    typing.push_back((t + 50_000_000, crate::input::Key::LCtrl, false));
+                    t += 90_000_000;
+                    continue;
+                }
                 let (k, shift) = match c {
                     '|' => (crate::input::Key::Return, false),
                     // The Alto keyboard's own ← key (host Backquote).
