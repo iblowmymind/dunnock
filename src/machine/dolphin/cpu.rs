@@ -311,6 +311,8 @@ pub struct Cpu {
     alu_prev: u16,
     /// Next instruction address and the instruction register (MIR).
     pub next: u16,
+    /// The instruction being executed and its address (for NCIA reads).
+    cur: (Inst, u16),
     /// Branch condition latched for QWO (5.2.3).
     qwo: bool,
     pipe: [PipeEntry; 2],
@@ -395,6 +397,7 @@ impl Cpu {
             pw: PendingWrite::default(),
             alu_prev: 0,
             next: 0,
+            cur: (Inst::default(), 0),
             qwo: false,
             pipe: [PipeEntry::default(); 2],
             pipe_slot: 0,
@@ -552,11 +555,33 @@ impl Cpu {
             0o43 => ((self.apctask as u16) << 12) | (self.apc & 0xfff),
             // InCTsk follows CTask and stays frozen only while Fault is
             // asserted (4.6), when CTask itself has been forced to 15.
-            0o47 => ((self.inctask as u16) << 12) | (!self.cia & 0xfff),
+            0o47 => ((self.inctask as u16) << 12) | (!self.ncia() & 0xfff),
             0o53 => self.csdata,
             // R[8:9] are grounded (cs p3).
             0o57 => ((self.page as u16) << 12) | ((self.parity as u16) << 8) | (!self.boot_reason as u16 & 0x3f),
             _ => 0xffff,
+        }
+    }
+
+    /// CIA as an R source (4.1, 4.8): CIA is loaded at t2 with the
+    /// successor's address, so an instruction reads its successor, without
+    /// the late low-order bit of a branch or of a NextInst Return (EDTNF
+    /// CheckByteCode expects 2000b + 4n after NIRET to 2001b + 4n).  Fault
+    /// freezes CIA on the aborted instruction.
+    fn ncia(&self) -> u16 {
+        if self.fault {
+            return self.cia;
+        }
+        let (i, _) = self.cur;
+        let page = (self.page as u16) << 8;
+        match i.jc {
+            0..=3 => page | (i.ja as u16 & 0xfe),
+            4 | 5 => page | i.ja as u16,
+            // A NextInst Return reads the dispatch (2000b + 4*ByteCode)
+            // whether or not it task switches (EDTNF tests both).
+            6 if i.ja & 1 != 0 => 0o2000 + 4 * self.bytecode as u16,
+            6 => self.apc & 0xfff,
+            _ => page | (i.ja as u16 & 0xf0) | (self.apc & 0xf),
         }
     }
 
@@ -750,6 +775,7 @@ impl Cpu {
         }
         let addr = self.next & 0xfff;
         let i = self.decoded[addr as usize];
+        self.cur = (i, addr);
         if !i.parity_ok {
             self.raise(PAR_CSPARITY);
         }
