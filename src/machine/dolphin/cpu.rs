@@ -1269,17 +1269,23 @@ impl Cpu {
                     | ((self.h4pe as u16) << 11)
                     | ((self.map_bnd as u16) << 10)
                     | 0x0300;
-                let row = !((e.va >> 14) & 0x7f) as u16 & 0xff;
-                let col = !((e.va >> 8) & 0x3f) as u16 & 0xff;
+                // Figure 5.5, as Fault.Mc decodes it: n = map row' (VPage
+                // low 7 bits), n+1 = map column' (VPage high 7 bits), n+2 =
+                // task',,reftype', n+3 = Blk.1',,main row', n+4 = main
+                // column', n+5 = LogSE',WP',Dirty',Ref',card',Blk.0'.  The
+                // real address is a card number and a 15-bit quadword
+                // number (Blk.0, Blk.1, row, column) within its 128K card.
+                let vpage = (e.va >> 8) & 0x3fff;
+                let real = ((e.map as u32 & 0x0fff) << 8) | (e.va & 0xff);
+                let quad = (real >> 2) & 0x7fff;
+                let card = (real >> 17) & 7;
+                let row = !(vpage & 0x7f) as u16 & 0xff;
+                let col = !(vpage >> 7) as u16 & 0xff;
                 let tr = !(((e.task as u16) << 4) | e.reftype as u16) & 0xff;
-                let words = [
-                    hb | row,
-                    hb | col,
-                    hb | tr,
-                    hb | (!e.map & 0xff),
-                    hb | (!(e.va as u16 & 0xff) & 0xff),
-                    hb | (!(e.map >> 8) & 0xff),
-                ];
+                let mrow = !((quad >> 6) & 0xff) as u16 & 0xff;
+                let mcol = !(quad & 0x3f) as u16 & 0xff;
+                let flags = ((e.map >> 12) & 0xf) << 4 | (card as u16) << 1 | ((quad >> 14) & 1) as u16;
+                let words = [hb | row, hb | col, hb | tr, hb | mrow, hb | mcol, hb | (!flags & 0xff)];
                 for (k, w) in words.iter().enumerate() {
                     self.mem_write_r(r0.wrapping_add(k as u8), *w);
                 }
