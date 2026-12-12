@@ -1309,6 +1309,11 @@ impl Cpu {
                 let idx = ((va >> 8) & 0x3fff) as usize;
                 let old = self.mem.map[idx];
                 let newv = self.mem_read_r(r0);
+                // D0MAPWATCH=<vpage> (octal): log every XMap of that entry.
+                static MAP_WATCH: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+                if *MAP_WATCH.get_or_init(|| std::env::var("D0MAPWATCH").ok().and_then(|v| usize::from_str_radix(&v, 8).ok())) == Some(idx) {
+                    eprintln!("XMAP va {va:o} {:o} -> {newv:o} task {} cia {:o} r0 {r0:o}", old.0, self.ctask, self.cia);
+                }
                 self.mem.map[idx] = MapEntry(newv);
                 let w1 = 0xff00 | (!old.0 & 0xff);
                 let w2 = 0xff00 | (!(va as u16 >> 0) & 0x3f) << 2;
@@ -1468,7 +1473,9 @@ impl Cpu {
         let bounds = va & 0x40_0000 != 0;
         let fault = bounds || me.vacant() || (store && me.wp());
         if fault {
-            if self.ctask != 0 && std::env::var_os("D0FAULTLOG").is_some() {
+            // D0FAULTLOG: log I/O-task faults; with Mesa tracing on, the
+            // emulator's (task 0) faults too.
+            if (self.ctask != 0 || self.mesa_trace) && std::env::var_os("D0FAULTLOG").is_some() {
                 eprintln!("D0 io fault task {} va {:o} type {} cia {:o} tpc {:o}", self.ctask, va, typ, self.cia, self.tpc[self.ctask as usize]);
             }
             self.mc1_err[slot] = true;

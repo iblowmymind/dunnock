@@ -929,6 +929,25 @@ mod trace_tests {
         }
     }
 
+    /// List the Alto partition 1 files of a saved SA4000 (D0DISK, as
+    /// written by D0SAVEDISK); copy those named in D0ALTOFILES
+    /// (comma-separated) into the directory D0ALTOOUT.
+    #[test]
+    #[ignore]
+    fn alto_extract() {
+        let disk = super::rdc::Sa4000::load(std::path::Path::new(&std::env::var("D0DISK").unwrap())).unwrap();
+        let pack = disk.alto_partition(1);
+        let want: Vec<String> = std::env::var("D0ALTOFILES").unwrap_or_default().split(',').map(|s| s.to_ascii_lowercase()).collect();
+        let out = std::env::var("D0ALTOOUT").unwrap_or("/tmp".into());
+        for e in pack.directory().unwrap() {
+            let bytes = pack.read_file(&e.fp).unwrap_or_default();
+            eprintln!("{:40} {:8}", e.name, bytes.len());
+            if want.contains(&e.name.trim_end_matches('.').to_ascii_lowercase()) {
+                std::fs::write(std::path::Path::new(&out).join(e.name.trim_end_matches('.')), &bytes).unwrap();
+            }
+        }
+    }
+
     /// Boot AltoD0 to its Ethernet-boot wait, then hand the display a DCB
     /// and a test bitmap and write the picture to D0PNG (default
     /// /tmp/d0display.png).
