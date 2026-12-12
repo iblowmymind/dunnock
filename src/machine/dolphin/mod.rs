@@ -561,6 +561,8 @@ mod trace_tests {
         });
         // D0BLANKDISK: mount a freshly formatted SA4000 with nothing on it.
         let disk = disk.or_else(|| std::env::var_os("D0BLANKDISK").map(|_| super::rdc::Sa4000::formatted()));
+        // D0LOADDISK=<path>: mount an SA4000 a previous run saved.
+        let disk = disk.or_else(|| std::env::var_os("D0LOADDISK").map(|p| super::rdc::Sa4000::load(std::path::Path::new(&p)).unwrap()));
         // D0CARDS=<K>,<K>...: storage cards (default four 96K cards).
         let cards: Vec<u32> = std::env::var("D0CARDS").map(|v| v.split(',').map(|k| k.parse().unwrap()).collect()).unwrap_or(vec![96, 96, 96, 96]);
         // D0SAVEDISK=<path>: write the SA4000 there at the end of the run.

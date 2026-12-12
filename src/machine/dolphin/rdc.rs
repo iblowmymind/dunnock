@@ -277,6 +277,10 @@ pub struct Rdc {
     events: VecDeque<(u64, Ev)>,
     data_xfer: u16,
     debug: bool,
+    /// The label verify words (buffer[4..11]) as they stood when the label
+    /// field began: the label read from the disk is written to
+    /// buffer[6..13] as the field goes by, over the words still to compare.
+    verify_label: [u16; 8],
 }
 
 impl Rdc {
@@ -304,6 +308,7 @@ impl Rdc {
             events: VecDeque::new(),
             data_xfer: 0,
             debug: std::env::var("RDCDEBUG").is_ok(),
+            verify_label: [0; 8],
         };
         r.events.push_back((SECTOR_NS, Ev::SectorPulse));
         r
@@ -390,6 +395,23 @@ impl Rdc {
     }
 
     fn sector_pulse(&mut self) {
+        // RDCOPLOG=<n>: log the outcome of the first n record operations.
+        static OPLOG: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+        if self.intop & COMMANDS != 0 {
+            use std::sync::atomic::Ordering::Relaxed;
+            if OPLOG.load(Relaxed) == usize::MAX {
+                OPLOG.store(std::env::var("RDCOPLOG").ok().and_then(|v| v.parse().ok()).unwrap_or(0), Relaxed);
+            }
+            if OPLOG.load(Relaxed) > 0 {
+                OPLOG.fetch_sub(1, Relaxed);
+                let cell = self.cell().map(|c| [c[0], c[1], c[2], c[3]]);
+                eprintln!(
+                    "rdcop t{} c{} h{} s{} op {:o} legal {} abort {} buf {:o} {:o} {:o} {:o} cell {:?}",
+                    self.now / 1_000_000, self.cyl, self.head(), self.sector, self.intop, Rdc::legal(self.intop), self.abort,
+                    self.buf[0], self.buf[1], self.buf[2], self.buf[3], cell.map(|c| c.map(|v| format!("{v:o}")))
+                );
+            }
+        }
         self.sector = (self.sector + 1) % SECTORS;
         self.sector_start = self.sector_start + SECTOR_NS;
         if self.sel_pulses < 2 {
@@ -407,8 +429,10 @@ impl Rdc {
             ev.push((t(20), Ev::HeaderDone));
             ev.push((t(48), Ev::Label6));
             ev.push((t(54), Ev::LabelDone));
-            if op & (DATA_READ | DATA_WRITE) != 0 && Rdc::legal(op) {
-                let words: Vec<u16> = if op & DATA_WRITE != 0 {
+            // A data verify moves words out of the buffer as a write does
+            // (RDC.Mc: "If write or verify data, GoTo WriteData").
+            if op & (DATA_READ | DATA_WRITE | DATA_VERIFY) != 0 && Rdc::legal(op) {
+                let words: Vec<u16> = if op & (DATA_WRITE | DATA_VERIFY) != 0 {
                     (0..16).map(|k| k * 16).chain(std::iter::once(255)).collect()
                 } else {
                     (0..16).map(|k| 16 + k * 16).chain(std::iter::once(257)).collect()
@@ -517,8 +541,11 @@ impl Rdc {
                     };
                     // Verify data comes from buffer[4..11]; the label read
                     // from the disk lands in buffer[6..13].
+                    if ev == Ev::Label6 {
+                        self.verify_label = self.buf[4..12].try_into().unwrap();
+                    }
                     for i in range {
-                        if op & LBL_VERIFY != 0 && lbl[i] != self.buf[4 + i] {
+                        if op & LBL_VERIFY != 0 && lbl[i] != self.verify_label[i] {
                             self.abort = true;
                         }
                         self.buf[6 + i] = lbl[i];
@@ -531,7 +558,7 @@ impl Rdc {
                 if self.dead {
                     return;
                 }
-                if op & DATA_WRITE != 0 {
+                if op & (DATA_WRITE | DATA_VERIFY) != 0 {
                     // Write or verify: words 0..=w leave the buffer where the
                     // preceding record left off (16 after a label, 4 after a header).
                     let verify = op & DATA_VERIFY != 0;
