@@ -549,7 +549,12 @@ mod trace_tests {
             let (ms, text) = spec.split_once(':').unwrap();
             let mut t: u64 = ms.parse::<u64>().unwrap() * 1_000_000;
             for c in text.chars() {
-                let (k, shift) = if c == '|' { (crate::input::Key::Return, false) } else { crate::input::Key::from_char(c).unwrap() };
+                let (k, shift) = match c {
+                    '|' => (crate::input::Key::Return, false),
+                    // The Alto keyboard's own ← key (host Backquote).
+                    '←' => (crate::input::Key::Backquote, false),
+                    _ => crate::input::Key::from_char(c).unwrap(),
+                };
                 if shift {
                     typing.push_back((t, crate::input::Key::LShift, true));
                 }
