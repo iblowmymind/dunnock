@@ -541,9 +541,16 @@ mod trace_tests {
                 }
                 // D0ALTOVMEM=<pages>|max: a contiguous Lisp.VirtualMem of
                 // that many pages (as "CreateFile Lisp.VirtualMem <pages>"
-                // makes; "max" leaves 200 pages free).
+                // makes; "max" takes the longest free run, leaving at least
+                // 200 pages free).
                 if let Ok(v) = std::env::var("D0ALTOVMEM") {
-                    let n = if v == "max" { pack.free_pages().unwrap().saturating_sub(200) } else { v.parse().unwrap() };
+                    // "max": the longest contiguous run (less the leader and
+                    // the empty last page), leaving 200 pages free.
+                    let n = if v == "max" {
+                        (pack.largest_free_run().unwrap().saturating_sub(2)).min(pack.free_pages().unwrap().saturating_sub(200))
+                    } else {
+                        v.parse().unwrap()
+                    };
                     pack.add_file("Lisp.VirtualMem", &vec![0u8; n * 512]).unwrap();
                     eprintln!("Lisp.VirtualMem: {n} pages; free pages: {}", pack.free_pages().unwrap());
                 }
@@ -664,10 +671,11 @@ mod trace_tests {
         });
         let mut last_dcb = 0u16;
         // D0OPRING=<ms>,<va>: from then on, keep the last 40000 task-0
-        // NextInst dispatches, frozen at the first fault on va (octal).
-        let op_ring: Option<(u64, u32)> = std::env::var("D0OPRING").ok().map(|v| {
+        // NextInst dispatches, frozen at the first fault on va (octal);
+        // with va "-", only dispatches outside the Alto MDS (PCBhi # 0).
+        let op_ring: Option<(u64, Option<u32>)> = std::env::var("D0OPRING").ok().map(|v| {
             let (a, b) = v.split_once(',').unwrap();
-            (a.parse::<u64>().unwrap() * 1_000_000, u32::from_str_radix(b, 8).unwrap())
+            (a.parse::<u64>().unwrap() * 1_000_000, u32::from_str_radix(b, 8).ok())
         });
         let pc_sample_ns: Option<u64> = std::env::var("D0PCSAMPLE").ok().and_then(|v| v.parse::<u64>().ok()).map(|ms| ms * 1_000_000);
         let mut pc_hist: std::collections::HashMap<u16, u32> = std::collections::HashMap::new();
@@ -754,7 +762,7 @@ mod trace_tests {
             if let Some((t, va)) = op_ring {
                 if d.cpu.op_ring.is_none() && d.now_ns >= t {
                     d.cpu.op_ring = Some(Default::default());
-                    d.cpu.ring_freeze_va = Some(va);
+                    d.cpu.ring_freeze_va = va;
                 }
             }
             d.step();

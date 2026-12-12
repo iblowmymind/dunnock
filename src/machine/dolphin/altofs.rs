@@ -280,6 +280,20 @@ impl AltoPack {
         Ok(bt)
     }
 
+    /// The longest run of consecutive free pages: the largest file that
+    /// can be made contiguous (as Lisp.VirtualMem must be), counting its
+    /// leader page.
+    pub fn largest_free_run(&self) -> Result<usize, String> {
+        let dd = self.lookup("DiskDescriptor")?.ok_or("no DiskDescriptor")?;
+        let bt = self.bit_table(&self.read_file(&dd.fp)?)?;
+        let (mut best, mut run) = (0, 0);
+        for v in 1..bt.pages {
+            run = if bt.get(v) { 0 } else { run + 1 };
+            best = best.max(run);
+        }
+        Ok(best)
+    }
+
     pub fn free_pages(&self) -> Result<usize, String> {
         let dd = self.lookup("DiskDescriptor")?.ok_or("no DiskDescriptor")?;
         let bt = self.bit_table(&self.read_file(&dd.fp)?)?;

@@ -952,7 +952,8 @@ impl Cpu {
             Some(F1_NEXTDATA) => self.pcf = (self.pcf + 1) & 0xf,
             Some(F1_NEXTINST) => {
                 self.bytecode = (alua >> 2) as u8;
-                if htask == 0 && !self.ring_frozen {
+                // Lisp and Mesa code live above the Alto MDS (PCBhi # 0).
+                if htask == 0 && !self.ring_frozen && (self.ring_freeze_va.is_some() || self.rm[0o31] != 0) {
                     if let Some(ring) = self.op_ring.as_mut() {
                         if ring.len() >= 40000 {
                             ring.pop_front();
