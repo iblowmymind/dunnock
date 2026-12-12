@@ -287,6 +287,8 @@ pub struct Cpu {
     fault_delay: Option<u8>,
     /// MC1 holds off new references between an MC1 error and the fault trap.
     mc1_hold: bool,
+    /// R registers a faulted fetch will never fill (see `note_unfilled`).
+    unfilled: Vec<u8>,
     pub boot_reason: u8,
     /// Maintenance panel, a four-digit decimal counter.
     pub mpanel: u16,
@@ -373,6 +375,7 @@ impl Cpu {
             fault: false,
             fault_delay: None,
             mc1_hold: false,
+            unfilled: Vec::new(),
             boot_reason: 0,
             mpanel: 0,
             powered: false,
@@ -441,6 +444,7 @@ impl Cpu {
         self.fault = false;
         self.fault_delay = None;
         self.mc1_hold = false;
+        self.unfilled.clear();
         self.csop = false;
         self.ctask = 0;
         self.inctask = 0;
@@ -681,7 +685,21 @@ impl Cpu {
         }
         self.instructions += 1;
         let mut cycles = 2u32;
-        // A detected error faults the instruction after next (4.6).
+        // An instruction reading a register that a faulted fetch was to
+        // fill waits for the data, so the fault aborts it.
+        if !self.unfilled.is_empty() && matches!(self.fault_delay, Some(d) if d > 0) {
+            let i = self.decoded[(self.next & 0xfff) as usize];
+            let f1 = if i.bsel == 2 { Some(i.f1) } else { None };
+            let reads_r = i.mem || i.aluf != 0 || i.bsel == 3 || matches!(f1, Some(F1_RF | F1_WFA | F1_WFB | F1_BBFA | F1_BBFB | F1_NEXTINST | F1_NEXTDATA));
+            if reads_r {
+                if let (Some(a), _) = self.raddr(&i, i.rsel) {
+                    if self.unfilled.contains(&a) {
+                        self.fault_delay = Some(0);
+                    }
+                }
+            }
+        }
+        // A detected error faults a later instruction (4.6, D0 Gotchas).
         if let Some(d) = self.fault_delay {
             if d == 0 {
                 self.fault_delay = None;
@@ -699,6 +717,7 @@ impl Cpu {
                 self.next = 1;
                 self.csop = false;
                 self.mc1_hold = false;
+                self.unfilled.clear();
             } else {
                 self.fault_delay = Some(d - 1);
             }
@@ -1417,12 +1436,25 @@ impl Cpu {
         self.rm[a as usize] = v;
     }
 
+    /// A fetch that will deliver no data (it faulted, or MC1 is holding
+    /// off references after a fault): an instruction reading one of its
+    /// destination registers is held until the fault aborts it, the
+    /// "wait for fault" the Lisp and Mesa microcode rely on.
+    fn note_unfilled(&mut self, typ: u8, r0: u8, n: usize) {
+        if matches!(typ, MT_PFETCH1 | MT_PFETCH2 | MT_PFETCH4) {
+            for k in 0..n as u8 {
+                self.unfilled.push(r0.wrapping_add(k));
+            }
+        }
+    }
+
     /// A storage reference through the map.  Returns transport cycles.
     fn reference(&mut self, typ: u8, va: u32, n: usize, r0: u8, iaddr: u8, bus: &mut dyn IoBus) -> u32 {
         let store = matches!(typ, MT_PSTORE1 | MT_PSTORE2 | MT_PSTORE4 | MT_IOSTORE4 | MT_IOSTORE16);
         // After an MC1 error, MC1 starts no further reference until the
         // processor has begun the fault handling microcode (5.5).
         if self.mc1_hold {
+            self.note_unfilled(typ, r0, n);
             return 2;
         }
         let slot = self.pipe_slot;
@@ -1445,9 +1477,13 @@ impl Cpu {
                 self.ring_frozen = true;
             }
             self.raise(PAR_MEMERR);
+            // In isolation an MC1 fault aborts the fourth instruction after
+            // a PFetch1/2/4 or PStore1/2 and the third after a PStore4
+            // (D0 Gotchas, "MC1 faults").
             if self.fault_delay == Some(1) {
-                self.fault_delay = Some(2);
+                self.fault_delay = Some(if typ == MT_PSTORE4 { 2 } else { 3 });
             }
+            self.note_unfilled(typ, r0, n);
             return 2;
         }
         me.0 |= if store { 0x3000 } else { 0x1000 };

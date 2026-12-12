@@ -825,6 +825,25 @@ mod trace_tests {
                 out.push_str(&w.join(" "));
                 out.push('\n');
             }
+            // Function headers and their FRAMENAME pnames (PNPspace 20b).
+            let rd = |va: u32| d.cpu.mem.translate(va).and_then(|r| d.cpu.mem.read(r));
+            let mut fns: Vec<(u16, u16)> = ring.iter().map(|e| (e[5] & 0xff, e[4])).collect();
+            fns.sort();
+            fns.dedup();
+            for (hi, lo) in fns {
+                let base = ((hi as u32) << 16) | lo as u32;
+                let hdr: Vec<String> = (0..8).map(|i| rd(base + i).map_or("---".into(), |w| format!("{w:o}"))).collect();
+                let name = (|| {
+                    let atom = rd(base + 5)? as u32;
+                    let ph = rd((0o20 << 16) + 2 * atom)? as u32;
+                    let pl = rd((0o20 << 16) + 2 * atom + 1)? as u32;
+                    let pa = ((ph & 0xff) << 16) | pl;
+                    let byte = |i: u32| rd(pa + i / 2).map(|w| if i % 2 == 0 { (w >> 8) as u8 } else { w as u8 });
+                    let n = byte(0)?;
+                    Some((1..=n as u32).filter_map(byte).map(|b| b as char).collect::<String>())
+                })();
+                out.push_str(&format!("fn {hi:o}/{lo:06o} hdr {} name {:?}\n", hdr.join(" "), name));
+            }
             std::fs::write(path, out).unwrap();
         }
         let lf = d.cpu.last_fault;
