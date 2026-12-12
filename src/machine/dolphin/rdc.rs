@@ -263,9 +263,12 @@ pub struct Rdc {
     idata: u16,
     wake_count: u8,
     abort: bool,
-    /// The sector's operation stopped on an abort; ErrReset clears the
-    /// error but the operation stays dead until the next sector pulse.
-    dead: bool,
+    /// Record (0 header, 1 label, 2 data) in which Abort was set, or None
+    /// if it was already standing when the sector began.  Abort turns only
+    /// the records that start after it into Nops (p12 AbortSD -> p04 g11
+    /// CS'/f11i); the record in progress runs to its end with all its
+    /// transfers and wakeups (p06; Manual 8.3.4).
+    abort_rec: Option<u8>,
     service_late: bool,
     rate_error: bool,
     // Drive state.
@@ -297,7 +300,7 @@ impl Rdc {
             idata: 0,
             wake_count: 0,
             abort: false,
-            dead: false,
+            abort_rec: None,
             service_late: false,
             rate_error: false,
             cyl: 0,
@@ -363,6 +366,9 @@ impl Rdc {
     }
 
     fn general_reset(&mut self) {
+        // Manual 8.3.1: Reset also clears IntOp and the DevSelOK counter (p13).
+        self.intop = 0;
+        self.sel_pulses = 0;
         self.devop = 0;
         self.wake_count = 0;
         self.abort = false;
@@ -421,7 +427,7 @@ impl Rdc {
         self.data_xfer = 0;
         self.intop = self.devop;
         self.devop &= !COMMANDS;
-        self.dead = false;
+        self.abort_rec = None;
         let op = self.intop;
         let t = |b: u64| self.byte_time(b);
         let mut ev = vec![(t(SECTOR_BYTES), Ev::SectorPulse)];
@@ -486,13 +492,17 @@ impl Rdc {
 
     fn event(&mut self, ev: Ev) {
         let op = if Rdc::legal(self.intop) { self.intop } else { 0 };
-        if self.abort && ev != Ev::SectorPulse {
-            self.dead = true;
-        }
+        let rec: u8 = match ev {
+            Ev::HeaderDone => 0,
+            Ev::Label6 | Ev::LabelDone => 1,
+            Ev::DataWord(_) => 2,
+            _ => 3,
+        };
+        let dead = self.abort && self.abort_rec.map_or(true, |r| r < rec);
         match ev {
             Ev::SectorPulse => self.sector_pulse(),
             Ev::HeaderDone => {
-                if op & HDR_WRITE != 0 && !self.dead {
+                if op & HDR_WRITE != 0 && !dead {
                     let (a, b) = (self.buf[0], self.buf[1]);
                     if let Some(c) = self.cell() {
                         c[0] = a;
@@ -500,7 +510,7 @@ impl Rdc {
                         self.dirty();
                     }
                     self.dba = 4;
-                } else if op & HDR_READ != 0 && !self.dead {
+                } else if op & HDR_READ != 0 && !dead {
                     let hdr = self.cell().map(|c| [c[0], c[1]]);
                     match hdr {
                         Some(h) => {
@@ -508,12 +518,12 @@ impl Rdc {
                                 if std::env::var_os("RDCOPLOG").is_some() {
                                     eprintln!("rdc header verify mismatch: disk {:o} {:o} expected {:o} {:o}", h[0], h[1], self.buf[0], self.buf[1]);
                                 }
-                                self.abort = true;
+                                self.set_abort(Some(rec));
                             }
                             self.buf[2] = h[0];
                             self.buf[3] = h[1];
                         }
-                        None => self.abort = true,
+                        None => self.set_abort(Some(rec)),
                     }
                     self.dba = 4;
                     self.wake();
@@ -521,7 +531,7 @@ impl Rdc {
             }
             Ev::Label6 | Ev::LabelDone => {
                 let range = if ev == Ev::Label6 { 0..6 } else { 6..8 };
-                if self.dead {
+                if dead {
                     return;
                 }
                 if op & LBL_WRITE != 0 {
@@ -539,7 +549,7 @@ impl Rdc {
                 } else if op & (LBL_READ | LBL_VERIFY) != 0 {
                     let lbl = self.cell().map(|c| -> [u16; 8] { c[2..10].try_into().unwrap() });
                     let Some(lbl) = lbl else {
-                        self.abort = true;
+                        self.set_abort(Some(rec));
                         return;
                     };
                     // Verify data comes from buffer[4..11]; the label read
@@ -555,7 +565,7 @@ impl Rdc {
                             if std::env::var_os("RDCOPLOG").is_some() {
                                 eprintln!("rdc label verify mismatch word {i}: disk {:o} expected {:o} (disk {:?} expected {:?})", lbl[i], self.verify_label[i], lbl.map(|v| format!("{v:o}")), self.verify_label.map(|v| format!("{v:o}")));
                             }
-                            self.abort = true;
+                            self.set_abort(Some(rec));
                         }
                         self.buf[6 + i] = lbl[i];
                     }
@@ -564,7 +574,7 @@ impl Rdc {
                 }
             }
             Ev::DataWord(w) => {
-                if self.dead {
+                if dead {
                     return;
                 }
                 if op & (DATA_WRITE | DATA_VERIFY) != 0 {
@@ -592,14 +602,16 @@ impl Rdc {
                         self.dirty();
                     }
                     if mismatch {
-                        self.abort = true;
+                        self.set_abort(Some(rec));
                     }
                     self.data_xfer = upto + 1;
                     if w != 255 {
-                        if self.wake_count >= 2 && w > 0 {
+                        self.wake();
+                        // Manual 8.3.2 bit 7, p03: RateErrorPossible (off for
+                        // the first 17 words) and the counter's '2' bit.
+                        if w > 0 && self.wake_count & 2 != 0 {
                             self.rate_error = true;
                         }
-                        self.wake();
                     }
                 } else if op & DATA_READ != 0 {
                     // Read: data word i lands one past where the preceding record left
@@ -607,7 +619,7 @@ impl Rdc {
                     let from = self.data_xfer;
                     let data = self.cell().map(|c| -> Vec<u16> { c[10..].to_vec() });
                     let Some(data) = data else {
-                        self.abort = true;
+                        self.set_abort(Some(rec));
                         return;
                     };
                     let base = self.dba as usize + 1;
@@ -626,8 +638,12 @@ impl Rdc {
             }
             Ev::SectorWake => self.wake(),
         }
-        if self.abort {
-            self.dead = true;
+    }
+
+    fn set_abort(&mut self, rec: Option<u8>) {
+        if !self.abort {
+            self.abort = true;
+            self.abort_rec = rec;
         }
     }
 
@@ -647,7 +663,8 @@ impl Controller for Rdc {
     }
 
     fn id(&self, _unit: usize) -> u16 {
-        0o1407 | if self.wake_count > 0 { 0o10 } else { 0 }
+        // Fig 8.3: the ID carries the live ServiceLate/ServiceLate' bits.
+        (if self.service_late { 0o2000 } else { 0o1000 }) | 0o407 | if self.wake_count > 0 { 0o10 } else { 0 }
     }
 
     fn input(&mut self, _unit: usize, reg: u8) -> u16 {
@@ -679,7 +696,9 @@ impl Controller for Rdc {
                 self.abort = false;
                 self.rate_error = false;
                 self.service_late = false;
-                self.devop &= !COMMANDS;
+                // ErrReset clears IntOp (p04 RstAbrt/Err'), not DevOp: RDC.Mc
+                // RdSectorWait relies on DevOp surviving a ServiceLate.
+                self.intop = 0;
             }
             3 => {
                 if v & SEEK != 0 && self.selected() {
@@ -687,7 +706,7 @@ impl Controller for Rdc {
                 }
                 if self.now < self.byte_time(LABEL_END_BYTE) {
                     self.service_late = true;
-                    self.abort = true;
+                    self.set_abort(None);
                 }
                 self.devop = v;
             }
