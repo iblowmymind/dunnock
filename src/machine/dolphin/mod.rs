@@ -556,6 +556,13 @@ mod trace_tests {
         let disk = disk.or_else(|| std::env::var_os("D0BLANKDISK").map(|_| super::rdc::Sa4000::formatted()));
         // D0CARDS=<K>,<K>...: storage cards (default four 96K cards).
         let cards: Vec<u32> = std::env::var("D0CARDS").map(|v| v.split(',').map(|k| k.parse().unwrap()).collect()).unwrap_or(vec![96, 96, 96, 96]);
+        // D0SAVEDISK=<path>: write the SA4000 there at the end of the run.
+        let disk = disk.map(|mut dk| {
+            if let Some(p) = std::env::var_os("D0SAVEDISK") {
+                dk.set_path(std::path::Path::new(&p));
+            }
+            dk
+        });
         let mut d = super::Dolphin::with_parts(super::load_boot_rom(&dir).unwrap(), &cards, super::boards_with_disk(&dir, disk, std::env::var_os("D0FTPDIR").map(Into::into)));
         // D0TERM=lf: the large-format monitor instead of the CSL one.
         if std::env::var("D0TERM").as_deref() == Ok("lf") {
@@ -656,6 +663,12 @@ mod trace_tests {
             (u8::from_str_radix(a, 8).unwrap(), u16::from_str_radix(b, 8).unwrap())
         });
         let mut last_dcb = 0u16;
+        // D0OPRING=<ms>,<va>: from then on, keep the last 40000 task-0
+        // NextInst dispatches, frozen at the first fault on va (octal).
+        let op_ring: Option<(u64, u32)> = std::env::var("D0OPRING").ok().map(|v| {
+            let (a, b) = v.split_once(',').unwrap();
+            (a.parse::<u64>().unwrap() * 1_000_000, u32::from_str_radix(b, 8).unwrap())
+        });
         let pc_sample_ns: Option<u64> = std::env::var("D0PCSAMPLE").ok().and_then(|v| v.parse::<u64>().ok()).map(|ms| ms * 1_000_000);
         let mut pc_hist: std::collections::HashMap<u16, u32> = std::collections::HashMap::new();
         let mut upc_hist: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
@@ -738,6 +751,12 @@ mod trace_tests {
             if mesa_from.is_some_and(|m| d.cpu.mpanel == m) || mesa_ns.is_some_and(|t| d.now_ns >= t) {
                 d.cpu.mesa_trace = true;
             }
+            if let Some((t, va)) = op_ring {
+                if d.cpu.op_ring.is_none() && d.now_ns >= t {
+                    d.cpu.op_ring = Some(Default::default());
+                    d.cpu.ring_freeze_va = Some(va);
+                }
+            }
             d.step();
             // D0PCSAMPLE=<ms>: from then on, histogram the emulator's word PC
             // (PCB + PCF.word) in task 0, printed at the end.
@@ -798,6 +817,16 @@ mod trace_tests {
             eprintln!("step {:>10} MP {:>4} task {} pc {:04o}", r.0, r.1, r.2, r.3);
         }
         eprintln!("end: task {} pc {:04o}", d.cpu.ctask, d.cpu.next);
+        if let Some(ring) = d.cpu.op_ring.as_ref() {
+            let path = std::env::var("D0OPRINGOUT").unwrap_or("/tmp/d0opring.txt".into());
+            let mut out = format!("frozen {}\n", d.cpu.ring_frozen);
+            for e in ring {
+                let w: Vec<String> = e.iter().map(|x| format!("{x:o}")).collect();
+                out.push_str(&w.join(" "));
+                out.push('\n');
+            }
+            std::fs::write(path, out).unwrap();
+        }
         let lf = d.cpu.last_fault;
         eprintln!("last fault: va {:o} (page {:o}) task {} type {}", lf.0, lf.0 >> 8, lf.1, lf.2);
         if !pc_hist.is_empty() {
@@ -812,6 +841,11 @@ mod trace_tests {
         }
         for b in d.bus.boards.iter() {
             eprintln!("{}", b.debug_state());
+        }
+        if std::env::var_os("D0SAVEDISK").is_some() {
+            for b in d.bus.boards.iter_mut() {
+                b.flush().unwrap();
+            }
         }
         let rm: Vec<String> = d.cpu.rm[..64].iter().map(|v| format!("{v:o}")).collect();
         eprintln!("RM0-77: {}", rm.join(" "));

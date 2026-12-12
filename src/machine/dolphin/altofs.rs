@@ -521,3 +521,32 @@ mod census_tests {
         println!("free: {}", p.free_pages().unwrap());
     }
 }
+
+#[cfg(test)]
+mod compare_tests {
+    #[test]
+    #[ignore]
+    /// SA4000=<saved disk> ALTOFILE=<name> HOSTFILE=<path> [PART=1]: compare
+    /// a file on an AltoD0 partition with a host file, page by page.
+    fn compare_partition_file() {
+        let disk = crate::machine::dolphin::rdc::Sa4000::load(std::path::Path::new(&std::env::var("SA4000").unwrap())).unwrap();
+        let part = std::env::var("PART").ok().and_then(|p| p.parse().ok()).unwrap_or(1);
+        let p = disk.alto_partition(part);
+        let e = p.lookup(&std::env::var("ALTOFILE").unwrap()).unwrap().unwrap();
+        let a = p.read_file(&e.fp).unwrap();
+        let b = std::fs::read(std::env::var("HOSTFILE").unwrap()).unwrap();
+        println!("partition file {} bytes, host file {} bytes", a.len(), b.len());
+        let pages = b.len().div_ceil(512);
+        let mut diff = Vec::new();
+        for pg in 0..pages {
+            let (x, y) = (&a[(pg * 512).min(a.len())..((pg + 1) * 512).min(a.len())], &b[pg * 512..((pg + 1) * 512).min(b.len())]);
+            let words = x.chunks(2).zip(y.chunks(2)).filter(|(u, v)| u != v).count() + y.len().saturating_sub(x.len()) / 2;
+            if words > 0 {
+                diff.push((pg, words));
+            }
+        }
+        println!("{} of {pages} pages differ", diff.len());
+        let l: Vec<String> = diff.iter().take(200).map(|(p, w)| format!("{p}:{w}")).collect();
+        println!("{}", l.join(" "));
+    }
+}

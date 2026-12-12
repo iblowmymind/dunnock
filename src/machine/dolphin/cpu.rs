@@ -260,6 +260,12 @@ pub struct Cpu {
     pub pcf: u8,
     /// Debugging: the last MC1 fault (virtual address, task, reference type).
     pub last_fault: (u32, u8, u8),
+    /// Debugging: the last NextInst dispatches of task 0 (bytecode, PCB,
+    /// PCBhi, PCF, RM 40, RM 41, StkP, T, Stack, Stack-1, RM 0, CIA),
+    /// frozen at the first fault on `ring_freeze_va`.
+    pub op_ring: Option<std::collections::VecDeque<[u16; 12]>>,
+    pub ring_freeze_va: Option<u32>,
+    pub ring_frozen: bool,
     pub pcx: u8,
     pub bytecode: u8,
     /// Debugging: log Mesa opcode dispatches (NextInst in task 0).
@@ -347,6 +353,9 @@ impl Cpu {
             csdata: 0,
             pcf: 0,
             last_fault: (0, 0, 0),
+            op_ring: None,
+            ring_freeze_va: None,
+            ring_frozen: false,
             mesa_trace: false,
             pcx: 0,
             bytecode: 0,
@@ -924,6 +933,28 @@ impl Cpu {
             Some(F1_NEXTDATA) => self.pcf = (self.pcf + 1) & 0xf,
             Some(F1_NEXTINST) => {
                 self.bytecode = (alua >> 2) as u8;
+                if htask == 0 && !self.ring_frozen {
+                    if let Some(ring) = self.op_ring.as_mut() {
+                        if ring.len() >= 40000 {
+                            ring.pop_front();
+                        }
+                        let sp = self.stkp as usize;
+                        ring.push_back([
+                            self.bytecode as u16,
+                            self.rm[0o30],
+                            self.rm[0o31],
+                            self.pcf as u16,
+                            self.rm[0o40],
+                            self.rm[0o41],
+                            self.stkp as u16,
+                            self.t[0],
+                            self.rm[sp],
+                            self.rm[sp.wrapping_sub(1) & 0xff],
+                            self.rm[0],
+                            addr,
+                        ]);
+                    }
+                }
                 if self.mesa_trace && htask == 0 {
                     // Pilot register layout (GlobalDefs.mc): PCB 30, LOCAL 34, CODE 42.
                     let (pcb, code) = (self.rm[0o30] as i32, self.rm[0o42] as i32);
@@ -1410,6 +1441,9 @@ impl Cpu {
             self.mc1_hold = true;
             self.map_bnd = bounds;
             self.last_fault = (va, self.ctask, typ);
+            if self.ring_freeze_va == Some(va) {
+                self.ring_frozen = true;
+            }
             self.raise(PAR_MEMERR);
             if self.fault_delay == Some(1) {
                 self.fault_delay = Some(2);

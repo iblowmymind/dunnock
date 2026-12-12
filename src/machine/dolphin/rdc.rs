@@ -210,6 +210,33 @@ impl Sa4000 {
         self.dirty = true;
         Ok(pack.pages())
     }
+
+    /// The AltoD0 partition as an Alto pack of 406 x 2 x 14 pages: the
+    /// inverse of `install_alto_partition`.
+    pub fn alto_partition(&self, partition: usize) -> super::altopack::AltoPack {
+        let base = 8 + 812 * (partition - 1);
+        let (cylinders, heads, sectors) = (406, 2, 14);
+        let mut pages = Vec::with_capacity(cylinders * heads * sectors);
+        for v in 0..cylinders * heads * sectors {
+            let s = v % sectors;
+            let h = (v / sectors) % 2;
+            let c = v / (sectors * 2);
+            let track = base + c;
+            let (cyl, head) = (track / HEADS, track % HEADS);
+            let n = 2 * s + h;
+            let mut w = [0u16; super::altopack::PAGE_WORDS];
+            if cyl < CYLINDERS {
+                let sec = &self.sectors[Sa4000::index(cyl, head, n)];
+                w[0] = sec[0];
+                w[1] = sec[1];
+                w[2..10].copy_from_slice(&sec[2..10]);
+                let next = &self.sectors[Sa4000::index(cyl, head, (n + 1) % SECTORS)];
+                w[10..].copy_from_slice(&next[10..10 + super::altopack::PAGE_WORDS - 10]);
+            }
+            pages.push(w);
+        }
+        super::altopack::AltoPack { cylinders, heads, sectors, pages }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
