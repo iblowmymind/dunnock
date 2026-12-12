@@ -1,0 +1,936 @@
+//! A Pup FTP file server serving a host directory, on the emulated host that
+//! also answers boot requests.  Lisp.run retrieves sysouts with it
+//! (`Lisp {HOST}<dir>LISP.SYSOUT`), as 1100s did from IFS servers, since an
+//! AltoD0 partition cannot hold both a sysout and the virtual memory file.
+//!
+//! Built from the protocol descriptions in the PARC archive: the File
+//! Transfer Protocol memo (<Pup>FTPSpec), Rendezvous/Termination and Byte
+//! Stream Protocol as implemented by the Alto Pup package (PupRTP.decl,
+//! PupRTPOpenClose.bcpl, PupBSP.decl, PupBSPProt.bcpl) and the Alto FTP
+//! package (FtpProt.decl, FtpUserProt*.bcpl, FtpServProt*.bcpl):
+//!
+//! - RTP: a user sends an RFC (type 10b) to the server's rendezvous socket
+//!   (FTP: 3) with the connection ID in the Pup ID and its connection port
+//!   (net/host byte pair, 32-bit socket) as contents.  The server answers
+//!   from the rendezvous socket with an RFC carrying the same ID and the
+//!   port of a fresh connection socket.  End (12b) is answered by EndReply
+//!   (13b); Abort (11b) drops the connection.
+//! - BSP: the byte stream starts at the connection ID in both directions.
+//!   Data (20b) and AData (21b) Pups carry bytes, with the Pup ID the
+//!   stream position of the first byte; Mark (23b) and AMark (26b) carry a
+//!   single mark byte that takes one position.  An A-type Pup asks for an
+//!   Ack (22b): Pup ID the first position not yet received, contents bytes
+//!   per Pup, Pups allocated and bytes allocated beyond that position.
+//!   Interrupt (24b) is answered by InterruptReply (25b) with the same ID.
+//! - FTP: commands are a mark byte (with a subcode byte for Yes, No and
+//!   Version) followed by data up to the next mark: Version (10b),
+//!   Retrieve (1), Store (2), New-Store (11b), Enumerate (12b),
+//!   New-Enumerate (14b), Delete (16b), Yes (3), No (4), Here-Is-File (5),
+//!   End-Of-Command (6), Comment (7), Here-Is-Property-List (13b).
+//!   Property lists are `((Name value)...)` with ' quoting.
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+
+pub type Frame = Vec<u16>;
+
+const PUP: u16 = 0o1000;
+pub const FTP_SOCKET: u16 = 3;
+const T_RFC: u16 = 0o10;
+const T_ABORT: u16 = 0o11;
+const T_END: u16 = 0o12;
+const T_END_REPLY: u16 = 0o13;
+const T_DATA: u16 = 0o20;
+const T_ADATA: u16 = 0o21;
+const T_ACK: u16 = 0o22;
+const T_MARK: u16 = 0o23;
+const T_INTERRUPT: u16 = 0o24;
+const T_INTERRUPT_REPLY: u16 = 0o25;
+const T_AMARK: u16 = 0o26;
+
+const M_RETRIEVE: u8 = 1;
+const M_STORE: u8 = 2;
+const M_YES: u8 = 3;
+const M_NO: u8 = 4;
+const M_HERE_IS_FILE: u8 = 5;
+const M_EOC: u8 = 6;
+const M_COMMENT: u8 = 7;
+const M_VERSION: u8 = 0o10;
+const M_NEW_STORE: u8 = 0o11;
+const M_ENUMERATE: u8 = 0o12;
+const M_HERE_IS_PLIST: u8 = 0o13;
+const M_NEW_ENUMERATE: u8 = 0o14;
+const M_DELETE: u8 = 0o16;
+const FTP_VERSION: u8 = 1;
+
+/// Bytes of data in a full Pup.
+const MAX_PUP_DATA: usize = 532;
+/// Pups and bytes this server lets a user have outstanding.
+const OUR_PUP_ALLOC: u16 = 8;
+/// Time between the frames of a burst beyond their wire time, and the
+/// server's turnaround before answering.
+const GAP_NS: u64 = 300_000;
+const TURNAROUND_NS: u64 = 1_000_000;
+/// Retransmission interval for unacknowledged data.
+const RETRY_NS: u64 = 400_000_000;
+const WORD_NS: u64 = 5_440;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Item {
+    Byte(u8),
+    Mark(u8),
+}
+
+/// A complete FTP command: its mark, the subcode for marks that have one,
+/// and the bytes up to the next mark.
+struct Command {
+    mark: u8,
+    sub: u8,
+    data: Vec<u8>,
+}
+
+#[derive(PartialEq)]
+enum Phase {
+    /// Waiting for the next top-level command.
+    Idle,
+    /// Retrieve: the property list of `file` has been offered; waiting for
+    /// Yes, No or End-Of-Command.
+    RetrieveOffered(PathBuf),
+    /// Delete: likewise.
+    DeleteOffered(PathBuf),
+    /// Store or New-Store accepted: waiting for Here-Is-File.
+    StoreReady(PathBuf),
+    /// Receiving file data, ended by Yes or No.
+    StoreData(PathBuf),
+}
+
+struct Conn {
+    peer_host: u8,
+    peer_socket: [u16; 2],
+    local_socket: u16,
+    conn_id: u32,
+    /// Next stream position expected from the user.
+    rcv: u32,
+    rx: Vec<Item>,
+    /// Stream position of the first item in `tx` (the oldest unacknowledged).
+    tx_base: u32,
+    tx: VecDeque<Item>,
+    /// Items of `tx` already transmitted at least once since the last
+    /// acknowledgement or retransmission.
+    sent: usize,
+    /// The user's last allocation: bytes per Pup, Pups and bytes beyond the
+    /// acknowledged position.
+    bytes_per_pup: usize,
+    pup_alloc: usize,
+    byte_alloc: usize,
+    retry_at: u64,
+    phase: Phase,
+    store: Vec<u8>,
+    closed: bool,
+}
+
+pub struct FtpServer {
+    host: u8,
+    root: PathBuf,
+    conn: Option<Conn>,
+    next_socket: u16,
+    out: VecDeque<(u64, Frame)>,
+    /// The time the last queued frame finishes on the wire.
+    wire_free: u64,
+    pub log: Vec<String>,
+}
+
+fn plist(props: &[(&str, String)]) -> Vec<u8> {
+    let mut s = String::from("(");
+    for (k, v) in props {
+        s.push('(');
+        s.push_str(k);
+        s.push(' ');
+        for c in v.chars() {
+            if matches!(c, '(' | ')' | '\'') {
+                s.push('\'');
+            }
+            s.push(c);
+        }
+        s.push(')');
+    }
+    s.push(')');
+    s.into_bytes()
+}
+
+/// Parse a property list into (lower-case name, value) pairs.
+fn parse_plist(b: &[u8]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    // Skip to the outer '('.
+    while i < b.len() && b[i] != b'(' {
+        i += 1;
+    }
+    i += 1;
+    while i < b.len() {
+        if b[i] != b'(' {
+            i += 1;
+            continue;
+        }
+        i += 1;
+        let mut name = String::new();
+        while i < b.len() && b[i] != b' ' && b[i] != b')' {
+            name.push(b[i] as char);
+            i += 1;
+        }
+        if i < b.len() && b[i] == b' ' {
+            i += 1;
+        }
+        let mut val = String::new();
+        while i < b.len() && b[i] != b')' {
+            if b[i] == b'\'' && i + 1 < b.len() {
+                i += 1;
+            }
+            val.push(b[i] as char);
+            i += 1;
+        }
+        i += 1;
+        out.push((name.to_ascii_lowercase(), val));
+    }
+    out
+}
+
+fn prop<'a>(pl: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    pl.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+}
+
+/// Day-month-year time in the form FTP property lists use.
+fn ftp_date(t: std::time::SystemTime) -> String {
+    let secs = t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    // Civil date from days since 1970-01-01 (proleptic Gregorian).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    const MON: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    format!("{}-{}-{:02} {:02}:{:02}:{:02} GMT", d, MON[(m - 1) as usize], y % 100, rem / 3600, rem / 60 % 60, rem % 60)
+}
+
+/// Does `name` match the pattern `pat` (case-insensitive, `*` any run)?
+fn glob(pat: &str, name: &str) -> bool {
+    fn go(p: &[u8], n: &[u8]) -> bool {
+        match p.first() {
+            None => n.is_empty(),
+            Some(b'*') => (0..=n.len()).any(|k| go(&p[1..], &n[k..])),
+            Some(&c) => n.first().is_some_and(|&d| d.eq_ignore_ascii_case(&c)) && go(&p[1..], &n[1..]),
+        }
+    }
+    go(pat.as_bytes(), name.as_bytes())
+}
+
+impl FtpServer {
+    pub fn new(host: u8, root: PathBuf) -> FtpServer {
+        FtpServer { host, root, conn: None, next_socket: 0o400, out: VecDeque::new(), wire_free: 0, log: Vec::new() }
+    }
+
+    fn frame(&self, dst: u8, dsock: [u16; 2], ssock: u16, ptype: u16, id: u32, data: &[u8]) -> Frame {
+        let mut f = vec![(dst as u16) << 8 | self.host as u16, PUP];
+        f.push((data.len() + 22) as u16);
+        f.push(ptype);
+        f.push((id >> 16) as u16);
+        f.push(id as u16);
+        f.push(dst as u16);
+        f.extend_from_slice(&dsock);
+        f.push(self.host as u16);
+        f.push(0);
+        f.push(ssock);
+        for c in data.chunks(2) {
+            f.push(u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)]));
+        }
+        f.push(0xffff); // no checksum
+        f
+    }
+
+    fn send(&mut self, now: u64, f: Frame) {
+        let t = self.wire_free.max(now + TURNAROUND_NS);
+        self.wire_free = t + (f.len() as u64 + 4) * WORD_NS + GAP_NS;
+        self.out.push_back((t, f));
+    }
+
+    pub fn poll(&mut self, now: u64) -> Option<Frame> {
+        self.retransmit(now);
+        if self.out.front().is_some_and(|p| p.0 <= now) {
+            self.out.pop_front().map(|p| p.1)
+        } else {
+            None
+        }
+    }
+
+    pub fn next_event(&self) -> u64 {
+        let r = self.conn.as_ref().filter(|c| !c.tx.is_empty()).map_or(u64::MAX, |c| c.retry_at);
+        self.out.front().map_or(u64::MAX, |p| p.0).min(r)
+    }
+
+    /// A Pup for this host (frame words after the 3 Mb header: length, type,
+    /// ID, destination port, source port, data).  Returns true if it was for
+    /// the FTP server.
+    pub fn receive(&mut self, frame: &[u16], now: u64) -> bool {
+        if frame.len() < 13 || frame[1] != PUP {
+            return false;
+        }
+        let len = frame[2] as usize;
+        if len < 22 || frame.len() < 2 + len.div_ceil(2) {
+            return false;
+        }
+        let ptype = frame[3] & 0xff;
+        let id = (frame[4] as u32) << 16 | frame[5] as u32;
+        let dsock = frame[7] as u32 * 65536 + frame[8] as u32;
+        let from = frame[0] as u8;
+        let ssock = [frame[10], frame[11]];
+        let mut data = Vec::with_capacity(len - 22);
+        for k in 0..len - 22 {
+            let w = frame[12 + k / 2];
+            data.push(if k % 2 == 0 { (w >> 8) as u8 } else { w as u8 });
+        }
+        if dsock == FTP_SOCKET as u32 {
+            if ptype == T_RFC {
+                self.rfc(from, ssock, id, &data, now);
+            }
+            return true;
+        }
+        let Some(c) = &self.conn else { return false };
+        if dsock != c.local_socket as u32 || from != c.peer_host {
+            return false;
+        }
+        match ptype {
+            T_DATA | T_ADATA | T_MARK | T_AMARK => {
+                let c = self.conn.as_mut().unwrap();
+                if id == c.rcv {
+                    if ptype == T_MARK || ptype == T_AMARK {
+                        if let Some(&m) = data.first() {
+                            c.rx.push(Item::Mark(m));
+                            c.rcv = c.rcv.wrapping_add(1);
+                        }
+                    } else {
+                        c.rx.extend(data.iter().map(|&b| Item::Byte(b)));
+                        c.rcv = c.rcv.wrapping_add(data.len() as u32);
+                    }
+                }
+                if ptype == T_ADATA || ptype == T_AMARK {
+                    self.ack(now);
+                }
+                self.process(now);
+            }
+            T_ACK => {
+                let c = self.conn.as_mut().unwrap();
+                let acked = id.wrapping_sub(c.tx_base) as usize;
+                if acked <= c.tx.len() {
+                    c.tx.drain(..acked);
+                    c.tx_base = id;
+                    c.sent = c.sent.saturating_sub(acked);
+                    if data.len() >= 6 {
+                        c.bytes_per_pup = (u16::from_be_bytes([data[0], data[1]]) as usize).clamp(1, MAX_PUP_DATA);
+                        c.pup_alloc = u16::from_be_bytes([data[2], data[3]]) as usize;
+                        c.byte_alloc = u16::from_be_bytes([data[4], data[5]]) as usize;
+                    }
+                    c.retry_at = now + RETRY_NS;
+                }
+                self.transmit(now);
+            }
+            T_INTERRUPT => {
+                let c = self.conn.as_ref().unwrap();
+                let f = self.frame(c.peer_host, c.peer_socket, c.local_socket, T_INTERRUPT_REPLY, id, &[]);
+                self.send(now, f);
+            }
+            T_END => {
+                let c = self.conn.as_ref().unwrap();
+                let f = self.frame(c.peer_host, c.peer_socket, c.local_socket, T_END_REPLY, c.conn_id, &[]);
+                self.send(now, f);
+                self.log.push("ftp: connection ended".into());
+                self.conn = None;
+            }
+            T_ABORT => {
+                self.log.push("ftp: connection aborted by user".into());
+                self.conn = None;
+            }
+            _ => {}
+        }
+        true
+    }
+
+    fn rfc(&mut self, from: u8, rendezvous_reply: [u16; 2], id: u32, data: &[u8], now: u64) {
+        if data.len() < 6 {
+            return;
+        }
+        let peer_host = if data[1] == 0 { from } else { data[1] };
+        let peer_socket = [u16::from_be_bytes([data[2], data[3]]), u16::from_be_bytes([data[4], data[5]])];
+        let same = self.conn.as_ref().is_some_and(|c| c.conn_id == id && c.peer_host == peer_host && c.peer_socket == peer_socket);
+        if !same {
+            self.next_socket = if self.next_socket >= 0o7000 { 0o400 } else { self.next_socket + 1 };
+            self.log.push(format!("ftp: connection from {peer_host:o}#{:o}#{:o}", peer_socket[0], peer_socket[1]));
+            self.conn = Some(Conn {
+                peer_host,
+                peer_socket,
+                local_socket: self.next_socket,
+                conn_id: id,
+                rcv: id,
+                rx: Vec::new(),
+                tx_base: id,
+                tx: VecDeque::new(),
+                sent: 0,
+                bytes_per_pup: MAX_PUP_DATA,
+                pup_alloc: 1,
+                byte_alloc: MAX_PUP_DATA,
+                retry_at: u64::MAX,
+                phase: Phase::Idle,
+                store: Vec::new(),
+                closed: false,
+            });
+        }
+        let c = self.conn.as_ref().unwrap();
+        let port = [0, self.host, 0, 0, (c.local_socket >> 8) as u8, c.local_socket as u8];
+        let f = self.frame(from, rendezvous_reply, FTP_SOCKET, T_RFC, id, &port);
+        self.send(now, f);
+    }
+
+    fn ack(&mut self, now: u64) {
+        let c = self.conn.as_ref().unwrap();
+        let alloc = OUR_PUP_ALLOC;
+        let mut d = Vec::new();
+        d.extend_from_slice(&(MAX_PUP_DATA as u16).to_be_bytes());
+        d.extend_from_slice(&alloc.to_be_bytes());
+        d.extend_from_slice(&((MAX_PUP_DATA as u16) * alloc).to_be_bytes());
+        let f = self.frame(c.peer_host, c.peer_socket, c.local_socket, T_ACK, c.rcv, &d);
+        self.send(now, f);
+    }
+
+    /// Send what the user's allocation allows of the unsent stream; the
+    /// last Pup of a burst asks for an acknowledgement.
+    fn transmit(&mut self, now: u64) {
+        let Some(c) = &self.conn else { return };
+        let mut pups = Vec::new();
+        let (mut sent, mut in_pups, mut in_bytes) = (0usize, 0usize, 0usize);
+        // What is already in flight counts against the allocation.
+        {
+            let mut k = 0;
+            while k < c.sent {
+                let n = Self::pup_len(c, k);
+                in_pups += 1;
+                in_bytes += n;
+                k += n;
+            }
+            sent += c.sent;
+        }
+        while sent < c.tx.len() && in_pups < c.pup_alloc.max(1) && in_bytes < c.byte_alloc.max(1) {
+            let n = Self::pup_len(c, sent);
+            let id = c.tx_base.wrapping_add(sent as u32);
+            let (t, bytes) = match c.tx[sent] {
+                Item::Mark(m) => (T_MARK, vec![m]),
+                Item::Byte(_) => (T_DATA, c.tx.range(sent..sent + n).map(|i| if let Item::Byte(b) = i { *b } else { 0 }).collect()),
+            };
+            pups.push((t, id, bytes));
+            sent += n;
+            in_pups += 1;
+            in_bytes += n;
+        }
+        if pups.is_empty() {
+            return;
+        }
+        let last = pups.len() - 1;
+        pups[last].0 = if pups[last].0 == T_MARK { T_AMARK } else { T_ADATA };
+        let (host, sock, local) = (c.peer_host, c.peer_socket, c.local_socket);
+        for (t, id, bytes) in pups {
+            let f = self.frame(host, sock, local, t, id, &bytes);
+            self.send(now, f);
+        }
+        let c = self.conn.as_mut().unwrap();
+        c.sent = sent;
+        c.retry_at = self.wire_free + RETRY_NS;
+    }
+
+    /// Items in the Pup that starts at `k` of the transmit queue: one mark,
+    /// or a run of bytes up to the next mark or the Pup size.
+    fn pup_len(c: &Conn, k: usize) -> usize {
+        if let Item::Mark(_) = c.tx[k] {
+            return 1;
+        }
+        let mut n = 0;
+        while k + n < c.tx.len() && n < c.bytes_per_pup && matches!(c.tx[k + n], Item::Byte(_)) {
+            n += 1;
+        }
+        n
+    }
+
+    fn retransmit(&mut self, now: u64) {
+        let Some(c) = &mut self.conn else { return };
+        if c.tx.is_empty() || now < c.retry_at {
+            return;
+        }
+        // Go back to the oldest unacknowledged position.
+        c.sent = 0;
+        c.pup_alloc = c.pup_alloc.max(1);
+        self.transmit(now);
+        if let Some(c) = &mut self.conn {
+            if c.sent == 0 {
+                c.retry_at = now + RETRY_NS;
+            }
+        }
+    }
+
+    fn put_mark(&mut self, m: u8, sub: Option<u8>, text: &[u8]) {
+        let c = self.conn.as_mut().unwrap();
+        c.tx.push_back(Item::Mark(m));
+        if let Some(s) = sub {
+            c.tx.push_back(Item::Byte(s));
+        }
+        c.tx.extend(text.iter().map(|&b| Item::Byte(b)));
+    }
+
+    /// Take the next complete command from the received stream.  A command
+    /// is complete when the next mark has arrived, or at once for EOC.
+    fn next_command(&mut self) -> Option<Command> {
+        let c = self.conn.as_mut()?;
+        // Bytes before the first mark are not part of any command.
+        let start = c.rx.iter().position(|i| matches!(i, Item::Mark(_)))?;
+        c.rx.drain(..start);
+        let Item::Mark(mark) = c.rx[0] else { unreachable!() };
+        let end = if mark == M_EOC { 1 } else { 1 + c.rx[1..].iter().position(|i| matches!(i, Item::Mark(_)))? };
+        let items: Vec<Item> = c.rx.drain(..end).collect();
+        let mut bytes: Vec<u8> = items[1..].iter().map(|i| if let Item::Byte(b) = i { *b } else { 0 }).collect();
+        let sub = if matches!(mark, M_YES | M_NO | M_VERSION) && !bytes.is_empty() { bytes.remove(0) } else { 0 };
+        Some(Command { mark, sub, data: bytes })
+    }
+
+    fn process(&mut self, now: u64) {
+        while let Some(cmd) = self.next_command() {
+            self.command(cmd);
+        }
+        self.transmit(now);
+    }
+
+    fn command(&mut self, cmd: Command) {
+        if cmd.mark == M_COMMENT {
+            return;
+        }
+        let phase = std::mem::replace(&mut self.conn.as_mut().unwrap().phase, Phase::Idle);
+        match phase {
+            Phase::Idle => self.top_command(cmd),
+            Phase::RetrieveOffered(path) => match cmd.mark {
+                M_YES => match std::fs::read(&path) {
+                    Ok(bytes) => {
+                        self.log.push(format!("ftp: sending {} ({} bytes)", path.display(), bytes.len()));
+                        self.put_mark(M_HERE_IS_FILE, None, &bytes);
+                        self.put_mark(M_YES, Some(0), b"Transfer complete");
+                        self.put_mark(M_EOC, None, &[]);
+                    }
+                    Err(e) => {
+                        self.put_mark(M_NO, Some(0o106), format!("{e}").as_bytes());
+                        self.put_mark(M_EOC, None, &[]);
+                    }
+                },
+                M_NO => self.put_mark(M_EOC, None, &[]),
+                // The EOC ending the user's Retrieve command: the offer
+                // (Here-Is-Property-List, EOC) stands.
+                _ => self.conn.as_mut().unwrap().phase = Phase::RetrieveOffered(path),
+            },
+            Phase::DeleteOffered(path) => match cmd.mark {
+                M_YES => {
+                    match std::fs::remove_file(&path) {
+                        Ok(()) => self.put_mark(M_YES, Some(0), b"Deleted"),
+                        Err(e) => self.put_mark(M_NO, Some(0o106), format!("{e}").as_bytes()),
+                    }
+                    self.put_mark(M_EOC, None, &[]);
+                }
+                M_NO => self.put_mark(M_EOC, None, &[]),
+                _ => self.conn.as_mut().unwrap().phase = Phase::DeleteOffered(path),
+            },
+            Phase::StoreReady(path) => match cmd.mark {
+                M_HERE_IS_FILE => {
+                    let c = self.conn.as_mut().unwrap();
+                    c.store = cmd.data;
+                    c.phase = Phase::StoreData(path);
+                }
+                M_EOC => self.conn.as_mut().unwrap().phase = Phase::StoreReady(path),
+                _ => {}
+            },
+            Phase::StoreData(path) => match cmd.mark {
+                M_YES => {
+                    let data = std::mem::take(&mut self.conn.as_mut().unwrap().store);
+                    match std::fs::write(&path, &data) {
+                        Ok(()) => {
+                            self.log.push(format!("ftp: stored {} ({} bytes)", path.display(), data.len()));
+                            self.put_mark(M_YES, Some(0), b"Transfer complete");
+                        }
+                        Err(e) => self.put_mark(M_NO, Some(0o106), format!("{e}").as_bytes()),
+                    }
+                    self.put_mark(M_EOC, None, &[]);
+                    // The user's EOC after its Yes needs no answer.
+                }
+                M_NO => {
+                    self.conn.as_mut().unwrap().store.clear();
+                    self.put_mark(M_NO, Some(0), b"Transfer abandoned");
+                    self.put_mark(M_EOC, None, &[]);
+                }
+                _ => self.conn.as_mut().unwrap().phase = Phase::StoreData(path),
+            },
+        }
+    }
+
+    fn top_command(&mut self, cmd: Command) {
+        match cmd.mark {
+            M_VERSION => {
+                self.log.push(format!("ftp: version {} {}", cmd.sub, String::from_utf8_lossy(&cmd.data)));
+                self.put_mark(M_VERSION, Some(FTP_VERSION), b"Dunnock Pup FTP server");
+                self.put_mark(M_EOC, None, &[]);
+            }
+            M_RETRIEVE | M_DELETE => {
+                let pl = parse_plist(&cmd.data);
+                self.log.push(format!("ftp: {} {pl:?}", if cmd.mark == M_RETRIEVE { "retrieve" } else { "delete" }));
+                let found = self.lookup(&pl).into_iter().next();
+                match found {
+                    Some(p) => {
+                        let props = self.file_plist(&p);
+                        self.put_mark(M_HERE_IS_PLIST, None, &props);
+                        self.put_mark(M_EOC, None, &[]);
+                        self.conn.as_mut().unwrap().phase =
+                            if cmd.mark == M_RETRIEVE { Phase::RetrieveOffered(p) } else { Phase::DeleteOffered(p) };
+                    }
+                    None => {
+                        self.put_mark(M_NO, Some(0o103), b"File not found");
+                        self.put_mark(M_EOC, None, &[]);
+                    }
+                }
+            }
+            M_ENUMERATE | M_NEW_ENUMERATE => {
+                let pl = parse_plist(&cmd.data);
+                let files = self.lookup(&pl);
+                if files.is_empty() {
+                    self.put_mark(M_NO, Some(0o103), b"File not found");
+                } else if cmd.mark == M_NEW_ENUMERATE {
+                    self.put_mark(M_HERE_IS_PLIST, None, &[]);
+                    for p in files {
+                        let props = self.file_plist(&p);
+                        self.conn.as_mut().unwrap().tx.extend(props.iter().map(|&b| Item::Byte(b)));
+                    }
+                } else {
+                    for p in files {
+                        let props = self.file_plist(&p);
+                        self.put_mark(M_HERE_IS_PLIST, None, &props);
+                    }
+                }
+                self.put_mark(M_EOC, None, &[]);
+            }
+            M_STORE | M_NEW_STORE => {
+                let pl = parse_plist(&cmd.data);
+                self.log.push(format!("ftp: store {pl:?}"));
+                match self.store_path(&pl) {
+                    Some(p) => {
+                        if cmd.mark == M_NEW_STORE {
+                            let mut props = self.name_props(&p);
+                            props.push(("Type", prop(&pl, "type").unwrap_or("Binary").to_string()));
+                            let pl = plist(&props);
+                            self.put_mark(M_HERE_IS_PLIST, None, &pl);
+                        } else {
+                            self.put_mark(M_YES, Some(0), b"Ready");
+                        }
+                        self.put_mark(M_EOC, None, &[]);
+                        self.conn.as_mut().unwrap().phase = Phase::StoreReady(p);
+                    }
+                    None => {
+                        self.put_mark(M_NO, Some(0o101), b"Illegal file name");
+                        self.put_mark(M_EOC, None, &[]);
+                    }
+                }
+            }
+            M_EOC | M_YES | M_NO => {}
+            _ => {
+                self.put_mark(M_NO, Some(1), b"Command not implemented");
+                self.put_mark(M_EOC, None, &[]);
+            }
+        }
+    }
+
+    /// The name body, without directory or version, that a property list
+    /// designates, and the directory components given.
+    fn requested_name(pl: &[(String, String)]) -> Option<(Vec<String>, String)> {
+        let mut dirs: Vec<String> = Vec::new();
+        let mut name = None;
+        if let Some(s) = prop(pl, "server-filename") {
+            // Forms: <dir>sub>name!ver, dir>name, [dev]<dir>name, name;ver
+            let s = s.trim_start_matches(|c| c != '<' && s.contains(']')).trim_start_matches(['<', '[']);
+            let parts: Vec<&str> = s.split(['>', '/']).collect();
+            for d in &parts[..parts.len() - 1] {
+                if !d.is_empty() {
+                    dirs.push(d.to_ascii_lowercase());
+                }
+            }
+            name = Some(parts[parts.len() - 1].to_string());
+        }
+        if let Some(d) = prop(pl, "directory") {
+            if dirs.is_empty() {
+                dirs = d.split(['>', '<']).filter(|x| !x.is_empty()).map(|x| x.to_ascii_lowercase()).collect();
+            }
+        }
+        if let Some(n) = prop(pl, "name-body") {
+            name = Some(n.to_string());
+        }
+        let name = name?;
+        let name = name.split(['!', ';']).next().unwrap_or("").to_string();
+        if name.is_empty() || name.contains("..") {
+            return None;
+        }
+        Some((dirs, name))
+    }
+
+    /// The directory a request's directory components name: the matching
+    /// subdirectory of the root if there is one, else the root itself.
+    /// The host folders a request's directory components may name, best
+    /// first: a walk from the root through as many components as exist
+    /// (starting at each component in turn, so that a server name or top
+    /// directory missing here is skipped), longest walks first, then the
+    /// root itself.
+    fn dirs_for(&self, dirs: &[String]) -> Vec<PathBuf> {
+        let mut walks: Vec<(usize, PathBuf)> = Vec::new();
+        for k in 0..dirs.len() {
+            let mut p = self.root.clone();
+            let mut n = 0;
+            for d in &dirs[k..] {
+                match Self::find_entry(&p, d, true) {
+                    Some(q) => {
+                        p = q;
+                        n += 1;
+                    }
+                    None => break,
+                }
+            }
+            if n > 0 {
+                walks.push((n, p));
+            }
+        }
+        walks.sort_by(|a, b| b.0.cmp(&a.0));
+        let mut v: Vec<PathBuf> = walks.into_iter().map(|w| w.1).collect();
+        v.push(self.root.clone());
+        v
+    }
+
+    fn dir_for(&self, dirs: &[String]) -> PathBuf {
+        self.dirs_for(dirs).swap_remove(0)
+    }
+
+    fn find_entry(dir: &Path, name: &str, want_dir: bool) -> Option<PathBuf> {
+        std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| {
+            p.is_dir() == want_dir && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(name))
+        })
+    }
+
+    fn lookup(&self, pl: &[(String, String)]) -> Vec<PathBuf> {
+        let Some((dirs, name)) = Self::requested_name(pl) else { return Vec::new() };
+        for dir in self.dirs_for(&dirs) {
+            let mut v: Vec<PathBuf> = std::fs::read_dir(&dir)
+                .map(|r| {
+                    r.flatten()
+                        .map(|e| e.path())
+                        .filter(|p| p.is_file() && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| glob(&name, n)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !v.is_empty() {
+                v.sort();
+                return v;
+            }
+        }
+        Vec::new()
+    }
+
+    fn store_path(&self, pl: &[(String, String)]) -> Option<PathBuf> {
+        let (dirs, name) = Self::requested_name(pl)?;
+        if name.contains('*') || name.contains('/') || name.contains('\\') {
+            return None;
+        }
+        let dir = self.dir_for(&dirs);
+        Some(Self::find_entry(&dir, &name, false).unwrap_or_else(|| dir.join(&name)))
+    }
+
+    fn name_props(&self, p: &Path) -> Vec<(&'static str, String)> {
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+        let dir = p
+            .parent()
+            .and_then(|d| d.strip_prefix(&self.root).ok())
+            .map(|d| d.iter().map(|c| c.to_string_lossy().into_owned()).collect::<Vec<_>>().join(">"))
+            .unwrap_or_default();
+        let dir = if dir.is_empty() { "Dunnock".to_string() } else { dir };
+        vec![
+            ("Server-Filename", format!("<{dir}>{name}!1")),
+            ("Directory", dir),
+            ("Name-Body", name),
+            ("Version", "1".into()),
+        ]
+    }
+
+    fn file_plist(&self, p: &Path) -> Vec<u8> {
+        let mut props = self.name_props(p);
+        let md = std::fs::metadata(p).ok();
+        let size = md.as_ref().map_or(0, |m| m.len());
+        let text = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "cm" | "txt" | "mesa" | "bcpl" | "mc" | "bravo"));
+        props.push(("Type", if text { "Text" } else { "Binary" }.into()));
+        if !text {
+            props.push(("Byte-Size", "8".into()));
+        }
+        props.push(("Size", size.to_string()));
+        if let Some(t) = md.and_then(|m| m.modified().ok()) {
+            props.push(("Creation-Date", ftp_date(t)));
+        }
+        plist(&props)
+    }
+
+    /// Whether a connection is open (for tests).
+    pub fn connected(&self) -> bool {
+        self.conn.as_ref().is_some_and(|c| !c.closed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A user Pup to the server.
+    fn user(ptype: u16, id: u32, dsock: u16, ssock: u16, data: &[u8]) -> Frame {
+        let mut f = vec![0o1 << 8 | 0o100, PUP, (data.len() + 22) as u16, ptype, (id >> 16) as u16, id as u16, 1, 0, dsock, 0o100, 0, ssock];
+        for c in data.chunks(2) {
+            f.push(u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)]));
+        }
+        f.push(0xffff);
+        f
+    }
+
+    fn bytes_of(f: &Frame) -> Vec<u8> {
+        let n = f[2] as usize - 22;
+        (0..n).map(|k| if k % 2 == 0 { (f[12 + k / 2] >> 8) as u8 } else { f[12 + k / 2] as u8 }).collect()
+    }
+
+    fn drain(s: &mut FtpServer, now: &mut u64) -> Vec<Frame> {
+        let mut v = Vec::new();
+        for _ in 0..100000 {
+            *now += 100_000;
+            while let Some(f) = s.poll(*now) {
+                v.push(f);
+            }
+            if s.out.is_empty() {
+                break;
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn retrieve_round_trip() {
+        let dir = std::env::temp_dir().join(format!("dunnock-ftp-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("LISP")).unwrap();
+        let content: Vec<u8> = (0..3000u32).map(|k| (k * 7) as u8).collect();
+        std::fs::write(dir.join("LISP").join("Lisp.sysout"), &content).unwrap();
+        let mut s = FtpServer::new(1, dir.clone());
+        let mut now = 0;
+        let conn = 0o12345u32;
+        let usock = 0o7777;
+        assert!(s.receive(&user(T_RFC, conn, FTP_SOCKET, 0o500, &[0, 0o100, 0, 0, (usock >> 8) as u8, usock as u8]), now));
+        let f = drain(&mut s, &mut now);
+        assert_eq!(f[0][3], T_RFC);
+        let sock = f[0][14];
+        let mut pos = conn;
+        let mut send = |s: &mut FtpServer, now: u64, items: &[Item]| {
+            for (k, it) in items.iter().enumerate() {
+                let last = k == items.len() - 1;
+                let fr = match it {
+                    Item::Mark(m) => user(if last { T_AMARK } else { T_MARK }, pos, sock, usock, &[*m]),
+                    Item::Byte(b) => user(if last { T_ADATA } else { T_DATA }, pos, sock, usock, &[*b]),
+                };
+                pos += 1;
+                s.receive(&fr, now);
+            }
+        };
+        let mut cmd = vec![Item::Mark(M_VERSION), Item::Byte(1)];
+        cmd.extend(b"Test".iter().map(|&b| Item::Byte(b)));
+        cmd.push(Item::Mark(M_EOC));
+        send(&mut s, now, &cmd);
+        let mut rx: Vec<Item> = Vec::new();
+        let mut collect = |s: &mut FtpServer, now: &mut u64, rx: &mut Vec<Item>, rpos: &mut u32| {
+            for _ in 0..200 {
+                let frames = drain(s, now);
+                let mut any = false;
+                for f in frames {
+                    let t = f[3];
+                    let id = (f[4] as u32) << 16 | f[5] as u32;
+                    if matches!(t, T_DATA | T_ADATA | T_MARK | T_AMARK) {
+                        any = true;
+                        if id == *rpos {
+                            let b = bytes_of(&f);
+                            if t == T_MARK || t == T_AMARK {
+                                rx.push(Item::Mark(b[0]));
+                                *rpos += 1;
+                            } else {
+                                rx.extend(b.iter().map(|&x| Item::Byte(x)));
+                                *rpos += b.len() as u32;
+                            }
+                        }
+                        if t == T_ADATA || t == T_AMARK {
+                            let mut d = vec![];
+                            d.extend_from_slice(&532u16.to_be_bytes());
+                            d.extend_from_slice(&3u16.to_be_bytes());
+                            d.extend_from_slice(&1596u16.to_be_bytes());
+                            s.receive(&user(T_ACK, *rpos, sock, usock, &d), *now);
+                        }
+                    }
+                }
+                if !any && s.out.is_empty() {
+                    *now += RETRY_NS;
+                    if s.conn.as_ref().unwrap().tx.is_empty() {
+                        break;
+                    }
+                }
+            }
+        };
+        let mut rpos = conn;
+        collect(&mut s, &mut now, &mut rx, &mut rpos);
+        assert_eq!(rx[0], Item::Mark(M_VERSION));
+        assert_eq!(*rx.last().unwrap(), Item::Mark(M_EOC));
+        rx.clear();
+        let mut cmd = vec![Item::Mark(M_RETRIEVE)];
+        cmd.extend(b"((Server-Filename <Lisp>Current>LISP.SYSOUT))".iter().map(|&b| Item::Byte(b)));
+        cmd.push(Item::Mark(M_EOC));
+        send(&mut s, now, &cmd);
+        collect(&mut s, &mut now, &mut rx, &mut rpos);
+        assert_eq!(rx[0], Item::Mark(M_HERE_IS_PLIST));
+        let text: String = rx.iter().filter_map(|i| if let Item::Byte(b) = i { Some(*b as char) } else { None }).collect();
+        assert!(text.contains("(Size 3000)"), "{text}");
+        rx.clear();
+        let mut cmd = vec![Item::Mark(M_YES), Item::Byte(0)];
+        cmd.extend(b"ok".iter().map(|&b| Item::Byte(b)));
+        cmd.push(Item::Mark(M_EOC));
+        send(&mut s, now, &cmd);
+        collect(&mut s, &mut now, &mut rx, &mut rpos);
+        assert_eq!(rx[0], Item::Mark(M_HERE_IS_FILE));
+        let got: Vec<u8> = rx[1..1 + content.len()].iter().map(|i| if let Item::Byte(b) = i { *b } else { panic!() }).collect();
+        assert_eq!(got, content);
+        assert_eq!(rx[1 + content.len()], Item::Mark(M_YES));
+        assert_eq!(*rx.last().unwrap(), Item::Mark(M_EOC));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn plist_parsing_and_dates() {
+        let pl = parse_plist(b"((Server-Filename <LISP>CURRENT>LISP.SYSOUT!3)(Don't 'x)(Type Binary))");
+        assert_eq!(prop(&pl, "server-filename"), Some("<LISP>CURRENT>LISP.SYSOUT!3"));
+        assert_eq!(prop(&pl, "type"), Some("Binary"));
+        let (dirs, name) = FtpServer::requested_name(&pl).unwrap();
+        assert_eq!(dirs, vec!["lisp", "current"]);
+        assert_eq!(name, "LISP.SYSOUT");
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        assert_eq!(ftp_date(t), "9-Sep-01 01:46:40 GMT");
+        assert!(glob("lisp.*", "LISP.SYSOUT"));
+    }
+}

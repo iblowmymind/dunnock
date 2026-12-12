@@ -339,6 +339,10 @@ pub struct BootServer {
     pending: VecDeque<(u64, Frame, bool)>,
     pub log: Vec<String>,
     eftp: Option<Eftp>,
+    /// The Pup FTP server, when a directory is shared.
+    pub ftp: Option<super::pupftp::FtpServer>,
+    /// Name the server answers to in name and address lookups.
+    pub name: String,
 }
 
 /// An EFTP transfer of a boot file in answer to a BootFileRequest (Pup type
@@ -390,7 +394,55 @@ const CHUNK: usize = 3 * 84;
 
 impl BootServer {
     pub fn new(host: u8, dir: PathBuf) -> BootServer {
-        BootServer { host, dir, pending: VecDeque::new(), log: Vec::new(), eftp: None }
+        BootServer { host, dir, pending: VecDeque::new(), log: Vec::new(), eftp: None, ftp: None, name: "Dunnock".into() }
+    }
+
+    /// Share `root` through the Pup FTP server.
+    pub fn with_files(mut self, root: PathBuf) -> BootServer {
+        self.ftp = Some(super::pupftp::FtpServer::new(self.host, root));
+        self
+    }
+
+    /// Answer Miscellaneous Services requests (socket 4) other than boot:
+    /// name lookup (220b: every name is this host, since it is the only
+    /// server on the wire), address lookup (223b) and the new-standard Alto
+    /// time (206b).  Returns true if the Pup was one of these.
+    fn misc_receive(&mut self, frame: &[u16], now: u64) -> bool {
+        let ptype = frame[3] & 0xff;
+        if frame[8] != MISC_SOCKET || frame[7] != 0 || !matches!(ptype, 0o206 | 0o220 | 0o223) {
+            return false;
+        }
+        let from = frame[0] as u8;
+        let socket = [frame[10], frame[11]];
+        let id = [frame[4], frame[5]];
+        let n = (frame[2] as usize).saturating_sub(22);
+        let bytes: Vec<u8> = (0..n).map(|k| if k % 2 == 0 { (frame[12 + k / 2] >> 8) as u8 } else { frame[12 + k / 2] as u8 }).collect();
+        let words = |b: &[u8]| -> Vec<u16> { b.chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect() };
+        let (rtype, data, len) = match ptype {
+            0o220 => {
+                let name = String::from_utf8_lossy(&bytes).into_owned();
+                self.log.push(format!("name lookup {name:?} from {from:o}"));
+                (0o221, vec![self.host as u16, 0, 0], 6)
+            }
+            0o223 => {
+                if bytes.len() >= 2 && bytes[1] == self.host {
+                    let b = self.name.clone().into_bytes();
+                    (0o224, words(&b), b.len())
+                } else {
+                    let b = b"Unknown address".to_vec();
+                    (0o222, words(&b), b.len())
+                }
+            }
+            _ => {
+                let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                let t = unix + EPOCH_1901_TO_1970;
+                (0o207, vec![(t >> 16) as u16, t as u16, 0, 366, 366], 10)
+            }
+        };
+        let mut f = self.pup(from, socket, MISC_SOCKET, rtype, id, &data);
+        f[2] = (len + 22) as u16;
+        self.pending.push_back((now + 2_000_000, f, false));
+        true
     }
 
     fn file(&self, bfn: u16) -> Option<Vec<u16>> {
@@ -465,7 +517,7 @@ impl BootServer {
         let e = self.eftp.as_mut().unwrap();
         e.ending = ending;
         e.tries = 0;
-        self.pending.clear();
+        self.pending.retain(|p| !p.2);
         self.pending.push_back((now + EFTP_TURNAROUND_NS, f, true));
     }
 
@@ -493,7 +545,7 @@ impl BootServer {
             if e.ending {
                 self.log.push(format!("boot file sent to {from:o}"));
                 self.eftp = None;
-                self.pending.clear();
+                self.pending.retain(|p| !p.2);
             } else {
                 e.seq += 1;
                 self.eftp_send(now);
@@ -536,6 +588,14 @@ impl Ether3Node for BootServer {
         if dst != 0 && dst != self.host {
             return;
         }
+        if let Some(ftp) = &mut self.ftp {
+            if dst == self.host && ftp.receive(frame, now) {
+                return;
+            }
+        }
+        if self.misc_receive(frame, now) {
+            return;
+        }
         if frame[3] & 0xff != MICROCODE_REQUEST {
             self.eftp_receive(frame, now);
             return;
@@ -562,6 +622,9 @@ impl Ether3Node for BootServer {
     }
 
     fn poll(&mut self, now: u64) -> Option<Frame> {
+        if let Some(f) = self.ftp.as_mut().and_then(|s| s.poll(now)) {
+            return Some(f);
+        }
         if self.pending.front().is_some_and(|p| p.0 <= now) {
             let (_, f, eftp) = self.pending.pop_front().unwrap();
             if let (true, Some(e)) = (eftp, &mut self.eftp) {
@@ -581,6 +644,6 @@ impl Ether3Node for BootServer {
     }
 
     fn next_event(&self) -> u64 {
-        self.pending.front().map_or(u64::MAX, |p| p.0)
+        self.pending.front().map_or(u64::MAX, |p| p.0).min(self.ftp.as_ref().map_or(u64::MAX, |s| s.next_event()))
     }
 }

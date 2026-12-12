@@ -13,6 +13,7 @@ pub mod cpu;
 pub mod disasm;
 pub mod ether3;
 pub mod mem;
+pub mod pupftp;
 pub mod rdc;
 pub mod microcode;
 pub mod utvfc;
@@ -244,7 +245,9 @@ pub struct Dolphin {
 
 /// The settings of the [dolphin] configuration section.
 pub struct Settings {
-    /// Storage boards (1..4).
+    /// Storage boards (1..8: memory boards go in backplane slots 5-12, and
+    /// "the Dolphin can be configured with a maximum of eight memory
+    /// boards", Dolphin Site Guide; the 1100 was sold with six).
     pub storage_boards: usize,
     /// Words per storage board, in K: 96 or 128 (each slot decodes a 128K
     /// region, so a 96K board leaves a 32K hole, 5.9).  Smalltalk-80 needs
@@ -255,6 +258,8 @@ pub struct Settings {
     /// Keyboard-boot selection, as KB0 (0 bits = keys down), or None for
     /// the default boot of the initial microcode.
     pub boot_keys: Option<u16>,
+    /// Host directory shared by the Pup FTP server on the Ethernet.
+    pub file_server_dir: Option<std::path::PathBuf>,
 }
 
 /// Keyboard boot selections decoded by Initial (Initial.mc): name, keys
@@ -273,7 +278,7 @@ impl Settings {
     pub fn from_config(cfg: &Config) -> Result<Settings, String> {
         let opt = |k: &str| cfg.options.get(&format!("dolphin.{k}")).map(|v| v.trim().to_ascii_lowercase());
         let storage_boards = match opt("storage_boards") {
-            Some(v) => v.parse().ok().filter(|n| (1..=4).contains(n)).ok_or("dolphin.storage_boards must be 1 to 4")?,
+            Some(v) => v.parse().ok().filter(|n| (1..=8).contains(n)).ok_or("dolphin.storage_boards must be 1 to 8")?,
             None => 4,
         };
         let card_kwords = match opt("storage_card_kwords") {
@@ -299,7 +304,13 @@ impl Settings {
                     .ok_or("dolphin.boot must be default, alto-disk, alto-disk-2, pilot-disk, alto-ether, pilot-ether, alphamesa-ether or storage-test")?,
             ),
         };
-        Ok(Settings { storage_boards, card_kwords, crystal_mhz, terminal, boot_keys })
+        let file_server_dir = cfg
+            .options
+            .get("dolphin.file_server_dir")
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from);
+        Ok(Settings { storage_boards, card_kwords, crystal_mhz, terminal, boot_keys, file_server_dir })
     }
 }
 
@@ -315,12 +326,16 @@ pub fn load_boot_rom(dir: &std::path::Path) -> io::Result<Vec<u64>> {
 /// The standard board complement: a 3 Mb Ethernet with a boot server and a
 /// UTVFC display/keyboard controller.
 pub fn default_boards(rom_dir: &std::path::Path) -> Vec<Box<dyn Controller>> {
-    boards_with_disk(rom_dir, None)
+    boards_with_disk(rom_dir, None, None)
 }
 
 /// The standard boards plus an RDC, with `disk` mounted as drive 0.
-pub fn boards_with_disk(rom_dir: &std::path::Path, disk: Option<rdc::Sa4000>) -> Vec<Box<dyn Controller>> {
-    let server = ether3::BootServer::new(0o1, rom_dir.join("boot"));
+/// `files`, if given, is shared by the Pup FTP server.
+pub fn boards_with_disk(rom_dir: &std::path::Path, disk: Option<rdc::Sa4000>, files: Option<std::path::PathBuf>) -> Vec<Box<dyn Controller>> {
+    let mut server = ether3::BootServer::new(0o1, rom_dir.join("boot"));
+    if let Some(f) = files {
+        server = server.with_files(f);
+    }
     let mut v: Vec<Box<dyn Controller>> =
         vec![Box::new(ether3::Ether3::new(0o100, Box::new(server))), Box::new(utvfc::Utvfc::new(utvfc::Terminal::Csl))];
     if let Some(d) = disk {
@@ -352,7 +367,10 @@ impl Dolphin {
             Some(p) => Some(rdc::Sa4000::load(p).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", p.display())))?),
             None => None,
         };
-        let server = ether3::BootServer::new(0o1, dir.join("boot"));
+        let mut server = ether3::BootServer::new(0o1, dir.join("boot"));
+        if let Some(f) = set.file_server_dir.clone() {
+            server = server.with_files(f);
+        }
         let host = (cfg.host_id & 0o377) as u8;
         let boards: Vec<Box<dyn Controller>> = vec![
             Box::new(ether3::Ether3::new(if host == 0 || host == 0o1 || host == 0o377 { 0o100 } else { host }, Box::new(server))),
@@ -521,6 +539,14 @@ mod trace_tests {
                     }
                     eprintln!("free pages: {}", pack.free_pages().unwrap());
                 }
+                // D0ALTOVMEM=<pages>|max: a contiguous Lisp.VirtualMem of
+                // that many pages (as "CreateFile Lisp.VirtualMem <pages>"
+                // makes; "max" leaves 200 pages free).
+                if let Ok(v) = std::env::var("D0ALTOVMEM") {
+                    let n = if v == "max" { pack.free_pages().unwrap().saturating_sub(200) } else { v.parse().unwrap() };
+                    pack.add_file("Lisp.VirtualMem", &vec![0u8; n * 512]).unwrap();
+                    eprintln!("Lisp.VirtualMem: {n} pages; free pages: {}", pack.free_pages().unwrap());
+                }
                 let n = d.install_alto_partition(1, &pack).unwrap();
                 eprintln!("Alto partition 1: {n} pages");
             }
@@ -530,7 +556,7 @@ mod trace_tests {
         let disk = disk.or_else(|| std::env::var_os("D0BLANKDISK").map(|_| super::rdc::Sa4000::formatted()));
         // D0CARDS=<K>,<K>...: storage cards (default four 96K cards).
         let cards: Vec<u32> = std::env::var("D0CARDS").map(|v| v.split(',').map(|k| k.parse().unwrap()).collect()).unwrap_or(vec![96, 96, 96, 96]);
-        let mut d = super::Dolphin::with_parts(super::load_boot_rom(&dir).unwrap(), &cards, super::boards_with_disk(&dir, disk));
+        let mut d = super::Dolphin::with_parts(super::load_boot_rom(&dir).unwrap(), &cards, super::boards_with_disk(&dir, disk, std::env::var_os("D0FTPDIR").map(Into::into)));
         // D0TERM=lf: the large-format monitor instead of the CSL one.
         if std::env::var("D0TERM").as_deref() == Ok("lf") {
             for b in d.bus.boards.iter_mut() {

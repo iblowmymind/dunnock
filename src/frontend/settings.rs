@@ -295,11 +295,12 @@ impl Settings {
         let mut crystal = get(opts, "crystal_mhz", "40");
         let mut kw = get(opts, "storage_card_kwords", "96");
         let mut terminal = get(opts, "terminal", "csl");
+        let mut files = get(opts, "file_server_dir", "");
         widgets::card(ui, "Processor", |ui| {
             widgets::form(ui, "d0sys", |ui| {
                 widgets::row(ui, "Storage", |ui| {
                     egui::ComboBox::from_id_salt("d0mem").width(240.0).selected_text(format!("{} boards", boards)).show_ui(ui, |ui| {
-                        for n in 1..=4 {
+                        for n in 1..=8 {
                             ui.selectable_value(&mut boards, n.to_string(), format!("{n} boards"));
                         }
                     });
@@ -319,7 +320,15 @@ impl Settings {
                     });
                 });
             });
-            widgets::hint(ui, "Dolphins were built with 40, 44.5 and 50 MHz crystals; a microinstruction takes four crystal periods. Smalltalk-80 needs four 128K-word boards.");
+            widgets::hint(ui, "Dolphins were built with 40, 44.5 and 50 MHz crystals; a microinstruction takes four crystal periods. The 1100 shipped with six 96K-word boards; up to eight fit. Smalltalk-80 needs four 128K-word boards.");
+        });
+        widgets::card(ui, "File server", |ui| {
+            widgets::form(ui, "d0ftp", |ui| {
+                widgets::row(ui, "Directory", |ui| {
+                    ui.add(widgets::text_edit(&mut files));
+                });
+            });
+            widgets::hint(ui, "A host folder served by a Pup FTP server on the Ethernet, under any server name, e.g. Lisp {DUNNOCK}<LISP>LISP.SYSOUT. Subfolders stand for directories.");
         });
         widgets::card(ui, "Terminal", |ui| {
             widgets::form(ui, "d0term", |ui| {
@@ -335,6 +344,7 @@ impl Settings {
         opts.insert("dolphin.storage_card_kwords".into(), kw);
         opts.insert("dolphin.crystal_mhz".into(), crystal);
         opts.insert("dolphin.terminal".into(), terminal);
+        opts.insert("dolphin.file_server_dir".into(), files);
     }
 
     fn display(&mut self, ui: &mut egui::Ui) {
