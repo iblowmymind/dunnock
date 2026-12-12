@@ -154,6 +154,8 @@ pub const MT_IOSTORE16: u8 = 15;
 
 /// Parity register bits (3.7), as read on R[4:7].
 pub const PAR_STACKOVF: u8 = 8;
+/// StkP value that raises StackOvf (see the ALU-board PROM note at its use).
+const STACK_LIMIT: u8 = 0o17;
 pub const PAR_CSPARITY: u8 = 4;
 pub const PAR_RPARITY: u8 = 2;
 pub const PAR_MEMERR: u8 = 1;
@@ -247,6 +249,8 @@ pub struct Cpu {
     pub pcf: u8,
     pub pcx: u8,
     pub bytecode: u8,
+    /// Debugging: log Mesa opcode dispatches (NextInst in task 0).
+    pub mesa_trace: bool,
     pub sb: u8,
     pub db: u8,
     pub sbx: u8,
@@ -327,6 +331,7 @@ impl Cpu {
             csin_ext: 0,
             csdata: 0,
             pcf: 0,
+            mesa_trace: false,
             pcx: 0,
             bytecode: 0,
             sb: 0,
@@ -741,7 +746,12 @@ impl Cpu {
         if is_stack {
             let delta = Self::stack_delta(i.rsel, stackshift);
             let new = Self::stkp_add(self.stkp, delta);
-            if (reading_r && self.stkp == 0) || (0o11..=0o17).contains(&self.stkp) || (0o11..=0o17).contains(&new) {
+            // The overflow limit comes from a PROM on the ALU board. The
+            // 1979 manual's PROM faulted at StkP 11b-17b (an 8-word stack);
+            // the later PROM, which Pilot microcode needs for its 14-word
+            // stack in RM 1-16b, faults only at 17b (Klamath Fault.mc:
+            // "StkCrash' (stack overflow (StkP=17b) or underflow (StkP=0))").
+            if (reading_r && self.stkp == 0) || self.stkp == STACK_LIMIT || new == STACK_LIMIT {
                 self.raise(PAR_STACKOVF);
             }
             stk_write = Some(new);
@@ -876,6 +886,27 @@ impl Cpu {
             Some(F1_NEXTDATA) => self.pcf = (self.pcf + 1) & 0xf,
             Some(F1_NEXTINST) => {
                 self.bytecode = (alua >> 2) as u8;
+                if self.mesa_trace && htask == 0 {
+                    // Pilot register layout (GlobalDefs.mc): PCB 30, LOCAL 34, CODE 42.
+                    let (pcb, code) = (self.rm[0o30] as i32, self.rm[0o42] as i32);
+                    eprintln!(
+                        "MESA op {:03o} bpc {:o} pcf {:o} pcb {:o} code {:o}/{:o} L {:o} G {:o} stk {:o} T {:o} w4633 {:o} MDS {:o}/{:o} S {:?}",
+                        self.bytecode,
+                        (pcb - code) * 2 + (self.pcf & 7) as i32,
+                        self.pcf,
+                        pcb,
+                        code,
+                        self.rm[0o43],
+                        self.rm[0o34],
+                        self.rm[0o56],
+                        self.stkp,
+                        self.t[0],
+                        self.mem.translate(0o4633).and_then(|r| self.mem.read(r)).unwrap_or(0xdead),
+                        self.rm[0o36],
+                        self.rm[0o37],
+                        &self.rm[1..9]
+                    );
+                }
                 self.pcf = (self.pcf + 1) & 0xf;
                 if htask == 0 {
                     apc_load = Some((alua | 0o2001, 0));
@@ -1038,10 +1069,14 @@ impl Cpu {
             self.page = p;
         }
 
-        // SStkP and PCX at bytecode starts (locations 2001b + 4n).
-        if addr & 0o3003 == 0o2001 {
+        // SStkP and PCX at bytecode starts: locations 2001b + 4n, n = 0-377b
+        // (Hardware Manual 3.6.4.1), i.e. only within 2000b-3777b.
+        if addr & 0o6003 == 0o2001 {
             self.sstkp = self.stkp;
             self.pcx = self.pcf;
+            if self.mesa_trace {
+                eprintln!("SSTK op {:03o} stkp {}", (addr - 0o2001) / 4, self.stkp);
+            }
         }
         if let Some(s) = stk_write {
             self.stkp = s;
@@ -1268,7 +1303,7 @@ impl Cpu {
         self.csin = h1;
         self.csin_ext = (h2 & 0xf) as u8;
         self.csop = false;
-        if addr & 0o3003 == 0o2001 {
+        if addr & 0o6003 == 0o2001 {
             self.sstkp = self.stkp;
             self.pcx = self.pcf;
         }

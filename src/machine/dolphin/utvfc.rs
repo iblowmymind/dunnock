@@ -107,6 +107,7 @@ pub struct Utvfc {
     buttons_sent: u16,
     mouse_dx: i32,
     mouse_dy: i32,
+    boot_button: bool,
 }
 
 impl Utvfc {
@@ -144,6 +145,7 @@ impl Utvfc {
             buttons_sent: 0xffff,
             mouse_dx: 0,
             mouse_dy: 0,
+            boot_button: false,
         }
     }
 
@@ -328,6 +330,11 @@ impl Utvfc {
     }
 
     fn next_bit(&mut self) -> bool {
+        // The boot button holds the backchannel at one, which the
+        // microcode sees as a message whose type and body are all ones.
+        if self.boot_button && self.tx.is_empty() {
+            return true;
+        }
         if self.tx.is_empty() {
             for w in 0..4 {
                 if self.kb[w] != self.kb_sent[w] {
@@ -352,6 +359,9 @@ impl Utvfc {
     }
 
     fn set_key(&mut self, key: Key, down: bool) {
+        if key == BOOT_KEY {
+            self.boot_button = down;
+        }
         if let Some((w, b)) = alto_key(key) {
             let m = 0x8000 >> b;
             if down {
@@ -363,10 +373,16 @@ impl Utvfc {
     }
 }
 
+/// The host key standing for the keyboard's boot button.
+pub const BOOT_KEY: Key = Key::Pause;
+
 /// What a host key is on the Alto keyboard, for Help ▸ Keyboard: "" for
 /// the key printed on the host key.
 pub fn key_label(k: Key) -> Option<&'static str> {
     use Key::*;
+    if k == BOOT_KEY {
+        return Some("BOOT\nbutton");
+    }
     alto_key(k)?;
     Some(match k {
         Insert | F4 => "LF",

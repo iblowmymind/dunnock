@@ -237,6 +237,8 @@ pub struct Dolphin {
     /// Emulated time in picoseconds, and the cycle time.
     now_ps: u64,
     cycle_ps: u64,
+    /// KB0 handed to Initial at power-on (see Settings::boot_keys).
+    pub boot_keys: Option<u16>,
 }
 
 /// The settings of the [dolphin] configuration section.
@@ -245,7 +247,22 @@ pub struct Settings {
     pub storage_boards: usize,
     pub crystal_mhz: f64,
     pub terminal: utvfc::Terminal,
+    /// Keyboard-boot selection, as KB0 (0 bits = keys down), or None for
+    /// the default boot of the initial microcode.
+    pub boot_keys: Option<u16>,
 }
+
+/// Keyboard boot selections decoded by Initial (Initial.mc): name, keys
+/// held, KB0 value.
+pub const BOOT_SELECTIONS: [(&str, &str, u16); 7] = [
+    ("alto-disk", "D", 0o175777),
+    ("alto-disk-2", "0", 0o177577),
+    ("pilot-disk", "P", 0o177757),
+    ("alto-ether", "BS", 0o177776),
+    ("pilot-ether", "BS P", 0o177756),
+    ("alphamesa-ether", "BS V", 0o177376),
+    ("storage-test", "7", 0o173777),
+];
 
 impl Settings {
     pub fn from_config(cfg: &Config) -> Result<Settings, String> {
@@ -263,7 +280,17 @@ impl Settings {
             Some("lf") => utvfc::Terminal::LfCsl,
             Some(_) => return Err("dolphin.terminal must be csl or lf".into()),
         };
-        Ok(Settings { storage_boards, crystal_mhz, terminal })
+        let boot_keys = match opt("boot").as_deref() {
+            None | Some("") | Some("default") => None,
+            Some(b) => Some(
+                BOOT_SELECTIONS
+                    .iter()
+                    .find(|s| s.0 == b)
+                    .map(|s| s.2)
+                    .ok_or("dolphin.boot must be default, alto-disk, alto-disk-2, pilot-disk, alto-ether, pilot-ether, alphamesa-ether or storage-test")?,
+            ),
+        };
+        Ok(Settings { storage_boards, crystal_mhz, terminal, boot_keys })
     }
 }
 
@@ -302,6 +329,7 @@ impl Dolphin {
             now_ns: 0,
             now_ps: 0,
             cycle_ps: CYCLE_NS * 1000,
+            boot_keys: None,
         };
         d.cpu.boot(BootReason::Panel, &mut d.bus);
         d
@@ -325,7 +353,17 @@ impl Dolphin {
         ];
         let mut d = Dolphin::with_parts(rom, &vec![96u32; set.storage_boards], boards);
         d.cycle_ps = (4.0e6 / set.crystal_mhz).round() as u64;
+        d.boot_keys = set.boot_keys;
+        d.select_boot();
         Ok(d)
+    }
+
+    /// Leave KB0 for the chosen boot in BootTask's T register, where the
+    /// UTVFC microcode puts it on a keyboard boot (Display.mc) and Initial
+    /// looks for it; this is that boot without the boot PROM's long pause
+    /// after a programmed boot.
+    pub fn select_boot(&mut self) {
+        self.cpu.t[1] = self.boot_keys.unwrap_or(0xffff);
     }
 
     fn host_input(&mut self, ev: HostInput) {
@@ -395,6 +433,7 @@ impl Machine for Dolphin {
     }
     fn reset(&mut self) {
         self.cpu.boot(BootReason::Panel, &mut self.bus);
+        self.select_boot();
     }
 }
 
@@ -455,6 +494,11 @@ mod trace_tests {
             d
         });
         let mut d = super::Dolphin::with_parts(super::load_boot_rom(&dir).unwrap(), &[96, 96, 96, 96], super::boards_with_disk(&dir, disk));
+        // D0BOOT=<selection>: keyboard boot selection (see BOOT_SELECTIONS).
+        if let Ok(b) = std::env::var("D0BOOT") {
+            d.boot_keys = super::BOOT_SELECTIONS.iter().find(|s| s.0 == b).map(|s| s.2);
+            d.select_boot();
+        }
         let n: usize = std::env::var("D0STEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(5_000_000);
         let mut last = u16::MAX;
         // Runs of IncMPanel count-ups: (step, final value, task, pc).
@@ -487,7 +531,39 @@ mod trace_tests {
         // D0SHOTS=<ms>,<ms>,...: screenshots to D0PNG with the time appended.
         let mut shots: std::collections::VecDeque<u64> =
             std::env::var("D0SHOTS").map(|s| s.split(',').map(|v| v.parse::<u64>().unwrap() * 1_000_000).collect()).unwrap_or_default();
+        // D0HOLD=<key>+<key>...:<ms>: hold keys from power-on until then.
+        if let Ok(spec) = std::env::var("D0HOLD") {
+            use crate::machine::Machine;
+            let (keys, ms) = spec.split_once(':').unwrap();
+            let until: u64 = ms.parse::<u64>().unwrap() * 1_000_000;
+            for k in keys.split('+') {
+                let key = crate::input::Key::from_name(k).unwrap();
+                d.key(key, true);
+                typing.push_back((until, key, false));
+            }
+            typing.make_contiguous().sort_by_key(|e| e.0);
+        }
+        // D0KEYS="<ms> <key> down|up;...": scripted key transitions.
+        if let Ok(spec) = std::env::var("D0KEYS") {
+            for ev in spec.split(';').filter(|e| !e.trim().is_empty()) {
+                let f: Vec<&str> = ev.split_whitespace().collect();
+                let t = f[0].parse::<u64>().unwrap() * 1_000_000;
+                typing.push_back((t, crate::input::Key::from_name(f[1]).unwrap(), f[2] == "down"));
+            }
+            typing.make_contiguous().sort_by_key(|e| e.0);
+        }
+        // D0MESATRACE=<mp>: log Mesa opcodes once the MP shows that code.
+        let mesa_from: Option<u16> = std::env::var("D0MESATRACE").ok().and_then(|v| v.parse().ok());
+        // D0MESANS=<ns>: log Mesa opcodes from that emulated time.
+        let mesa_ns: Option<u64> = std::env::var("D0MESANS").ok().and_then(|v| v.parse().ok());
         let dcblog = std::env::var("D0DCBLOG").is_ok();
+        // D0WATCH=<va> (octal): report every change of that word.
+        let watch: Option<u32> = std::env::var("D0WATCH").ok().map(|v| u32::from_str_radix(&v, 8).unwrap());
+        let mut watch_last: Option<u16> = None;
+        let trace_op: Option<(u8, u16)> = std::env::var("D0TRACEOP").ok().map(|v| {
+            let (a, b) = v.split_once(',').unwrap();
+            (u8::from_str_radix(a, 8).unwrap(), u16::from_str_radix(b, 8).unwrap())
+        });
         let mut last_dcb = 0u16;
         for k in 0..n {
             if k == from {
@@ -526,7 +602,28 @@ mod trace_tests {
                 let base = std::env::var("D0PNG").unwrap_or("/tmp/d0".into());
                 std::fs::write(format!("{base}.{t}.png"), d.framebuffer().to_png()).unwrap();
             }
+            if mesa_from.is_some_and(|m| d.cpu.mpanel == m) || mesa_ns.is_some_and(|t| d.now_ns >= t) {
+                d.cpu.mesa_trace = true;
+            }
             d.step();
+            if let Some(va) = watch {
+                let v = d.cpu.mem.translate(va).and_then(|r| d.cpu.mem.read(r));
+                if v != watch_last {
+                    let (pcb, code) = (d.cpu.rm[0o30] as i32, d.cpu.rm[0o42] as i32);
+                    eprintln!(
+                        "WATCH {} {va:o}: {:?} -> {:?}  op {:03o} code {:o} bpc {:o} L {:o} G {:o}",
+                        d.now_ns, watch_last, v, d.cpu.bytecode, code, (pcb - code) * 2 + (d.cpu.pcf & 7) as i32, d.cpu.rm[0o34], d.cpu.rm[0o56]
+                    );
+                    watch_last = v;
+                }
+            }
+            // D0TRACEOP=<op>,<pcb> (octal): microtrace 250 steps of that bytecode.
+            if let Some((op, pcb)) = trace_op {
+                if d.cpu.mesa_trace && !d.cpu.trace && trace_left == 0 && d.cpu.bytecode == op && d.cpu.rm[0o30] == pcb {
+                    d.cpu.trace = true;
+                    trace_left = 250;
+                }
+            }
             if dcblog && k % 64 == 0 {
                 // Alto disk command block chain at 521b.
                 let rd = |d: &super::Dolphin, va: u32| d.cpu.mem.translate(va).and_then(|ra| d.cpu.mem.read(ra)).unwrap_or(0);

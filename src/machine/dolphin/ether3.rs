@@ -103,6 +103,9 @@ impl Ether3 {
     }
 
     fn input_state(&mut self, v: u16) {
+        if std::env::var_os("D0ETHERLOG").is_some() {
+            eprintln!("ether3 {}: input state {:o} (fifo {} wire {} ended {})", self.now, v, self.rx_fifo.len(), self.rx_wire.len(), self.rx_ended);
+        }
         if v & 0o40 != 0 || v & 0o20 == 0 {
             // Purge mode (or disable) throws away the packet in progress.
             self.rx_fifo.clear();
@@ -143,6 +146,10 @@ impl Ether3 {
     fn start_receive(&mut self) {
         if self.in_enable && self.rx_wire.is_empty() && self.rx_fifo.is_empty() && !self.rx_ended {
             if let Some(f) = self.rx_queue.pop_front() {
+                if std::env::var_os("D0ETHERLOG").is_some() {
+                    let head: Vec<String> = f.iter().take(12).map(|w| format!("{w:o}")).collect();
+                    eprintln!("ether3 {}: D0 receiving {} words: {}", self.now, f.len(), head.join(" "));
+                }
                 self.rx_wire.extend(f.iter().copied());
                 self.rx_wire.push_back(0); // CRC word
                 self.rx_next_word = self.now + WORD_NS;
@@ -326,11 +333,41 @@ pub struct BootServer {
     pub dir: PathBuf,
     pending: VecDeque<(u64, Frame)>,
     pub log: Vec<String>,
+    eftp: Option<Eftp>,
+}
+
+/// An EFTP transfer of a boot file in answer to a BootFileRequest (Pup type
+/// 244b), as the Pilot germ makes for the boot file it should run.  The
+/// server sends EFTPData (30b) packets of up to 512 bytes, each acknowledged
+/// by an EFTPAck (31b) carrying the same sequence number in the Pup ID, and
+/// finishes with EFTPEnd (32b); unacknowledged packets are resent.
+struct Eftp {
+    dst: u8,
+    socket: [u16; 2],
+    data: Vec<u16>,
+    seq: u16,
+    /// The end packet has been sent (and is what awaits an ack).
+    ending: bool,
+    tries: u32,
 }
 
 const PUP: u16 = 0o1000;
 const MICROCODE_REQUEST: u16 = 0o264;
 const MICROCODE_ANSWER: u16 = 0o265;
+const BOOT_FILE_REQUEST: u16 = 0o244;
+const EFTP_DATA: u16 = 0o30;
+const EFTP_ACK: u16 = 0o31;
+const EFTP_END: u16 = 0o32;
+/// The server's socket for EFTP boot transfers.
+const EFTP_SOCKET: u16 = 0o1234;
+/// Words of file data per EFTP packet (512 bytes).
+const EFTP_CHUNK: usize = 256;
+/// How long the server takes to answer an acknowledgement.  A real server
+/// (an Alto or IFS) took milliseconds, and the germ arms its receiver only
+/// after its own packet has gone, so an instant answer would be missed.
+const EFTP_TURNAROUND_NS: u64 = 10_000_000;
+/// Retransmission interval for unacknowledged EFTP packets.
+const EFTP_RETRY_NS: u64 = 1_000_000_000;
 const MISC_SOCKET: u16 = 4;
 const BFI_OFFSET: u16 = 0o3000;
 /// Words of file data per answer packet (3N for the EPROM loader).
@@ -338,13 +375,79 @@ const CHUNK: usize = 3 * 84;
 
 impl BootServer {
     pub fn new(host: u8, dir: PathBuf) -> BootServer {
-        BootServer { host, dir, pending: VecDeque::new(), log: Vec::new() }
+        BootServer { host, dir, pending: VecDeque::new(), log: Vec::new(), eftp: None }
     }
 
     fn file(&self, bfn: u16) -> Option<Vec<u16>> {
         let p = self.dir.join(format!("{bfn:o}.eb"));
         let b = std::fs::read(p).ok()?;
         Some(b.chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect())
+    }
+
+    /// A Pup from this host's `src_socket` to `dst`'s `socket`.
+    fn pup(&self, dst: u8, socket: [u16; 2], src_socket: u16, ptype: u16, id: [u16; 2], data: &[u16]) -> Frame {
+        let mut f = vec![(dst as u16) << 8 | self.host as u16, PUP];
+        f.push(((data.len() * 2) as u16) + 0o26);
+        f.push(ptype);
+        f.extend_from_slice(&id);
+        f.push(dst as u16);
+        f.extend_from_slice(&socket);
+        f.push(self.host as u16);
+        f.push(0);
+        f.push(src_socket);
+        f.extend_from_slice(data);
+        f.push(0xffff);
+        f
+    }
+
+    /// Queue the EFTP packet the transfer is waiting to have acknowledged.
+    fn eftp_send(&mut self, now: u64) {
+        let Some(e) = &self.eftp else { return };
+        let off = e.seq as usize * EFTP_CHUNK;
+        let f = if off < e.data.len() {
+            let end = (off + EFTP_CHUNK).min(e.data.len());
+            self.pup(e.dst, e.socket, EFTP_SOCKET, EFTP_DATA, [0, e.seq], &e.data[off..end])
+        } else {
+            self.pup(e.dst, e.socket, EFTP_SOCKET, EFTP_END, [0, e.seq], &[])
+        };
+        let ending = off >= e.data.len();
+        let e = self.eftp.as_mut().unwrap();
+        e.ending = ending;
+        e.tries = 0;
+        self.pending.clear();
+        self.pending.push_back((now + EFTP_TURNAROUND_NS, f));
+    }
+
+    fn eftp_receive(&mut self, frame: &[u16], now: u64) {
+        let ptype = frame[3] & 0xff;
+        let from = frame[0] as u8;
+        if ptype == BOOT_FILE_REQUEST {
+            let bfn = frame[5];
+            let socket = [frame[10], frame[11]];
+            let Some(words) = self.file(bfn) else {
+                self.log.push(format!("boot file request for {bfn:o} from {from:o}: no such file"));
+                return;
+            };
+            // A repeated request restarts a transfer to the same requester.
+            self.log.push(format!("boot file request for {bfn:o} from {from:o}: {} words", words.len()));
+            self.eftp = Some(Eftp { dst: from, socket, data: words, seq: 0, ending: false, tries: 0 });
+            self.eftp_send(now);
+            return;
+        }
+        let Some(e) = &mut self.eftp else { return };
+        if from != e.dst || frame[7..9] != [0, EFTP_SOCKET] || frame[5] != e.seq {
+            return;
+        }
+        if ptype == EFTP_ACK {
+            if e.ending {
+                self.log.push(format!("boot file sent to {from:o}"));
+                self.eftp = None;
+                self.pending.clear();
+            } else {
+                e.seq += 1;
+                self.eftp_send(now);
+            }
+        }
     }
 
     fn answer(&self, dst: u8, socket: [u16; 2], id: u16, seq: u16, data: &[u16]) -> Frame {
@@ -367,11 +470,19 @@ impl BootServer {
 
 impl Ether3Node for BootServer {
     fn receive(&mut self, frame: &[u16], now: u64) {
-        if frame.len() < 13 || frame[1] != PUP || frame[3] & 0xff != MICROCODE_REQUEST {
+        if std::env::var_os("D0ETHERLOG").is_some() {
+            let head: Vec<String> = frame.iter().take(14).map(|w| format!("{w:o}")).collect();
+            eprintln!("ether3 {now}: D0 sent {} words: {}", frame.len(), head.join(" "));
+        }
+        if frame.len() < 13 || frame[1] != PUP {
             return;
         }
         let dst = (frame[0] >> 8) as u8;
         if dst != 0 && dst != self.host {
+            return;
+        }
+        if frame[3] & 0xff != MICROCODE_REQUEST {
+            self.eftp_receive(frame, now);
             return;
         }
         let from = frame[0] as u8;
@@ -397,7 +508,18 @@ impl Ether3Node for BootServer {
 
     fn poll(&mut self, now: u64) -> Option<Frame> {
         if self.pending.front().is_some_and(|p| p.0 <= now) {
-            self.pending.pop_front().map(|p| p.1)
+            let (_, f) = self.pending.pop_front().unwrap();
+            if let Some(e) = &mut self.eftp {
+                // Keep a copy to resend if no acknowledgement comes.
+                e.tries += 1;
+                if e.tries <= 20 {
+                    self.pending.push_back((now + EFTP_RETRY_NS, f.clone()));
+                } else {
+                    self.log.push("boot file transfer abandoned".into());
+                    self.eftp = None;
+                }
+            }
+            Some(f)
         } else {
             None
         }
