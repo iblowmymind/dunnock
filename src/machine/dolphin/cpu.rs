@@ -1643,6 +1643,15 @@ impl Cpu {
                     }
                 }
             }
+            if n == 16 && typ == MT_IOFETCH16 && std::env::var("RDCIOCBLOG").ok().and_then(|v| v.parse::<u8>().ok()).map_or(false, |t| t == iaddr >> 4 || (t == 99 && words[5] == 0o12 && words[10] == 0o12)) {
+                // Debug: an RDC IOCB (client header twice, then the packed
+                // label); show the client's label record it was packed from.
+                let iocb = start.wrapping_sub(16);
+                let rd = |a: u32| self.mem.read(a).unwrap_or(0xdead);
+                let lp = (rd(iocb + 2) as u32) | ((rd(iocb + 3) as u32) << 16);
+                let rec: Vec<String> = (0..10).map(|k| self.mem.translate(lp + k).and_then(|r| self.mem.read(r)).map_or("-".into(), |v| format!("{v:o}"))).collect();
+                eprintln!("rdc iocb t{} {:o} cmd {:o} packed {:?} labelrec@{:o} {:?}", iaddr >> 4, iocb, rd(iocb + 14), words[4..12].iter().map(|v| format!("{v:o}")).collect::<Vec<_>>(), lp, rec);
+            }
             match typ {
                 MT_IOFETCH4 | MT_IOFETCH16 => bus.io_fetch(iaddr, &words[..n]),
                 _ => {

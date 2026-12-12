@@ -470,6 +470,13 @@ pub struct BootServer {
     pub ftp: Option<super::pupftp::FtpServer>,
     /// Name the server answers to in name and address lookups.
     pub name: String,
+    /// The Alto Ethernet boot loader (EtherBoot.asm, 254 words starting with
+    /// its encapsulation), when the boot directory has one as
+    /// `BreathOfLife`: broadcast as a Breath of Life packet every five
+    /// seconds, as a Pup gateway's Breather does, for Altos (and Alto
+    /// emulators) that were booted from the Ethernet.
+    bol: Option<Vec<u16>>,
+    bol_next: u64,
 }
 
 /// An EFTP transfer of a boot file in answer to a BootFileRequest (Pup type
@@ -505,6 +512,10 @@ const EFTP_TURNAROUND_NS: u64 = 10_000_000;
 /// Retransmission interval for unacknowledged EFTP packets.
 const EFTP_RETRY_NS: u64 = 1_000_000_000;
 const MISC_SOCKET: u16 = 4;
+/// 3 Mb Ethernet type of a Breath of Life packet.
+const BREATH_OF_LIFE: u16 = 0o602;
+/// Interval between Breath of Life packets.
+const BOL_PERIOD_NS: u64 = 5_000_000_000;
 /// 3 Mb Ethernet type of Xerox Network Systems (Internet Datagram Protocol)
 /// packets, which Pilot 11 and later use beside Pup.
 const NS: u16 = 0o3000;
@@ -537,7 +548,18 @@ const CHUNK: usize = 3 * 84;
 
 impl BootServer {
     pub fn new(host: u8, dir: PathBuf) -> BootServer {
-        BootServer { host, dir, pending: VecDeque::new(), log: Vec::new(), eftp: None, ftp: None, name: "Dunnock".into() }
+        let bol = std::fs::read(dir.join("BreathOfLife")).ok().map(|b| b.chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect());
+        BootServer { host, dir, pending: VecDeque::new(), log: Vec::new(), eftp: None, ftp: None, name: "Dunnock".into(), bol, bol_next: BOL_PERIOD_NS }
+    }
+
+    /// The Breath of Life packet: broadcast, from this host, of type 602b,
+    /// carrying the loader after its own two encapsulation words, 256 words
+    /// in all.
+    fn breath_of_life(&self, loader: &[u16]) -> Frame {
+        let mut f = vec![self.host as u16, BREATH_OF_LIFE];
+        f.extend_from_slice(&loader[2.min(loader.len())..]);
+        f.resize(256, 0);
+        f
     }
 
     /// Share `root` through the Pup FTP server.
@@ -552,7 +574,7 @@ impl BootServer {
     /// time (206b).  Returns true if the Pup was one of these.
     fn misc_receive(&mut self, frame: &[u16], now: u64) -> bool {
         let ptype = frame[3] & 0xff;
-        if frame[8] != MISC_SOCKET || frame[7] != 0 || !matches!(ptype, 0o206 | 0o220 | 0o223) {
+        if frame[8] != MISC_SOCKET || frame[7] != 0 || !matches!(ptype, 0o206 | 0o220 | 0o223 | 0o257) {
             return false;
         }
         let from = frame[0] as u8;
@@ -566,6 +588,11 @@ impl BootServer {
                 let name = String::from_utf8_lossy(&bytes).into_owned();
                 self.log.push(format!("name lookup {name:?} from {from:o}"));
                 (0o221, vec![self.host as u16, 0, 0], 6)
+            }
+            0o257 => {
+                let (data, len) = self.boot_directory();
+                self.log.push(format!("boot directory request from {from:o}: {len} bytes"));
+                (0o260, data, len)
             }
             0o223 => {
                 if bytes.len() >= 2 && bytes[1] == self.host {
@@ -586,6 +613,40 @@ impl BootServer {
         f[2] = (len + 22) as u16;
         self.pending.push_back((now + 2_000_000, f, false));
         true
+    }
+
+    /// The boot file directory (BootDirReply, 260b): for each boot file
+    /// this server has, its number, creation date (Alto time, seconds since
+    /// 1901) and name as a BCPL string, padded to a word.  The names come
+    /// from a `BootDirectory` file in the boot directory, in the format of
+    /// [Indigo]<Portola>BootDirectory.txt: lines of an octal boot file
+    /// number and a name, `;` and `--` starting comments.
+    fn boot_directory(&self) -> (Vec<u16>, usize) {
+        let mut out = Vec::new();
+        let text = std::fs::read_to_string(self.dir.join("BootDirectory")).unwrap_or_default();
+        for line in text.lines() {
+            let line = line.split(';').next().unwrap_or("").split("--").next().unwrap_or("");
+            let mut it = line.split_whitespace();
+            let (Some(n), Some(name)) = (it.next(), it.next()) else { continue };
+            let Ok(bfn) = u16::from_str_radix(n, 8) else { continue };
+            let Ok(meta) = std::fs::metadata(self.dir.join(format!("{bfn:o}.eb"))) else { continue };
+            let name = name.as_bytes();
+            let record = 3 + 1 + name.len() / 2;
+            if (out.len() + record) * 2 > 532 || name.len() > 255 {
+                break;
+            }
+            let unix = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+            let t = unix.saturating_sub(PERIOD_SHIFT_SECS) + EPOCH_1901_TO_1970;
+            out.extend_from_slice(&[bfn, (t >> 16) as u16, t as u16]);
+            let mut b = vec![name.len() as u8];
+            b.extend_from_slice(name);
+            if b.len() % 2 == 1 {
+                b.push(0);
+            }
+            out.extend(b.chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]])));
+        }
+        let len = out.len() * 2;
+        (out, len)
     }
 
     fn file(&self, bfn: u16) -> Option<Vec<u16>> {
@@ -773,6 +834,14 @@ impl Ether3Node for BootServer {
         if let Some(f) = self.ftp.as_mut().and_then(|s| s.poll(now)) {
             return Some(f);
         }
+        if now >= self.bol_next {
+            if let Some(loader) = &self.bol {
+                self.bol_next = now + BOL_PERIOD_NS;
+                if self.eftp.is_none() {
+                    return Some(self.breath_of_life(loader));
+                }
+            }
+        }
         if self.pending.front().is_some_and(|p| p.0 <= now) {
             let (_, f, eftp) = self.pending.pop_front().unwrap();
             if let (true, Some(e)) = (eftp, &mut self.eftp) {
@@ -792,6 +861,7 @@ impl Ether3Node for BootServer {
     }
 
     fn next_event(&self) -> u64 {
-        self.pending.front().map_or(u64::MAX, |p| p.0).min(self.ftp.as_ref().map_or(u64::MAX, |s| s.next_event()))
+        let bol = if self.bol.is_some() { self.bol_next } else { u64::MAX };
+        self.pending.front().map_or(u64::MAX, |p| p.0).min(self.ftp.as_ref().map_or(u64::MAX, |s| s.next_event())).min(bol)
     }
 }
