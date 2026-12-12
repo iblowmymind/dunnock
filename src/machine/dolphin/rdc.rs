@@ -527,8 +527,8 @@ impl Rdc {
                 if op & LBL_WRITE != 0 {
                     if ev == Ev::LabelDone {
                         let l: [u16; 8] = self.buf[4..12].try_into().unwrap();
-                        if self.debug {
-                            eprintln!("rdc label write {:?}", self.buf[0..16].iter().map(|v| format!("{v:o}")).collect::<Vec<_>>());
+                        if self.debug || std::env::var_os("RDCLBLLOG").is_some() {
+                            eprintln!("rdc label write c{} h{} s{} {:?}", self.cyl, self.head(), self.sector, self.buf[0..16].iter().map(|v| format!("{v:o}")).collect::<Vec<_>>());
                         }
                         if let Some(c) = self.cell() {
                             c[2..10].copy_from_slice(&l);
@@ -546,6 +546,9 @@ impl Rdc {
                     // from the disk lands in buffer[6..13].
                     if ev == Ev::Label6 {
                         self.verify_label = self.buf[4..12].try_into().unwrap();
+                        if op & LBL_VERIFY != 0 && lbl != self.verify_label && std::env::var_os("RDCOPLOG").is_some() {
+                            eprintln!("rdc verify buffer {:?}", self.buf[0..16].iter().map(|v| format!("{v:o}")).collect::<Vec<_>>());
+                        }
                     }
                     for i in range {
                         if op & LBL_VERIFY != 0 && lbl[i] != self.verify_label[i] {
