@@ -1437,12 +1437,13 @@ impl Cpu {
         self.rm[a as usize] = v;
     }
 
-    /// A fetch that will deliver no data (it faulted, or MC1 is holding
-    /// off references after a fault): an instruction reading one of its
-    /// destination registers is held until the fault aborts it, the
-    /// "wait for fault" the Lisp and Mesa microcode rely on.
+    /// A fetch that will deliver no data, or a store whose data will never
+    /// be taken (it faulted, or MC1 is holding off references after a
+    /// fault): an instruction reading one of its RM registers is held
+    /// until the fault aborts it, the "wait for fault" the Lisp and Mesa
+    /// microcode rely on (Lisp PutBase: "PStore1[..., L1]; L1 _ L1").
     fn note_unfilled(&mut self, typ: u8, r0: u8, n: usize) {
-        if matches!(typ, MT_PFETCH1 | MT_PFETCH2 | MT_PFETCH4) {
+        if matches!(typ, MT_PFETCH1 | MT_PFETCH2 | MT_PFETCH4 | MT_PSTORE1 | MT_PSTORE2 | MT_PSTORE4) {
             for k in 0..n as u8 {
                 self.unfilled.push(r0.wrapping_add(k));
             }
