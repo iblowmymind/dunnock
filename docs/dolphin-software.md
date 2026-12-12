@@ -40,8 +40,9 @@ choose what is mounted:
 | Interlisp-D Koto, Lyric, Medley | Not supported on the Dolphin by Xerox (Koto's Lisp.run says "Dolphin not supported"). |
 | Alto emulation, Mesa 6 (AltoD0/AMesa microcode) | Alto Executive; the Mesa compiler compiles programs. |
 | Pilot Othello 11.0i (Apr-84) and 11.0 (Sep-84), ether boot | Reaches MP 990. Online, Create Physical Volume, List Logical Volumes, Open/Fetch Boot File/Germ Fetch over the emulated Pup FTP server all work. |
-| Pilot Tajo and CoPilot (Portola Klamath, Sep-84) | Being installed. Every component must come from one release: labels written by the Apr-84 Othello have the file ID in a different word than the Sep-84 germ and Pilot expect (MP 915/921). |
-| EDmicroDiagnostics (Rev 1.1) | EDALU, EDTimex, EDCym, EDRMex, EDTNF, EDTask, EDMemEx, EDMemAbort, EDField, EDCSex, EDSmallMem and EDBitBlt pass. |
+| Pilot Othello 10.0 (Sierra, Jun-83), via Alto NetExec and MesaNetExec 8.0 | Reaches MP 990. Create Physical Volume is under investigation (MP 915 afterwards). |
+| Pilot Tajo and CoPilot (Portola Klamath, Sep-84) | Boot to their displays, then stall: Pilot's cached label for the temporary-file list (file 12) is marked permanent while the disk label says temporary, so writes of its page 0 never pass the label check. The IOCB label is Pilot's own, so this is not an RDC fault; still under investigation. Every component must come from one release: labels written by the Apr-84 Othello have the file ID in a different word than the Sep-84 germ and Pilot expect (MP 915/921). |
+| EDmicroDiagnostics (Rev 1.1) | EDALU, EDTimex, EDCym, EDRMex, EDTNF, EDTask, EDMemEx, EDMemAbort, EDField, EDCSex, EDSmallMem, EDBitBlt and EDPackets pass. |
 
 ## Interlisp-D
 
@@ -90,6 +91,30 @@ In Othello:
 4. `Boot`, logical volume `CoPilot`.
 
 In Sep-84 Othello, Backspace aborts the command being typed.
+
+### Pilot 8.0 to 10.0 (Trinity to Sierra): through the Alto NetExec
+
+Pilot 8 to 10 need a germ that the 11.0 Initial microcode cannot start
+(MP 905), and their own Initial (`InitialPilot.eb`) boots only from the disk.
+As on a real Dolphin, the way in is the 3 Mb Alto ether boot. Put these files
+in `D0ROMDIR/boot`:
+
+| File | Contents |
+| --- | --- |
+| `3400.eb` | `Initial.eb` from [Indigo]<D0>Trinity (the 3 Mb boot-server Initial). |
+| `3411.eb` | `AltoD0.eb`. |
+| `3421.eb` | The release's `PilotD0.eb`. |
+| `4010.eb`, `4011.eb` | The release's germ and `OthelloD0.boot`, each behind a 512-byte header. |
+| `10.eb` | The Alto `NetExec.Boot` ([Indigo]<AltoSource>, 1-Jul-83). |
+| `100.eb` | `MesaNetExec.boot` (8.0 to 10.0). |
+| `BreathOfLife` | The 254-word Alto Ethernet boot loader, as the words of `bootLoaderProgram` in [Indigo]<PupGateway>EtherBoot.mesa. |
+| `BootDirectory` | Boot file numbers and names, in the format of [Indigo]<Portola>BootDirectory.txt. |
+
+The boot server broadcasts the loader as a Breath of Life packet (type 602b)
+every five seconds. Initial loads the Alto emulator (MP 114) and gets the
+NetExec (boot file 10). Type `MesaNetExec.boot`, then `Othello` and Return
+to confirm. The NetExec reaches MP 1536; Othello 10.0 (22-Jun-83) reaches MP
+990. Othello 10 finds no time server, so give the time by hand.
 
 ## Microdiagnostics
 
