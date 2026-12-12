@@ -244,8 +244,12 @@ pub struct Dolphin {
 
 /// The settings of the [dolphin] configuration section.
 pub struct Settings {
-    /// 96K-word storage boards (1..4).
+    /// Storage boards (1..4).
     pub storage_boards: usize,
+    /// Words per storage board, in K: 96 or 128 (each slot decodes a 128K
+    /// region, so a 96K board leaves a 32K hole, 5.9).  Smalltalk-80 needs
+    /// four 128K boards.
+    pub card_kwords: u32,
     pub crystal_mhz: f64,
     pub terminal: utvfc::Terminal,
     /// Keyboard-boot selection, as KB0 (0 bits = keys down), or None for
@@ -272,6 +276,10 @@ impl Settings {
             Some(v) => v.parse().ok().filter(|n| (1..=4).contains(n)).ok_or("dolphin.storage_boards must be 1 to 4")?,
             None => 4,
         };
+        let card_kwords = match opt("storage_card_kwords") {
+            Some(v) => v.parse().ok().filter(|n| *n == 96 || *n == 128).ok_or("dolphin.storage_card_kwords must be 96 or 128")?,
+            None => 96,
+        };
         let crystal_mhz = match opt("crystal_mhz") {
             Some(v) => v.parse().ok().filter(|f| CRYSTALS.contains(f)).ok_or("dolphin.crystal_mhz must be 40, 44.5 or 50")?,
             None => 40.0,
@@ -291,7 +299,7 @@ impl Settings {
                     .ok_or("dolphin.boot must be default, alto-disk, alto-disk-2, pilot-disk, alto-ether, pilot-ether, alphamesa-ether or storage-test")?,
             ),
         };
-        Ok(Settings { storage_boards, crystal_mhz, terminal, boot_keys })
+        Ok(Settings { storage_boards, card_kwords, crystal_mhz, terminal, boot_keys })
     }
 }
 
@@ -352,7 +360,7 @@ impl Dolphin {
             // The RDC is fitted whether or not a pack is mounted.
             Box::new(rdc::Rdc::new(disk)),
         ];
-        let mut d = Dolphin::with_parts(rom, &vec![96u32; set.storage_boards], boards);
+        let mut d = Dolphin::with_parts(rom, &vec![set.card_kwords; set.storage_boards], boards);
         d.cycle_ps = (4.0e6 / set.crystal_mhz).round() as u64;
         d.boot_keys = set.boot_keys;
         d.select_boot();
@@ -510,6 +518,14 @@ mod trace_tests {
         // D0CARDS=<K>,<K>...: storage cards (default four 96K cards).
         let cards: Vec<u32> = std::env::var("D0CARDS").map(|v| v.split(',').map(|k| k.parse().unwrap()).collect()).unwrap_or(vec![96, 96, 96, 96]);
         let mut d = super::Dolphin::with_parts(super::load_boot_rom(&dir).unwrap(), &cards, super::boards_with_disk(&dir, disk));
+        // D0TERM=lf: the large-format monitor instead of the CSL one.
+        if std::env::var("D0TERM").as_deref() == Ok("lf") {
+            for b in d.bus.boards.iter_mut() {
+                if b.framebuffer().is_some() {
+                    *b = Box::new(super::utvfc::Utvfc::new(super::utvfc::Terminal::LfCsl));
+                }
+            }
+        }
         // D0BOOT=<selection>: keyboard boot selection (see BOOT_SELECTIONS).
         if let Ok(b) = std::env::var("D0BOOT") {
             d.boot_keys = super::BOOT_SELECTIONS.iter().find(|s| s.0 == b).map(|s| s.2);

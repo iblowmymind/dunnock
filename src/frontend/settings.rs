@@ -293,13 +293,21 @@ impl Settings {
         let get = |o: &std::collections::BTreeMap<String, String>, k: &str, d: &str| o.get(&format!("dolphin.{k}")).cloned().unwrap_or_else(|| d.to_string());
         let mut boards = get(opts, "storage_boards", "4");
         let mut crystal = get(opts, "crystal_mhz", "40");
+        let mut kw = get(opts, "storage_card_kwords", "96");
         let mut terminal = get(opts, "terminal", "csl");
         widgets::card(ui, "Processor", |ui| {
             widgets::form(ui, "d0sys", |ui| {
                 widgets::row(ui, "Storage", |ui| {
-                    egui::ComboBox::from_id_salt("d0mem").width(240.0).selected_text(format!("{} × 96K words", boards)).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("d0mem").width(240.0).selected_text(format!("{} boards", boards)).show_ui(ui, |ui| {
                         for n in 1..=4 {
-                            ui.selectable_value(&mut boards, n.to_string(), format!("{n} × 96K words ({} KW)", n * 96));
+                            ui.selectable_value(&mut boards, n.to_string(), format!("{n} boards"));
+                        }
+                    });
+                });
+                widgets::row(ui, "Board size", |ui| {
+                    egui::ComboBox::from_id_salt("d0card").width(240.0).selected_text(format!("{kw}K words")).show_ui(ui, |ui| {
+                        for k in ["96", "128"] {
+                            ui.selectable_value(&mut kw, k.to_string(), format!("{k}K words"));
                         }
                     });
                 });
@@ -311,7 +319,7 @@ impl Settings {
                     });
                 });
             });
-            widgets::hint(ui, "Dolphins were built with 40, 44.5 and 50 MHz crystals; a microinstruction takes four crystal periods.");
+            widgets::hint(ui, "Dolphins were built with 40, 44.5 and 50 MHz crystals; a microinstruction takes four crystal periods. Smalltalk-80 needs four 128K-word boards.");
         });
         widgets::card(ui, "Terminal", |ui| {
             widgets::form(ui, "d0term", |ui| {
@@ -324,6 +332,7 @@ impl Settings {
             });
         });
         opts.insert("dolphin.storage_boards".into(), boards);
+        opts.insert("dolphin.storage_card_kwords".into(), kw);
         opts.insert("dolphin.crystal_mhz".into(), crystal);
         opts.insert("dolphin.terminal".into(), terminal);
     }
