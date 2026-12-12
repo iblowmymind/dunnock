@@ -473,6 +473,9 @@ impl Rdc {
                 if op & LBL_WRITE != 0 {
                     if ev == Ev::LabelDone {
                         let l: [u16; 8] = self.buf[4..12].try_into().unwrap();
+                        if self.debug {
+                            eprintln!("rdc label write {:?}", self.buf[0..16].iter().map(|v| format!("{v:o}")).collect::<Vec<_>>());
+                        }
                         if let Some(c) = self.cell() {
                             c[2..10].copy_from_slice(&l);
                             self.dirty();
