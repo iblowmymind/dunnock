@@ -1102,6 +1102,35 @@ mod trace_tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("roms/1100");
         let mut d = super::Dolphin::with_parts(super::load_boot_rom(&dir).unwrap(), &[96, 96, 96, 96], super::default_boards(&dir));
         d.cpu.boot(super::cpu::BootReason::Tester, &mut d.bus);
+        d.cpu.trace = std::env::var_os("D0KTRACE").is_some();
+        // Midas loads kernel.mb (from the diagnostic's directory) and starts
+        // it at 7000; its initialization clears RM and the timers, starts
+        // the refresh timer task (16) and leaves task 17 waiting for a
+        // Midas command at NextCom (7404).
+        let kpath = std::path::Path::new(&path).with_file_name("kernel.MB");
+        if std::env::var_os("D0NOKERNEL").is_none() && kpath.exists() {
+            let k = crate::machine::dolphin::microcode::parse_mb(&std::fs::read(&kpath).unwrap()).unwrap();
+            for &(a, w) in &k.im {
+                d.cpu.write_cs(a as usize, w);
+            }
+            for &(a, v) in &k.rm {
+                d.cpu.rm[a as usize & 0xff] = v;
+            }
+            // Midas is attached and idle: no mouse-halt request on Printer.
+            d.cpu.printer_in = 0;
+            d.cpu.next = 0o7000;
+            d.cpu.page = (0o7000 >> 8) as u8;
+            let mut n = 0;
+            while !(d.cpu.ctask == 15 && d.cpu.next & 0xfff == 0o7460) {
+                d.step();
+                n += 1;
+                assert!(n < 1_000_000, "kernel did not reach Send: {}", d.cpu.state_line());
+            }
+            eprintln!("kernel up after {n} instructions");
+            // The Go overlay hands the processor to task 0 at the start address.
+            d.cpu.tpc[15] = 0o7404;
+            d.cpu.ctask = 0;
+        }
         for &(a, w) in &mb.im {
             d.cpu.write_cs(a as usize, w);
         }
