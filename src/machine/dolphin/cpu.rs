@@ -707,6 +707,9 @@ impl Cpu {
         // The task executing this instruction (a Return switches `ctask`
         // before the instruction's own T write is posted).
         let task = self.ctask;
+        // PCF as it stood at t0: PCX latches this, not a NextData/NextInst
+        // increment made by the same instruction (BackPC does PCF _ PCX-1).
+        let pcf0 = self.pcf;
         let fn_ok = i.bsel == 2;
         let f1 = if fn_ok { Some(i.f1) } else { None };
         let gb = if f1 == Some(F1_GROUPB) { Some(i.f2) } else { None };
@@ -1078,7 +1081,7 @@ impl Cpu {
         // (Hardware Manual 3.6.4.1), i.e. only within 2000b-3777b.
         if addr & 0o6003 == 0o2001 {
             self.sstkp = self.stkp;
-            self.pcx = self.pcf;
+            self.pcx = pcf0;
             if self.mesa_trace {
                 eprintln!("SSTK op {:03o} stkp {}", (addr - 0o2001) / 4, self.stkp);
             }
@@ -1130,8 +1133,13 @@ impl Cpu {
         // Base register (normal addressing; RMOD means DF2 here).
         let (ra, _) = self.raddr(i, i.rsel);
         let base = ra.unwrap_or(0);
-        let h1 = if self.pw.r == Some(base) { self.alu_prev } else { self.rm[base as usize] };
-        let tval = if self.pw.t == Some(self.ctask) { self.alu_prev } else { self.t[self.ctask as usize] };
+        // Bypass (Hardware Manual 5.x): writes of R and T are piped across
+        // memory references in H3P, so a memory reference reading the
+        // pending register gets the held value even after other references.
+        // (A non-memory instruction after a reference gets the ALU output,
+        // i.e. the address sum: the "bypass kludge" in normal_inst.)
+        let h1 = if self.pw.r == Some(base) { self.pw.value } else { self.rm[base as usize] };
+        let tval = if self.pw.t == Some(self.ctask) { self.pw.value } else { self.t[self.ctask as usize] };
         let h2 = if df2 { i.f2 as u16 } else { tval };
         let (sum, carry, ovf) = Self::alu(h1, h2, 0o14, false);
         // The odd base register, read in cycle 1 without bypass.
@@ -1318,8 +1326,8 @@ impl Cpu {
             self.res_nz = sum != 0;
             self.res_noovf = !ovf;
         }
-        // The bypass path now carries the address sum; the pending write
-        // stays in H3P.
+        // The ALU output now carries the address sum; the pending write
+        // stays in H3P until the next non-memory instruction.
         self.alu_prev = sum;
         self.next = next;
         extra
@@ -1354,6 +1362,9 @@ impl Cpu {
         let bounds = va & 0x40_0000 != 0;
         let fault = bounds || me.vacant() || (store && me.wp());
         if fault {
+            if self.ctask != 0 && std::env::var_os("D0FAULTLOG").is_some() {
+                eprintln!("D0 io fault task {} va {:o} type {} cia {:o} tpc {:o}", self.ctask, va, typ, self.cia, self.tpc[self.ctask as usize]);
+            }
             self.mc1_err[slot] = true;
             self.map_bnd = bounds;
             self.raise(PAR_MEMERR);
