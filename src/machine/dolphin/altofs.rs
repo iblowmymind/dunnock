@@ -6,7 +6,7 @@
 //! The format is from AltoFileSys.d and Disks.d (Alto OS sources, CHM):
 //! - every page has a label [next DA, previous DA, blank, byte count, page
 //!   number, version, serial number (2 words)] where the DAs are real disk
-//!   addresses; a free page has an all-ones label;
+//!   addresses; a free page has an all-ones FID (version, serial number);
 //! - page 0 of a file is its leader page (times, name, properties, hints);
 //!   the data pages follow, all full (512 bytes) except the last, which
 //!   holds fewer than 512 bytes (possibly none);
@@ -20,6 +20,13 @@ use super::altopack::AltoPack;
 const LABEL: usize = 2;
 const DATA: usize = 10;
 const FREE_LABEL: [u16; 8] = [0xffff; 8];
+
+/// A page is free when its label's FID (version, serial number) is all
+/// ones (AltoFileSys.d freePageFid); the other label words are left as
+/// they were when the OS released the page.
+fn is_free_label(l: &[u16]) -> bool {
+    l[5..8] == [0xffff; 3]
+}
 
 /// The file pointer of a file: serial number, version, leader page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -260,13 +267,13 @@ impl AltoPack {
         Ok(())
     }
 
-    /// The DiskDescriptor's bit table, with every page whose label is not
-    /// the free label marked busy as well: a pack dumped while its OS held
-    /// the bit table in memory can have a stale copy on the disk.
+    /// The DiskDescriptor's bit table, with every page whose label does not
+    /// carry the free FID marked busy as well: a pack dumped while its OS
+    /// held the bit table in memory can have a stale copy on the disk.
     fn bit_table(&self, ddb: &[u8]) -> Result<BitTable, String> {
         let mut bt = BitTable::from_descriptor(ddb, self.pages())?;
         for v in 0..bt.pages.min(self.pages()) {
-            if self.pages[v][LABEL..LABEL + 8] != FREE_LABEL {
+            if !is_free_label(&self.pages[v][LABEL..LABEL + 8]) {
                 bt.set(v, true);
             }
         }
@@ -477,5 +484,40 @@ mod find_tests {
         for e in p.directory().unwrap() {
             eprintln!("{:30} sn {:o} {:o} leader {}", e.name, e.fp.sn[0], e.fp.sn[1], e.fp.leader);
         }
+    }
+}
+
+#[cfg(test)]
+mod census_tests {
+    #[test]
+    #[ignore]
+    /// ALTOPACK=<pack> [ALTOKEEP=<name>,...]: pages by label serial number
+    /// (after deleting every file not kept), flagging serials no directory
+    /// entry owns.
+    fn label_census() {
+        let mut p = super::AltoPack::parse(&std::fs::read(std::env::var("ALTOPACK").unwrap()).unwrap()).unwrap();
+        if let Ok(keep) = std::env::var("ALTOKEEP") {
+            let keep: Vec<String> = keep.split(',').map(|k| k.to_ascii_lowercase()).collect();
+            for e in p.directory().unwrap() {
+                let n = e.name.trim_end_matches('.').to_ascii_lowercase();
+                if n != "sysdir" && n != "diskdescriptor" && !keep.contains(&n) {
+                    p.delete_file(&e.name).unwrap();
+                }
+            }
+        }
+        let owners: std::collections::HashMap<(u16, u16), String> =
+            p.directory().unwrap().into_iter().map(|e| ((e.fp.sn[0], e.fp.sn[1]), e.name)).collect();
+        let mut by_sn: std::collections::BTreeMap<(u16, u16), (usize, usize)> = Default::default();
+        for v in 0..p.pages() {
+            let l = p.label(v);
+            if !super::is_free_label(l) {
+                by_sn.entry((l[6], l[7])).or_insert((0, v)).0 += 1;
+            }
+        }
+        for (sn, (n, v)) in by_sn {
+            let l: Vec<String> = p.label(v).iter().map(|w| format!("{w:o}")).collect();
+            println!("sn {:o}/{:o}: {n} pages {} e.g. vda {v}: {}", sn.0, sn.1, owners.get(&sn).map_or("(no directory entry)", |s| s), l.join(" "));
+        }
+        println!("free: {}", p.free_pages().unwrap());
     }
 }
