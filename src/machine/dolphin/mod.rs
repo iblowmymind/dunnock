@@ -63,6 +63,10 @@ pub trait Controller: Send {
     }
     /// Bring the controller up to `now_ns` before the processor accesses it.
     fn sync(&mut self, _now_ns: u64) {}
+    /// The processor has dispatched this unit's task (see IoBus::task_run).
+    fn task_run(&mut self, _unit: usize) {}
+    /// The processor has switched from this unit's task to another.
+    fn task_left(&mut self, _unit: usize) {}
     /// Keyboard and mouse events from the host.
     fn host_input(&mut self, _ev: &HostInput) {}
     /// One-line state summary for debugging.
@@ -95,6 +99,8 @@ pub struct Backplane {
     /// Cached wakeup mask; recomputed after every controller access.
     wake: u16,
     next_event: u64,
+    /// The task the processor last dispatched.
+    cur_task: u8,
 }
 
 impl Backplane {
@@ -105,7 +111,7 @@ impl Backplane {
                 chain.push((k, u, 0xf));
             }
         }
-        let mut bp = Backplane { boards, chain, now_ns: 0, wake: 0, next_event: 0 };
+        let mut bp = Backplane { boards, chain, now_ns: 0, wake: 0, next_event: 0, cur_task: 0 };
         bp.refresh();
         bp
     }
@@ -182,6 +188,29 @@ impl IoBus for Backplane {
                 self.refresh();
             }
             None => words.fill(0xffff),
+        }
+    }
+
+    fn task_run(&mut self, task: u8) {
+        let prev = self.cur_task;
+        self.cur_task = task;
+        let mut any = false;
+        for i in 0..self.chain.len() {
+            let (k, u, c) = self.chain[i];
+            let t = !c & 0xf;
+            if t == prev && prev != task {
+                self.boards[k].sync(self.now_ns);
+                self.boards[k].task_left(u);
+                any = true;
+            }
+            if t == task {
+                self.boards[k].sync(self.now_ns);
+                self.boards[k].task_run(u);
+                any = true;
+            }
+        }
+        if any {
+            self.refresh();
         }
     }
 

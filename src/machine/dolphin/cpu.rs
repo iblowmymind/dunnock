@@ -199,6 +199,8 @@ pub trait IoBus {
     fn io_attn(&mut self, task: u8) -> bool;
     /// Tasks requesting wakeups (bit n = task n).
     fn wakeups(&self) -> u16;
+    /// A Return has dispatched `task` (possibly the task already running).
+    fn task_run(&mut self, _task: u8) {}
     /// One SRClock with `bit` on SRIn' of the first slot (6.2).
     fn sr_clock(&mut self, bit: bool);
     /// The RUN signal dropped (boot): controllers reset and quiesce.
@@ -1203,6 +1205,7 @@ impl Cpu {
                     self.inctask = self.apctask;
                     if !self.fault {
                         self.ctask = self.apctask;
+                        bus.task_run(self.ctask);
                     }
                     self.page = (a >> 8) as u8;
                     a
@@ -1491,6 +1494,7 @@ impl Cpu {
                 self.inctask = self.apctask;
                 if !self.fault {
                     self.ctask = self.apctask;
+                    bus.task_run(self.ctask);
                 }
                 self.page = (a >> 8) as u8;
                 a

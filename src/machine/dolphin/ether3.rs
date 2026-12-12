@@ -35,6 +35,8 @@ use std::path::PathBuf;
 /// Word time on a 2.94 Mb/s Experimental Ethernet.
 const WORD_NS: u64 = 5_440;
 const FIFO: usize = 16;
+/// Longest input wakeup hold-off when the task runs without reading.
+const HOLD_NS: u64 = 5_000;
 
 pub const ID_OUTPUT: u16 = 0o3000;
 pub const ID_INPUT: u16 = 0o3400;
@@ -82,6 +84,13 @@ pub struct Ether3 {
     /// latch: EDPackets StateTest writes 375 with Enable clear and reads
     /// back 75), cleared when the packet it ended has gone out.
     eop_bit: bool,
+    /// Board time as of the last sync or tick.
+    clock: u64,
+    /// Input wakeup hold-off: from the time the input task is dispatched
+    /// until it next reads the board or the processor switches to another
+    /// task (or `in_hold`, a safety timeout).
+    in_holding: bool,
+    in_hold: u64,
     tx_fifo: VecDeque<u16>,
     tx_packet: Vec<u16>,
     tx_next_word: u64,
@@ -107,6 +116,9 @@ impl Ether3 {
             out_enable: false,
             out_eop: false,
             eop_bit: false,
+            clock: 0,
+            in_holding: false,
+            in_hold: 0,
             tx_fifo: VecDeque::new(),
             tx_packet: Vec::new(),
             tx_next_word: u64::MAX,
@@ -267,6 +279,9 @@ impl Controller for Ether3 {
     }
 
     fn input(&mut self, unit: usize, reg: u8) -> u16 {
+        if unit == 1 {
+            self.in_holding = false;
+        }
         match (unit, reg & 3) {
             (_, 1) => self.host as u16,
             // Low byte: the state bits (p8): 40 purge, 20 input enabled, 10
@@ -283,6 +298,9 @@ impl Controller for Ether3 {
             (1, 3) => match self.rx_fifo.pop_front() {
                 Some(w) => w,
                 None => {
+                    if std::env::var_os("D0ETHERLOG").is_some() {
+                        eprintln!("ether3 {}: input read on empty buffer (ended {} wire {})", self.now, self.rx_ended, self.rx_wire.len());
+                    }
                     if self.rx_ended {
                         self.excess = (self.excess + 1) & 3;
                     }
@@ -360,7 +378,13 @@ impl Controller for Ether3 {
 
     fn wakeup(&self, unit: usize) -> bool {
         if unit == 1 {
-            self.in_enable && (self.rx_fifo.len() >= 4 || self.rx_ended)
+            // The processor samples wakeups an instruction or more ahead
+            // of the IOStore4 that drains the buffer, so the board holds
+            // its request off for a few cycles each time the task runs
+            // (D0en hold-off timers): otherwise the task is dispatched
+            // again on the request it is already serving and stores a
+            // short quadword (EDPackets BadInCount).
+            self.in_enable && !(self.in_holding && self.clock < self.in_hold) && (self.rx_fifo.len() >= 4 || self.rx_ended)
         } else {
             // A wakeup change reaches the processor at least three
             // instructions late (Hardware Manual 6.2, "Wakeup Latency"), so
@@ -390,8 +414,30 @@ impl Controller for Ether3 {
         self.status = 0;
     }
 
+    fn sync(&mut self, now: u64) {
+        // Pending word times are all later than this (the backplane ticks
+        // the board whenever one falls due), so this only brings the time
+        // that new transfers are scheduled from up to date.
+        self.now = now;
+        self.clock = now;
+    }
+
+    fn task_run(&mut self, unit: usize) {
+        if unit == 1 {
+            self.in_holding = true;
+            self.in_hold = self.clock + HOLD_NS;
+        }
+    }
+
+    fn task_left(&mut self, unit: usize) {
+        if unit == 1 {
+            self.in_holding = false;
+        }
+    }
+
     fn tick(&mut self, now: u64) {
         self.now = now;
+        self.clock = now;
         self.step_transmit(now);
         while let Some(f) = self.node.poll(now) {
             if self.rx_queue.len() < 64 {
@@ -404,7 +450,8 @@ impl Controller for Ether3 {
     }
 
     fn next_event(&self) -> u64 {
-        self.rx_next_word.min(self.tx_next_word).min(self.node.next_event()).min(if self.rx_queue.is_empty() { u64::MAX } else { self.now + WORD_NS })
+        let hold = if self.in_holding && self.in_hold > self.clock { self.in_hold } else { u64::MAX };
+        hold.min(self.rx_next_word).min(self.tx_next_word).min(self.node.next_event()).min(if self.rx_queue.is_empty() { u64::MAX } else { self.now + WORD_NS })
     }
 }
 
