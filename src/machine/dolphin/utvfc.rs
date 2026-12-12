@@ -107,6 +107,14 @@ pub struct Utvfc {
     buttons_sent: u16,
     mouse_dx: i32,
     mouse_dy: i32,
+    /// Motion already sent this field: Pilot's microcode sums every mouse
+    /// message of a field into one excess-128 byte pair, and the keyboard
+    /// microcomputer never sends more than about +/-91 per field.
+    field_dx: i32,
+    field_dy: i32,
+    /// When the keyboard microcomputer last rebroadcast its state (it
+    /// resends KB0-3 and the buttons about 15 times a second).
+    last_rebroadcast: u64,
     boot_button: bool,
 }
 
@@ -145,6 +153,9 @@ impl Utvfc {
             buttons_sent: 0xffff,
             mouse_dx: 0,
             mouse_dy: 0,
+            field_dx: 0,
+            field_dy: 0,
+            last_rebroadcast: 0,
             boot_button: false,
         }
     }
@@ -212,10 +223,12 @@ impl Utvfc {
         self.creg = v;
         // With the oscillator stopped, ClrNC resets the Gray-code clock
         // divider and IncNC steps it; four steps make one NClk.
-        if v & CLR_NC != 0 && !self.running() {
+        // D0utvfc p.16: the divider is clocked by ClkCR&IncNC | AllowWU&Osc
+        // and ClrNC resets it, neither gated by AllowWU.
+        if v & CLR_NC != 0 {
             self.nclk_count = 0;
         }
-        if v & INC_NC != 0 && !self.running() {
+        if v & INC_NC != 0 {
             self.nclk_count += nclks;
             while self.nclk_count >= 4 {
                 self.nclk_count -= 4;
@@ -223,18 +236,20 @@ impl Utvfc {
             }
         }
         if (old ^ v) & ALLOW_WU != 0 {
+            // AllowWU' clears the wakeup flip-flop (p.3, manual 7.2.3).
+            if v & ALLOW_WU == 0 {
+                self.wake = false;
+            }
             self.reschedule();
         }
     }
 
     fn put_nibbles(&mut self, w: u16) {
-        if self.force_iar {
-            self.iar = self.start >> 2;
-        }
         for k in 0..4 {
             self.bufs[self.wbuf][4 * self.iar as usize + k] = ((w >> (12 - 4 * k)) & 0xf) as u8;
         }
-        self.iar = if self.iar == 63 { self.start >> 2 } else { self.iar + 1 };
+        // ForceIARLoad' loads the IAR from Start after the write.
+        self.iar = if self.force_iar || self.iar == 63 { self.start >> 2 } else { self.iar + 1 };
     }
 
     fn vertical_sync(&mut self) {
@@ -242,6 +257,8 @@ impl Utvfc {
         self.odd_offset = if self.sync_cr & ODD_FLD == 0 { 1 } else { 0 };
         self.vis = 0;
         self.vs = true;
+        self.field_dx = 0;
+        self.field_dy = 0;
         if self.odd_offset == 0 {
             self.fb.frames += 1;
         }
@@ -335,6 +352,13 @@ impl Utvfc {
         if self.boot_button && self.tx.is_empty() {
             return true;
         }
+        if self.now >= self.last_rebroadcast + 65_000_000 {
+            self.last_rebroadcast = self.now;
+            for w in 0..4 {
+                self.kb_sent[w] = !self.kb[w];
+            }
+            self.buttons_sent = !self.buttons;
+        }
         if self.tx.is_empty() {
             for w in 0..4 {
                 if self.kb[w] != self.kb_sent[w] {
@@ -349,11 +373,16 @@ impl Utvfc {
             self.send(5, self.buttons);
         }
         if self.tx.is_empty() && (self.mouse_dx != 0 || self.mouse_dy != 0) {
-            let dx = self.mouse_dx.clamp(-127, 127);
-            let dy = self.mouse_dy.clamp(-127, 127);
-            self.mouse_dx -= dx;
-            self.mouse_dy -= dy;
-            self.send(6, (((dx + 128) as u16) << 8) | (dy + 128) as u16);
+            const MAX: i32 = 90;
+            let dx = self.mouse_dx.clamp(-MAX - self.field_dx, MAX - self.field_dx);
+            let dy = self.mouse_dy.clamp(-MAX - self.field_dy, MAX - self.field_dy);
+            if dx != 0 || dy != 0 {
+                self.mouse_dx -= dx;
+                self.mouse_dy -= dy;
+                self.field_dx += dx;
+                self.field_dy += dy;
+                self.send(6, (((dx + 128) as u16) << 8) | (dy + 128) as u16);
+            }
         }
         self.tx.pop_front().unwrap_or(false)
     }
@@ -427,8 +456,9 @@ impl Controller for Utvfc {
         0o1000 | (self.term.rate() << 3) | 0o5
     }
 
-    fn input(&mut self, _unit: usize, _reg: u8) -> u16 {
-        0
+    fn input(&mut self, unit: usize, _reg: u8) -> u16 {
+        // Manual 7.2.7: every input register reads the controller ID.
+        self.id(unit)
     }
 
     fn output(&mut self, _unit: usize, reg: u8, v: u16) {
