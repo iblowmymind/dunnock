@@ -15,6 +15,7 @@ pub mod ether3;
 pub mod mem;
 pub mod pupftp;
 pub mod rdc;
+pub mod tms1000;
 pub mod microcode;
 pub mod utvfc;
 
@@ -270,6 +271,8 @@ pub struct Dolphin {
     cycle_ps: u64,
     /// KB0 handed to Initial at power-on (see Settings::boot_keys).
     pub boot_keys: Option<u16>,
+    /// The misc board's time-of-day and power controller.
+    pub tms: tms1000::Tms1000,
 }
 
 /// The settings of the [dolphin] configuration section.
@@ -381,6 +384,7 @@ impl Dolphin {
             fb: Framebuffer::new(1024, 808),
             now_ns: 0,
             now_ps: 0,
+            tms: tms1000::Tms1000::default(),
             cycle_ps: CYCLE_NS * 1000,
             boot_keys: None,
         };
@@ -434,6 +438,28 @@ impl Dolphin {
         self.now_ps += c * self.cycle_ps;
         self.now_ns = self.now_ps / 1000;
         self.bus.advance(self.now_ns);
+        // The TMS1000's SetTime input is RS232 output bit 0o20; its output
+        // is the TimeOut branch condition. Its alarm turns the D0 on.
+        if self.tms.tick(self.now_ns, self.cpu.rs232_out & 0o20 != 0, self.cpu.powered) {
+            self.cpu.boot(cpu::BootReason::Power, &mut self.bus);
+        }
+        self.cpu.tod_line = self.tms.line;
+    }
+
+    /// Let `ns` of emulated time pass with the processor stopped (halted by
+    /// Midas at a breakpoint, or an operator waiting): the controllers and
+    /// the TMS1000 keep running.
+    pub fn wait_halted(&mut self, ns: u64) {
+        let target = self.now_ns + ns;
+        while self.now_ns < target {
+            self.now_ns += 1000;
+            self.now_ps = self.now_ns * 1000;
+            self.bus.advance(self.now_ns);
+            if self.tms.tick(self.now_ns, self.cpu.rs232_out & 0o20 != 0, self.cpu.powered) {
+                self.cpu.boot(cpu::BootReason::Power, &mut self.bus);
+            }
+            self.cpu.tod_line = self.tms.line;
+        }
     }
 
     /// Run microinstructions until `ns` of emulated time have passed.
@@ -469,7 +495,7 @@ impl Machine for Dolphin {
     }
     fn mp_code(&self) -> Option<u16> {
         if self.cpu.powered {
-            Some(self.cpu.mpanel)
+            Some(self.cpu.mp_display())
         } else {
             None
         }
@@ -485,7 +511,7 @@ impl Machine for Dolphin {
         }
     }
     fn status(&self) -> String {
-        format!("MP {:04}", self.cpu.mpanel)
+        format!("MP {:04}", self.cpu.mp_display())
     }
     fn reset(&mut self) {
         self.cpu.boot(BootReason::Panel, &mut self.bus);
@@ -1198,7 +1224,10 @@ mod trace_tests {
         // the refresh timer task (16) and leaves task 17 waiting for a
         // Midas command at NextCom (7404).
         let kpath = std::path::Path::new(&path).with_file_name("kernel.MB");
-        if std::env::var_os("D0NOKERNEL").is_none() && kpath.exists() {
+        let load_kernel = |d: &mut super::Dolphin| {
+            if std::env::var_os("D0NOKERNEL").is_some() || !kpath.exists() {
+                return;
+            }
             let k = crate::machine::dolphin::microcode::parse_mb(&std::fs::read(&kpath).unwrap()).unwrap();
             for &(a, w) in &k.im {
                 d.cpu.write_cs(a as usize, w);
@@ -1220,7 +1249,19 @@ mod trace_tests {
             // The Go overlay hands the processor to task 0 at the start address.
             d.cpu.tpc[15] = 0o7404;
             d.cpu.ctask = 0;
-        }
+        };
+        load_kernel(&mut d);
+        // D0DIAGWAIT=LABEL=seconds,...: an operator waits that long at the
+        // breakpoint (EDTMP's Wait1min); the TMS1000 keeps counting.
+        let waits: Vec<(String, u64)> = std::env::var("D0DIAGWAIT")
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|kv| kv.split_once('=').map(|(k, v)| (k.to_ascii_uppercase(), v.parse().unwrap())))
+            .collect();
+        // D0DIAGRESTART=LABEL: when the program turns the D0 off, wait for
+        // the TMS1000 alarm to turn it on, then Boot, load the program again
+        // and start it there (EDTMP2.midas starts EDTMP at D0POWERON).
+        let restart = std::env::var("D0DIAGRESTART").ok();
         // D0DIAG is a ';'-separated chain, each "file.MB[?SYM=val,...][@STOPLABEL]",
         // run in order as a Midas command file would (e.g. EDMEMEX sizes
         // memory for EDMEMABORT).  Each runs from GO to a breakpoint.
@@ -1278,6 +1319,29 @@ mod trace_tests {
             loop {
                 d.step();
                 n += 1;
+                if !d.cpu.powered {
+                    if let Some(r) = &restart {
+                        let t0 = d.now_ns;
+                        while !d.cpu.powered {
+                            d.wait_halted(1_000_000);
+                            assert!(d.now_ns - t0 < 600_000_000_000, "the D0 stayed off");
+                        }
+                        eprintln!("{file_name}: powered off; the TMS1000 alarm turned it on after {} ms", (d.now_ns - t0) / 1_000_000);
+                        load_kernel(&mut d);
+                        for &(a, w) in &mb.im {
+                            d.cpu.write_cs(a as usize, w);
+                        }
+                        for &(a, v) in &mb.rm {
+                            d.cpu.rm[a as usize & 0xff] = v;
+                        }
+                        let ra = im_sym(r).unwrap_or_else(|| panic!("no label {r}"));
+                        d.cpu.ctask = 0;
+                        d.cpu.next = ra;
+                        d.cpu.tpc[0] = ra;
+                        d.cpu.page = (ra >> 8) as u8;
+                        continue;
+                    }
+                }
                 let a = d.cpu.next & 0xfff;
                 // The Midas Go overlay's BPEntry (d0go.mc, 7505): a fault
                 // with Parity # 0 goes to the user's fault handler at 120
@@ -1298,7 +1362,11 @@ mod trace_tests {
                 if bps.contains(&a) && skip_bp != Some(a) {
                     let nm = name_of(a);
                     if stop_addr.is_some() && stop_addr != Some(a) {
-                        eprintln!("{file_name}: passing breakpoint {a:o} {nm} after {n}");
+                        eprintln!("{file_name}: passing breakpoint {a:o} {nm} after {n}, MP {:04}", d.cpu.mp_display());
+                        if let Some(&(_, secs)) = waits.iter().find(|(w, _)| nm.to_ascii_uppercase().split('/').any(|x| x == w)) {
+                            eprintln!("{file_name}: operator waits {secs} s");
+                            d.wait_halted(secs * 1_000_000_000);
+                        }
                         skip_bp = Some(a);
                         continue;
                     }

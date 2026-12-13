@@ -472,6 +472,20 @@ impl Cpu {
         self.rs232_out = 0;
     }
 
+    /// What the maintenance panel shows: the MP register, except that the
+    /// panel logic shows 8880 while a control store (IMX) parity error is
+    /// latched and 8808 for an RM parity error (MPCodes, "Dolphin Booting
+    /// and Maintenance Panel Codes"; EDTMP's Disp8880 check).
+    pub fn mp_display(&self) -> u16 {
+        if self.parity & PAR_CSPARITY != 0 {
+            8880
+        } else if self.parity & PAR_RPARITY != 0 {
+            8808
+        } else {
+            self.mpanel
+        }
+    }
+
     pub fn power_off(&mut self) {
         self.powered = false;
     }

@@ -48,7 +48,7 @@ choose what is mounted:
 | Smalltalk-80, 1100 Customer Version 3 (15-Nov-82) | Under Alto emulation: loads its microcode, boots the image to the full-width desktop, browses classes and method source, and compiles and evaluates expressions (`30 factorial printIt` gives the right 33-digit answer). |
 | Cedar 5.2 (BasicCedar, Murray set), via CedarNetExec 6.0c | Boots and initializes the VM, storage, file and communication layers (MP 845 to 870), then looks for a `BasicLoadees` command file it cannot find: the 5.3 loadees and `.bcd` files are not set up (open). The Murray set's `CedarOthelloD0` stops with MP 823 because its boot file is version 101 and its germ wants 102; the files themselves don't match. |
 | Alto boot files from the NetExec | AstroRoids, Invaders, Galaxian, MazeWar, Reversi, PinBall, PPong (Polish Pong), MissileCommand, Calculator, Chat, CopyDisk, DiEx, DMT, CRTTest, KeyTest, EtherWatch, Messenger, Neptune, NewOs, Scavenger, ShowAIS and What all start. |
-| EDmicroDiagnostics (Rev 1.1) | EDALU, EDTimex, EDCym, EDRMex, EDTNF, EDTask, EDMemEx, EDMemAbort, EDField, EDCSex, EDSmallMem, EDBitBlt and EDPackets pass. |
+| EDmicroDiagnostics (Rev 1.1) | EDALU, EDTimex, EDCym, EDRMex, EDTNF, EDTask, EDMemEx, EDMemAbort, EDField, EDCSex, EDSmallMem, EDBitBlt, EDPackets and EDTMP pass. (EDRDCD and EDUTVFC1 are in the archive only as source.) |
 
 ## Interlisp-D
 
@@ -199,3 +199,19 @@ refresh, then loads the test and starts it at `GO`. `D0DIAG` names the
 `.MB` file, optional RM symbol settings and a stop label, for example
 `D0DIAG='edfield.MB@PASSED-EDFIELD-TEST'`. The stop labels are the ones the
 Midas `*Log.midas` scripts test for.
+
+EDTMP tests the TMS1000 time-of-day and power controller and the
+maintenance panel, and needs an operator. Run it as its Midas files do:
+
+```
+D0DIAG='edtmp.MB@PASSED-EDTMP-TEST' D0DIAGWAIT=WAIT1MIN=61 \
+D0DIAGRESTART=D0POWERON $B microdiag --ignored --nocapture
+```
+
+`D0DIAGWAIT` lets the operator wait 61 seconds at the `Wait1min` breakpoint
+while the TMS1000 keeps counting. The test then sets an alarm and turns the
+D0 off; the TMS1000 turns it back on a minute later, and `D0DIAGRESTART`
+does what `EDTMP2.midas` does (Boot, load EDTMP, start at `D0POWERON`). The
+TMS1000 model follows the protocol in EDTMP's own comments. Its firmware is
+not in the archives.
+
