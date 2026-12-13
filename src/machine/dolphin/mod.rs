@@ -643,7 +643,8 @@ mod trace_tests {
                         let base = std::path::Path::new(f).file_name().unwrap().to_string_lossy().to_string();
                         let name = base.strip_suffix(".1").unwrap_or(&base);
                         pack.add_file(name, &std::fs::read(f).unwrap()).unwrap();
-                        eprintln!("added {name} ({} extents)", pack.extents(name).unwrap());
+                        let ch = pack.chain(&pack.lookup(name).unwrap().unwrap().fp).unwrap();
+                        eprintln!("added {name} ({} extents, pages {}..={})", pack.extents(name).unwrap(), ch[0], ch[ch.len() - 1]);
                     }
                     eprintln!("free pages: {}", pack.free_pages().unwrap());
                 }

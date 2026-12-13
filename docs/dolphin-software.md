@@ -50,6 +50,14 @@ choose what is mounted:
 | Alto boot files from the NetExec | AstroRoids, Invaders, Galaxian, MazeWar, Reversi, PinBall, PPong (Polish Pong), MissileCommand, Calculator, Chat, CopyDisk, DiEx, DMT, CRTTest, KeyTest, EtherWatch, Messenger, Neptune, NewOs, Scavenger, ShowAIS and What all start; FTP and Fly start with an Alto disk mounted. Clock, Kal, Pool, StarWars and Trek stop in TeleSwat with or without one (still open; they will be compared on the Alto). |
 | EDmicroDiagnostics (Rev 1.1) | EDALU, EDTimex, EDCym, EDRMex, EDTNF, EDTask, EDMemEx, EDMemAbort, EDField, EDCSex, EDSmallMem, EDBitBlt, EDPackets and EDTMP pass. (EDRDCD and EDUTVFC1 are in the archive only as source.) |
 
+Retest after the hardware audit (13-Dec-26): Othello 11.0i Create Physical
+Volume (three logical volumes, label sweep, List Logical Volumes), Alto Mesa
+6 (compiles `charIOPack`), Smalltalk-80, Interlisp-D Chorus, Carol 9.6 and
+Harmony pass again. The other Lisp releases are being rerun.
+
+The Dorado hardware notes gathered for the next emulator are in
+[`dorado/`](dorado/): processor, memory and IFU, I/O and boot.
+
 ## Interlisp-D
 
 Each Lisp release is an Alto-emulator program (`Lisp.run`), its Lisp
@@ -101,7 +109,10 @@ the middle button gives the text menu (`printIt`, `doIt`, `accept` and so on).
 `D0ALTODEL` deletes files from the Alto pack, and `D0ALTOLS` lists its
 files with their sizes in pages. Keeping only a minimal file set
 (`D0ALTOKEEP`) is not enough for Smalltalk: its interpreter stops in Swat
-with an unrecoverable disk error at address 0.
+with an unrecoverable disk error at address 0 (check error, command 120).
+This happens only when the space the interpreter allocates comes from pages
+that `D0ALTOKEEP` freed. If a filler file occupies those pages, Smalltalk
+starts, with the image in the same place. The cause is still open.
 
 ![Smalltalk-80 on the Dolphin](img/img-d0-smalltalk80.png)
 
