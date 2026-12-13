@@ -125,9 +125,10 @@ impl Ifu {
         let mut fault = false;
         let mut ready = now;
         let mut op = self.byte(mem, pc, now, &mut fault, &mut ready);
+        // BrkIns replaces the first opcode actually loaded into J (HM 4084-4091);
+        // `dispatch` clears brk_pending only once the opcode is taken.
         if self.brk_pending {
             op = self.brkins;
-            self.brk_pending = false;
         }
         let idx = ((self.insset as usize) << 8) | op as usize;
         let lh = self.ifum_lh[idx];
@@ -197,6 +198,7 @@ impl Ifu {
         if now < ready {
             return Dispatch::Trap(self.trap_base(0o34), None);
         }
+        self.brk_pending = false;
         if self.resched_pending {
             self.pcx = d.pc;
             return Dispatch::Trap(self.trap_base(0o14), Some(d));

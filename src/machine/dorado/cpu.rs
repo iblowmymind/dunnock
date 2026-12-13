@@ -593,7 +593,8 @@ impl Cpu {
                         !atten0
                     }
                 }
-                _ => s.bc[t].ovf,
+                // FF 067 tests Overflow' (D1Lang: ~OVERFLOW'), like 062 tests Carry'.
+                _ => !s.bc[t].ovf,
             }
         };
         let ffbc = ff_cond.map(|c| cond(c, self)).unwrap_or(false);
@@ -805,8 +806,15 @@ impl Cpu {
                 self.output(tioa, b);
             }
             0o037 => self.membase[t] ^= 1,
-            0o070 => self.disp[t] = b & 0xFF,
-            0o071 => self.disp[t] = b & 7,
+            // The B dispatches also load Link from B (HM 1893-1895).
+            0o070 => {
+                self.disp[t] = b & 0xFF;
+                link_load = Some(b);
+            }
+            0o071 => {
+                self.disp[t] = b & 7;
+                link_load = Some(b);
+            }
             0o072 => self.disp[t] = q0 & 2,
             0o073 => self.q = b,
             0o100 => self.ifu.pcf(b, now),
