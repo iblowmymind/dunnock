@@ -52,6 +52,11 @@ impl Devices {
         self.display.wakeups() | self.disk.wakeups() | self.ether.wakeups()
     }
 
+    /// Hardware reset (boot).
+    pub fn reset(&mut self) {
+        self.disk.reset();
+    }
+
     /// The task switch selected `task`.
     pub fn task_started(&mut self, task: u8) {
         self.display.task_started(task);

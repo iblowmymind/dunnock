@@ -101,6 +101,9 @@ pub struct Cpu {
     pub cycle: u64,
     /// Ring of recently executed (task, bank, address), for debugging.
     pub trace: Vec<(u8, u8, u16)>,
+    /// Debug: memory addresses whose writes are logged into `watch_log`.
+    pub watch: Vec<u32>,
+    pub watch_log: Vec<String>,
     trace_pos: usize,
     pub dev: Devices,
 }
@@ -145,6 +148,8 @@ impl Cpu {
             bank: [0; 16],
             cycle: 0,
             trace: vec![(0, 0, 0); 64],
+            watch: Vec::new(),
+            watch_log: Vec::new(),
             trace_pos: 0,
             dev,
         };
@@ -170,6 +175,7 @@ impl Cpu {
         self.wrtram_pending = None;
         self.swmode_pending = false;
         self.mem_ref = MemRef::default();
+        self.dev.reset();
     }
 
     fn fetch(&self, (bank, a): (u8, u16)) -> Micro {
@@ -221,6 +227,9 @@ impl Cpu {
             }
             self.dev.io_write(a, v, self.cycle);
             return;
+        }
+        if !self.watch.is_empty() && self.watch.contains(&p) && self.mem[p as usize] != v && self.watch_log.len() < 400 {
+            self.watch_log.push(format!("cyc {} task {} upc {:o} pc {:o} [{:o}] {:o} -> {:o}", self.cycle, self.mir_task, self.mir_addr.1, self.r[6], p, self.mem[p as usize], v));
         }
         self.mem[p as usize] = v;
     }
