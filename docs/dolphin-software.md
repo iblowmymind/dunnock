@@ -66,11 +66,16 @@ from the Mesa 6 basic disk and adds the release's files:
 
 ```
 D0BOOTFILE=InitialAltoD0.eb D0ALTODISK=Mesa6-14.bfs D0TERM=lf D0CARDS=128,128,128,128 \
+D0ALTOKEEP=Sys.Boot,Executive.Run,Swat,Swatee,Sys.Errors,SysFont.al,User.cm,Ftp.Run,Com.cm,Rem.cm \
 D0ALTOADD=Lisp.run,DolphinLispMC.eb,AltoD0MC.eb D0ALTOVMEM=max \
 D0FTPDIR=<dir holding LISP.SYSOUT> D0TYPE='38000:lisp {DUNNOCK}<LISP>LISP.SYSOUT|' \
 D0STEPS=4300000000 $B mp_history --ignored --nocapture
 ```
 
+Use the release's own `AltoD0MC.eb`. `D0ALTOKEEP` trims the Mesa 6 pack
+so that `Lisp.VirtualMem` gets about 8000 pages. A run on the full pack
+(under 2000 pages) with the staged `AltoD0MC.eb` stops in Swat with
+"Trap instruction 67404".
 The sysout is fetched from the emulated file server. A run takes about 425
 emulated seconds to reach "Please enter name of system init file".
 
