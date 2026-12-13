@@ -833,6 +833,8 @@ impl Settings {
                 }
                 if preset.cedar_install() {
                     widgets::hint(ui, "Enable Share folders over Pup FTP for installation. The command adds the installer fonts to CedarFonts.");
+                } else if preset.id == "1100-klamath" {
+                    widgets::hint(ui, "Enable Pup boot and Share folders over Pup FTP. Choose alphamesa-ether (BS V) for the September Othello installer.");
                 }
             });
         }

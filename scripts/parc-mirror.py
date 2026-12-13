@@ -345,6 +345,10 @@ def preset_files(preset):
                       "[_CD8_]<dorado>bootstrap.dm!20>Initial.mb"])
     if preset == "1100-alto":
         files.append("[Cyan]<D0>Klamath>InitialAltoD0.eb")
+    if preset == "1100-klamath":
+        # Othello installs the disk versions over FTP after the AlphaMesa boot.
+        files.extend("[_CD8_]<portola>Klamath>" + name for name in
+                     ("D0.germ", "InitialPilotD0.eb", "CoPilotD0.boot", "TajoD0.boot"))
     for path in files:
         if path.startswith("<"):
             print(f"Supply separately from your media: {path}", file=sys.stderr)

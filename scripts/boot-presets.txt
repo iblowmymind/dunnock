@@ -35,6 +35,15 @@ pup 3421 [_CD8_]<portola>Klamath>PilotD0.eb
 pup 4010 [Cyan]<D0>Klamath>D0.eg
 pup 4011 [Cyan]<D0>Klamath>OthelloD0.pb
 
+1100-klamath Klamath 11.0 / AlphaMesa (September 1984)
+pup 3400 [Cyan]<D0>Klamath>Initial.eb
+pup 3411 [IO]<Murray>AltoD0.eb
+pup 10 [IO]<Murray>NetExec.boot
+pup 3421 [_CD8_]<portola>Klamath>PilotD0.eb
+pup 43001 [IO]<Murray>AlphaMesaPilotD0.eb
+pup 43002 [IO]<Murray>AlphaMesaD0.eg
+pup 43003 [IO]<Murray>AlphaMesaOthelloD0.pb
+
 1100-cedar52 Cedar 5.2
 pup 3400 [Cyan]<D0>Klamath>Initial.eb
 pup 3411 [IO]<Murray>AltoD0.eb

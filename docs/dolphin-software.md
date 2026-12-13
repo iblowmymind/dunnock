@@ -11,7 +11,8 @@ and expand the matching entry under Connectivity → Pup File server.
 Enable the listed volumes, including `[Cyan]<D0>`, `[IO]<Murray>`
 and `[Indigo]<PupGateway>`. Pilot also needs `[_CD8_]<portola>`. Use `1100-alto` for Alto or Lisp
 (including the InitialAltoD0 file for disk imports), `1100-pilot` for
-Othello or `1100-cedar52` for BasicCedar. Select Local network services,
+April Othello, `1100-klamath` for September Tajo and CoPilot, or
+`1100-cedar52` for BasicCedar. Select Local network services,
 enable Pup boot and add the matching preset under Boot server.
 At BCPL Net Executive use `NetCedar` for Cedar Net Executive.
 
@@ -178,16 +179,20 @@ world.
 
 ## Pilot (Othello, Tajo, CoPilot)
 
-Othello is booted over the Ethernet (`D0BOOT=pilot-ether`). The boot server
-gives it the germ (BFN 4010) and Othello (BFN 4011) from `D0ROMDIR/boot`.
-To use the Sep-84 Portola Klamath release, put its `D0.germ` and
-`OthelloD0.boot` there, each behind a 512-byte header, and serve
-`TajoD0.boot`, `CoPilotD0.boot` and `D0.germ` from a share of `D0FTPDIR`
-(below, one named `BOOT`).
+For the September 1984 release, run
+`python3 scripts/parc-mirror.py -o archive --preset 1100-klamath`.
+Choose **Klamath 11.0 / AlphaMesa (September 1984)** under both Pup File
+server and Boot server. Enable the four volumes above, Pup boot and Pup FTP.
+Start a blank SA4000 with six 96K boards and **alphamesa-ether** (BS V).
+Initial loads Pilot, the germ and Othello from Murray (43001–43003 octal).
+The last two files include the Ethernet header. Their payloads match the
+Portola disk files byte for byte. Check for **Othello 11.0 of 30-Sep-84**
+before labelling the disk. The older **Pilot / Othello 11** preset with
+`pilot-ether` starts April's 11.0i.
 
 In Othello:
 
-1. `Online`, drive `RD0`.
+1. `Online`, drive `RD0`. Press Ctrl-P at `NeedsScavenging` on the blank disk.
 2. `Create Physical Volume`: name `Pilot`, three logical volumes: Othello
    (3000 pages, debugger), Tajo (26000, normal), CoPilot (the rest,
    debugger); no Alto volume, no diagnostic cylinder. The label sweep over
@@ -195,16 +200,17 @@ In Othello:
    a while after it.
 3. `Open` any host (the emulated server answers every name), then
    `Fetch Boot File` into Tajo and CoPilot, and `Germ Fetch` the matching
-   germ into each. File names carry the share's directory, as
-   `<BOOT>TajoD0.boot`: Othello sends the name as typed.
-4. For September Klamath, fetch that release's `InitialPilotD0.eb` and
-   `PilotD0.eb` and use `Set Physical Volume Boot Files` for Tajo.
-   The stock Pilot preset serves April Othello 11.0i. Use the September
-   11.0 Othello and germ for this installation.
+   germ into each. Use `<portola>Klamath>TajoD0.boot`,
+   `<portola>Klamath>CoPilotD0.boot` and `<portola>Klamath>D0.germ`.
+   Use Tajo's germ for the physical volume.
+4. Fetch `<portola>Klamath>InitialPilotD0.eb` into RD0 and
+   `<portola>Klamath>PilotD0.eb` into both volumes. Use Tajo's Pilot
+   microcode for the physical volume. Set Physical Volume Boot Files
+   from Tajo, selecting the boot file, Pilot microcode and germ.
 5. `Boot`, logical volume `CoPilot`. The first boot creates the debugger
    and debuggee outload files and switches to Tajo. Keep the same memory
    size on subsequent boots. A 512K outload can halt at MP 200 on a 576K machine.
-6. Cold boot with `pilot-disk`. In Tajo, choose **Exec Ops → CoPilot → GO**.
+6. Cold boot with `pilot-disk` and Pup boot enabled. In Tajo, choose **Exec Ops → CoPilot → GO**.
    When CoPilot asks `You called?`, type `P` and Return to resume Tajo.
 
 In Sep-84 Othello, Backspace aborts the command being typed.
