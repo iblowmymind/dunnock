@@ -512,6 +512,9 @@ const EFTP_TURNAROUND_NS: u64 = 10_000_000;
 /// Retransmission interval for unacknowledged EFTP packets.
 const EFTP_RETRY_NS: u64 = 1_000_000_000;
 const MISC_SOCKET: u16 = 4;
+/// Gateway information socket, and the Pup network number of the wire.
+const GATEWAY_SOCKET: u16 = 2;
+const PUP_NET: u16 = 1;
 /// 3 Mb Ethernet type of a Breath of Life packet.
 const BREATH_OF_LIFE: u16 = 0o602;
 /// Interval between Breath of Life packets.
@@ -633,6 +636,29 @@ impl BootServer {
         };
         let mut f = self.pup(from, socket, MISC_SOCKET, rtype, id, &data);
         f[2] = (len + 22) as u16;
+        self.pending.push_back((now + 2_000_000, f, false));
+        true
+    }
+
+    /// Answer a Gateway Information Request (200b to socket 2), as a Pup
+    /// gateway does: the reply (201b) comes from this network's number, which
+    /// is how a host learns its Pup network (Cedar's FindPupAddress, MP 861),
+    /// and carries the routing table: one entry per network, of target net,
+    /// gateway net, gateway host and hop count (Pup Gateway Information
+    /// Protocol).  The emulated wire is the only network.
+    fn gateway_receive(&mut self, frame: &[u16], now: u64) -> bool {
+        if frame[3] & 0xff != 0o200 || frame[7] != 0 || frame[8] != GATEWAY_SOCKET {
+            return false;
+        }
+        let from = frame[0] as u8;
+        let socket = [frame[10], frame[11]];
+        let id = [frame[4], frame[5]];
+        let entry = [PUP_NET << 8 | PUP_NET, (self.host as u16) << 8];
+        let mut f = self.pup(from, socket, GATEWAY_SOCKET, 0o201, id, &entry);
+        // Addressed as the request was (net 0: the requester does not know
+        // its network yet); the source port names this network.
+        f[9] = PUP_NET << 8 | self.host as u16;
+        self.log.push(format!("gateway information request from {from:o}"));
         self.pending.push_back((now + 2_000_000, f, false));
         true
     }
@@ -850,7 +876,7 @@ impl Ether3Node for BootServer {
                 return;
             }
         }
-        if self.misc_receive(frame, now) {
+        if self.misc_receive(frame, now) || self.gateway_receive(frame, now) {
             return;
         }
         if frame[3] & 0xff != MICROCODE_REQUEST {

@@ -41,6 +41,9 @@ Diablo addresses to Trident sectors is AltoDiabloDisk.mc's.
 | Interlisp-D Koto (7-Feb-86), DoradoLispMC | Boots to the Interlisp-D Executive; `(EXPT 2 40)` = 1099511627776. |
 | Interlisp-D Lyric (Xerox Lisp 27-Apr-87), DoradoLispMC with Koto's Lisp.run | Boots to the Exec (XCL); `(reduce (function +) (list 1 2 3 4 5))` = 15. |
 | Smalltalk-76 (XM Smalltalk, `xmsmall.boot`), DSemu microcode (`SmalltalkDorado.eb`, 1981) | The Alto Executive/12 boots under DSemu; `Bootfrom xmsmall.boot` brings up Top View, the Classes browser and a UserView workspace. Expressions typed in Top View and ended with DOIT (the Alto LF key, F4 on the host) evaluate: `3+4` = 7, `30 factorial` = 265252859812191058636308480000000. |
+| Cedar Net Executive 6.0c (from the Alto NetExec, `CedarNetExec`) | Runs; `?` lists its commands and the boot server's files. |
+| Cedar 6.1 BasicCedar (`BasicCedarDorado.boot`, germ 6.1.6, `CedarDorado.eb!6`), ether-booted by CedarNetExec's `Cedar` command | The germ loads the boot file (MP 812), Cedar initializes the Mesa runtime and file layers (845, 860) and gets its Pup network from the gateway information reply, then turns the display off with no Pilot volume on the disk (open). Needs the DispM board (`D1DISPM=true`) for the 60 Hz process tick. |
+| Murray set Cedar 5.2 (`BasicCedarDorado.pb`) and `CedarOthelloDorado.pb` | 5.2 drops into the germ's teledebug server (MP 815); Othello stops with MP 823 (boot file version 101, germ 102), as `CedarOthelloD0` does on the Dolphin. |
 
 Only Fugue.6, Harmony, Koto and Lyric have Dorado Lisp microcode
 (`DoradoLispMC.eb`) in the archives; Chorus, Carol, Fugue 4/5 and
@@ -113,6 +116,22 @@ D1MC=SmalltalkDorado.eb $B --ignored dorado_session --nocapture
 disk images. Keys go to the view under the cursor; DOIT is the Alto LF key.
 
 ![Smalltalk-76 on the Dorado](img/img-d1-smalltalk76.png)
+
+## Cedar
+
+Cedar is booted the way the Dorado booting memo (DoradoBooting, Jan-84)
+describes for Ethernet booting: the Alto NetExec (Backspace and `'` held
+with the boot button), then `CedarNetExec`, then `Cedar`. The boot server
+serves the germ as boot file 45102 and the Cedar boot file as 45103, each
+behind a 512-byte header; for Cedar 6.1 put germ 6.1.6 and
+`BasicCedarDorado.boot` there, and `CedarDorado.eb!6` as 3113. The boot
+server answers Pup gateway information requests (socket 2), which is how
+Cedar learns its network number (MP 861).
+
+```
+D1BOOTDIR=<boot dir> D1CTL=<dir> D1DISK=Mesa6.bfs D1MW=4 D1MONITOR=lf D1DISPM=true \
+$B --ignored dorado_session --nocapture
+```
 
 ## Headless sessions
 

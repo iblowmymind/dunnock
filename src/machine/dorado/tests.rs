@@ -146,6 +146,9 @@ fn dorado_session() {
     if let Ok(m) = std::env::var("D1MONITOR") {
         cfg.options.insert("dorado.monitor".into(), m);
     }
+    if let Ok(v) = std::env::var("D1DISPM") {
+        cfg.options.insert("dorado.dispm".into(), v);
+    }
     if let Ok(st) = std::env::var("D1START") {
         cfg.options.insert("dorado.start".into(), st);
     }
