@@ -29,7 +29,6 @@ pub fn queue_text(q: &mut VecDeque<(u64, Key, bool)>, mut t: u64, text: &str, ms
         }
         let Some((k, shift)) = (match c {
             '|' => Some((Key::Return, false)),
-            '←' => Some((Key::Backquote, false)),
             _ => Key::from_char(c),
         }) else {
             continue;

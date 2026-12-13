@@ -335,6 +335,8 @@ impl Dandelion {
         use Key::*;
         Some(match key {
             Backspace => "BACK\nSPACE",
+            // Cedar 6.1 TerminalDefs.Arrow (61) and TIPMatcher.AsciiAction.
+            Backquote => "`\n←",
             Return | KpEnter => "RETURN",
             LShift | RShift => "SHIFT",
             CapsLock => "LOCK",

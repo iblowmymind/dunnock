@@ -34,7 +34,7 @@ impl Key {
             "0" => Num0, "1" => Num1, "2" => Num2, "3" => Num3, "4" => Num4,
             "5" => Num5, "6" => Num6, "7" => Num7, "8" => Num8, "9" => Num9,
             "-" | "MINUS" => Minus, "=" | "EQUALS" => Equals, "[" => LBracket, "]" => RBracket,
-            ";" => Semicolon, "'" => Quote, "`" => Backquote, "\\" => Backslash,
+            ";" => Semicolon, "'" => Quote, "`" | "←" | "BACKQUOTE" => Backquote, "\\" => Backslash,
             "," => Comma, "." => Period, "/" => Slash, "SPACE" | " " => Space,
             "RETURN" | "ENTER" => Return, "BACKSPACE" => Backspace, "TAB" => Tab, "ESC" | "ESCAPE" => Escape,
             "CAPSLOCK" => CapsLock, "LSHIFT" | "SHIFT" => LShift, "RSHIFT" => RShift,
@@ -48,7 +48,7 @@ impl Key {
         })
     }
 
-    /// Key and whether shift is needed to type ASCII character `c` on a US layout.
+    /// US layout plus the Alto arrow key (open quotes on a Dandelion).
     pub fn from_char(c: char) -> Option<(Key, bool)> {
         use Key::*;
         let lower = c.to_ascii_lowercase();
@@ -64,7 +64,7 @@ impl Key {
             '-' => (Minus, false), '_' => (Minus, true), '=' => (Equals, false), '+' => (Equals, true),
             '[' => (LBracket, false), '{' => (LBracket, true), ']' => (RBracket, false), '}' => (RBracket, true),
             ';' => (Semicolon, false), ':' => (Semicolon, true), '\'' => (Quote, false), '"' => (Quote, true),
-            '`' => (Backquote, false), '~' => (Backquote, true), '\\' => (Backslash, false), '|' => (Backslash, true),
+            '`' | '←' => (Backquote, false), '~' => (Backquote, true), '\\' => (Backslash, false), '|' => (Backslash, true),
             ',' => (Comma, false), '<' => (Comma, true), '.' => (Period, false), '>' => (Period, true),
             '/' => (Slash, false), '?' => (Slash, true), ' ' => (Space, false), '\n' | '\r' => (Return, false),
             '\t' => (Tab, false),
