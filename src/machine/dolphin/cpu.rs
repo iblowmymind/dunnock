@@ -840,7 +840,9 @@ impl Cpu {
         let fn_ok = i.bsel == 2;
         let f1 = if fn_ok { Some(i.f1) } else { None };
         let gb = if f1 == Some(F1_GROUPB) { Some(i.f2) } else { None };
-        let f2 = if fn_ok && f1 != Some(F1_GROUPB) && f1 != Some(F1_LOADPAGE) { Some(i.f2) } else { None };
+        // F2ok (CS p10): F2 is off when F1 uses the F2 field (Group B,
+        // LoadPage) and also for the unused F1 codes 4 and 6.
+        let f2 = if fn_ok && !matches!(i.f1, F1_GROUPB | F1_LOADPAGE | 0o4 | 0o6) { Some(i.f2) } else { None };
         let regshift = f2 == Some(F2_REGSHIFT);
         let stackshift = f2 == Some(F2_STACKSHIFT);
 
@@ -1109,7 +1111,11 @@ impl Cpu {
             }
             Some(F2_STACKSHIFT) => bus.io_strobe(self.ctask),
             Some(F2_CYCLECONTROL) => {
-                self.dbx = (self.dbx & 0x30) | ((alua >> 4) & 0xf) as u8;
+                // Manual 3.6.2: CycleControl is DBX[2:5],,MWX[0:3]; the
+                // same clock loads the rest of the X level, SBX[0:5] and
+                // DBX[0:1], from SB and DB (misc p6).
+                self.sbx = self.sb;
+                self.dbx = (self.db & 0x30) | ((alua >> 4) & 0xf) as u8;
                 self.mwx = (alua & 0xf) as u8;
             }
             Some(F2_SB) => self.sb = (alua & 0x3f) as u8,
@@ -1212,6 +1218,12 @@ impl Cpu {
         let next = if hold {
             addr
         } else if cs_func.is_some() {
+            // A CS operation turns Return into a jump, but RTN (not
+            // RealReturn) still drives NextInstRTN (CS p2; manual 4.9):
+            // JA.7 writes the bytecode TPC as on a Return.
+            if i.jc == 6 && i.ja & 1 != 0 {
+                self.tpc[self.ctask as usize] = 0o2001 + 4 * self.bytecode as u16;
+            }
             (page << 8) | i.ja as u16
         } else {
             match i.jc {
@@ -1231,13 +1243,15 @@ impl Cpu {
                     if i.ja & 1 != 0 {
                         self.tpc[self.ctask as usize] = 0o2001 + 4 * self.bytecode as u16;
                     }
-                    let a = self.apc & 0xfff;
+                    // DisablePage = Fault | BPC-Refill (CS p2, a13f) also
+                    // gates the page bits on a Return; CTask is forced to 15
+                    // only during StartFault (CS p14, e19), so a Return made
+                    // while Fault stands loads APCTask.
+                    let a = if self.fault { self.apc & 0xff } else { self.apc & 0xfff };
                     // InCTsk is clocked only by a real Return (CS p2, p14).
                     self.inctask = self.apctask;
-                    if !self.fault {
-                        self.ctask = self.apctask;
-                        bus.task_run(self.ctask);
-                    }
+                    self.ctask = self.apctask;
+                    bus.task_run(self.ctask);
                     self.page = (a >> 8) as u8;
                     a
                 }
@@ -1501,6 +1515,17 @@ impl Cpu {
             }
             Some(F2_STACKSHIFT) => bus.io_strobe(self.ctask),
             Some(F2_SALUF) => self.saluf = h2 as u8,
+            // With DF2=0 every F2 function is valid (CS p10); ALUA is H1.
+            Some(F2_CYCLECONTROL) => {
+                self.sbx = self.sb;
+                self.dbx = (self.db & 0x30) | ((h1 >> 4) & 0xf) as u8;
+                self.mwx = (h1 & 0xf) as u8;
+            }
+            Some(F2_SB) => self.sb = (h1 & 0x3f) as u8,
+            Some(F2_DB) => self.db = (h1 & 0x3f) as u8,
+            Some(F2_MNBR) => self.mnbr = h1,
+            Some(F2_PCF) => self.pcf = (h1 & 7) as u8,
+            Some(F2_PRINTER) => self.printer_out = h1,
             _ => {}
         }
 
@@ -1524,12 +1549,12 @@ impl Cpu {
                 if i.ja & 1 != 0 {
                     self.tpc[self.ctask as usize] = 0o2001 + 4 * self.bytecode as u16;
                 }
-                let a = self.apc & 0xfff;
+                // As in normal instructions: page 0 while Fault stands, and
+                // CTask from APCTask (CS p2 a13f, p14 e19).
+                let a = if self.fault { self.apc & 0xff } else { self.apc & 0xfff };
                 self.inctask = self.apctask;
-                if !self.fault {
-                    self.ctask = self.apctask;
-                    bus.task_run(self.ctask);
-                }
+                self.ctask = self.apctask;
+                bus.task_run(self.ctask);
                 self.page = (a >> 8) as u8;
                 a
             }
