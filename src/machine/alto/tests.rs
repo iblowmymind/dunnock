@@ -7,7 +7,7 @@ use crate::machine::Machine;
 #[ignore]
 fn alto_session() {
     let mut cfg = crate::config::Config::default();
-    cfg.model = crate::machine::Model::Dorado;
+    cfg.model = crate::machine::Model::Alto;
     for (env, key) in [("ALRAM", "alto.ram"), ("ALBANKS", "alto.memory_banks"), ("D0FTPDIR", "alto.ftpdir"), ("ALBOOTDIR", "alto.bootdir")] {
         if let Ok(v) = std::env::var(env) {
             cfg.options.insert(key.into(), v);

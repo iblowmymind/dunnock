@@ -274,6 +274,7 @@ impl Settings {
             }
             Model::Dolphin => self.dolphin_system(ui),
             Model::Dorado => self.dorado_system(ui),
+            Model::Alto => self.alto_system(ui),
             Model::Daybreak | Model::Duke => {
                 let duke = self.edit.model == Model::Duke;
                 if duke {
@@ -384,6 +385,42 @@ impl Settings {
         opts.insert("dorado.memory_mw".into(), mem);
         opts.insert("dorado.microcode".into(), mc);
         opts.insert("dorado.file_server_dir".into(), files);
+    }
+
+    fn alto_system(&mut self, ui: &mut egui::Ui) {
+        let opts = &mut self.edit.options;
+        let get = |o: &std::collections::BTreeMap<String, String>, k: &str, d: &str| o.get(&format!("alto.{k}")).cloned().unwrap_or_else(|| d.to_string());
+        let mut banks = get(opts, "memory_banks", "4");
+        let mut ram = get(opts, "ram", "3k");
+        let mut files = get(opts, "file_server_dir", "");
+        widgets::card(ui, "Processor", |ui| {
+            widgets::form(ui, "altosys", |ui| {
+                widgets::row(ui, "Memory", |ui| {
+                    egui::ComboBox::from_id_salt("altomem").width(240.0).selected_text(format!("{}K words", 64 * banks.parse::<u32>().unwrap_or(4))).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut banks, "1".to_string(), "64K words (standard)");
+                        ui.selectable_value(&mut banks, "4".to_string(), "256K words (extended memory)");
+                    });
+                });
+                widgets::row(ui, "Control RAM", |ui| {
+                    egui::ComboBox::from_id_salt("altoram").width(240.0).selected_text(ram.to_uppercase()).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut ram, "1k".to_string(), "1K RAM");
+                        ui.selectable_value(&mut ram, "3k".to_string(), "3K RAM, 8 S-register banks");
+                    });
+                });
+            });
+            widgets::hint(ui, "Alto II options: the extended memory board and the 3K control RAM (needed by Smalltalk-80 and later Mesa microcode).");
+        });
+        widgets::card(ui, "File server", |ui| {
+            widgets::form(ui, "altoftp", |ui| {
+                widgets::row(ui, "Directory", |ui| {
+                    ui.add(widgets::text_edit(&mut files));
+                });
+            });
+            widgets::hint(ui, "A host folder served by a Pup FTP server on the Ethernet.");
+        });
+        opts.insert("alto.memory_banks".into(), banks);
+        opts.insert("alto.ram".into(), ram);
+        opts.insert("alto.file_server_dir".into(), files);
     }
 
     fn display(&mut self, ui: &mut egui::Ui) {

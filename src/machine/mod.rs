@@ -24,10 +24,12 @@ pub enum Model {
     Dolphin,
     /// Xerox 1132 "Dorado" (D1).
     Dorado,
+    /// Xerox Alto II.
+    Alto,
 }
 
 impl Model {
-    pub const ALL: [Model; 5] = [Model::Dorado, Model::Dolphin, Model::Dandelion, Model::Daybreak, Model::Duke];
+    pub const ALL: [Model; 6] = [Model::Alto, Model::Dorado, Model::Dolphin, Model::Dandelion, Model::Daybreak, Model::Duke];
 
     /// The name used in configuration files and on the command line.
     pub fn key(self) -> &'static str {
@@ -37,6 +39,7 @@ impl Model {
             Model::Duke => "6085-II",
             Model::Dolphin => "1100",
             Model::Dorado => "1132",
+            Model::Alto => "alto",
         }
     }
 
@@ -48,6 +51,7 @@ impl Model {
             Model::Duke => "Xerox 6085-2 (Duke)",
             Model::Dolphin => "Xerox 1100 (Dolphin)",
             Model::Dorado => "Xerox 1132 (Dorado)",
+            Model::Alto => "Xerox Alto II",
         }
     }
 
@@ -58,6 +62,7 @@ impl Model {
             "6085-ii" | "6085ii" | "6085-2" | "duke" => Some(Model::Duke),
             "1100" | "dolphin" | "d0" => Some(Model::Dolphin),
             "1132" | "dorado" | "d1" => Some(Model::Dorado),
+            "alto" | "alto2" | "altoii" | "alto-ii" => Some(Model::Alto),
             _ => None,
         }
     }
@@ -116,6 +121,7 @@ pub fn create(cfg: &crate::config::Config) -> std::io::Result<Box<dyn Machine>> 
         Model::Duke => duke::create(cfg),
         Model::Dolphin => Ok(Box::new(dolphin::Dolphin::new(cfg)?)),
         Model::Dorado => Ok(Box::new(dorado::system::Dorado::new(cfg)?)),
+        Model::Alto => Ok(Box::new(alto::system::Alto::new(cfg)?)),
     }
 }
 
@@ -127,7 +133,7 @@ pub fn key_label(model: Model, key: Key) -> Option<&'static str> {
         Model::Dandelion => dandelion::Dandelion::key_label(key),
         Model::Daybreak | Model::Duke => daybreak::Daybreak::key_label(key),
         Model::Dolphin => dolphin::utvfc::key_label(key),
-        Model::Dorado => dorado::devices::key_label(key),
+        Model::Dorado | Model::Alto => dorado::devices::key_label(key),
     }
 }
 
@@ -152,12 +158,13 @@ pub fn disk_types(model: Model) -> Vec<(&'static str, String)> {
             ("sa4000-pilot", "29MB Shugart SA4000, Pilot boot microcode".to_string()),
         ],
         Model::Dorado => dorado::devices::disk_types(),
+        Model::Alto => alto::disk::disk_types(),
     }
 }
 
 pub fn disk_types_text() -> String {
     let mut s = String::new();
-    for m in [Model::Dorado, Model::Dolphin, Model::Dandelion, Model::Daybreak] {
+    for m in [Model::Alto, Model::Dorado, Model::Dolphin, Model::Dandelion, Model::Daybreak] {
         s.push_str(&format!("{}:\n", m.label()));
         for (k, d) in disk_types(m) {
             s.push_str(&format!("  {k:<10} {d}\n"));
@@ -211,6 +218,7 @@ pub fn new_disk(model: Model, kind: &str, path: &std::path::Path, host_id: u64) 
             Ok(format!("1100 SA4000 pack, formatted, with {initial} as its boot microcode"))
         }
         Model::Dorado => dorado::devices::new_disk(kind, path),
+        Model::Alto => alto::disk::new_disk(kind, path),
     }
 }
 
