@@ -597,6 +597,19 @@ mod trace_tests {
                     }
                     eprintln!("kept {:?}; free pages: {}", keep, pack.free_pages().unwrap());
                 }
+                // D0ALTODEL=<name>,<name>...: delete these files.
+                if let Ok(del) = std::env::var("D0ALTODEL") {
+                    for n in del.split(',') {
+                        pack.delete_file(n).unwrap();
+                    }
+                    eprintln!("deleted {del}; free pages: {}", pack.free_pages().unwrap());
+                }
+                // D0ALTOLS: list the files and their sizes in pages.
+                if std::env::var_os("D0ALTOLS").is_some() {
+                    for e in pack.directory().unwrap() {
+                        eprintln!("{:6} {}", pack.chain(&e.fp).unwrap().len(), e.name);
+                    }
+                }
                 // D0ALTOADD=<file>,<file>...: add files (an archive's ".1"
                 // version suffix dropped) to the Alto partition.
                 if let Ok(list) = std::env::var("D0ALTOADD") {
@@ -604,7 +617,7 @@ mod trace_tests {
                         let base = std::path::Path::new(f).file_name().unwrap().to_string_lossy().to_string();
                         let name = base.strip_suffix(".1").unwrap_or(&base);
                         pack.add_file(name, &std::fs::read(f).unwrap()).unwrap();
-                        eprintln!("added {name}");
+                        eprintln!("added {name} ({} extents)", pack.extents(name).unwrap());
                     }
                     eprintln!("free pages: {}", pack.free_pages().unwrap());
                 }

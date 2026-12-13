@@ -23,12 +23,13 @@ choose what is mounted:
 | `D0BOOT` | Keyboard boot selection: `alto-disk`, `alto-disk-2`, `pilot-disk`, `pilot-ether`, `alto-ether`, `alphamesa-ether`, `storage-test`. |
 | `D0BOOTFILE` | Mount an SA4000 whose boot chain is this `.eb` microcode file (for example `InitialAltoD0.eb`). |
 | `D0ALTODISK` | Install an Alto disk image (`.dsk`/`.bfs`) as Alto partition 1 of that SA4000. |
+| `D0ALTOKEEP`, `D0ALTODEL`, `D0ALTOADD`, `D0ALTOVMEM`, `D0ALTOLS` | Change that Alto pack before installing it: keep only the named files, delete the named files, add host files (a trailing `.1` is dropped), make a `Lisp.VirtualMem` of N pages (or `max`), list the files. |
 | `D0BLANKDISK` | Mount a freshly formatted, empty SA4000. |
 | `D0LOADDISK` / `D0SAVEDISK` | Load an SA4000 image saved earlier; write the SA4000 to this path at the end (or on `save`). |
 | `D0FTPDIR` | Directory served by the emulated Pup file server (name lookup, boot server, FTP retrieve and store). |
 | `D0CARDS` | Storage cards in K words, for example `128,128,128,128`. Default four 96K cards. |
 | `D0TERM=lf` | Large-format (LF) monitor instead of the CSL monitor. |
-| `D0CTL` | Persistent session directory. Append commands to `<dir>/cmd`: `type <text>` (`\|` is Return, `^X` is Ctrl-X), `key <NAME> down\|up`, `mouse <dx> <dy>`, `click\|press\|release l\|m\|r`, `shot <png>`, `save`, `state`, `mesa on\|off`, `quit`. `<dir>/status` holds the emulated time and the MP. |
+| `D0CTL` | Persistent session directory. Append commands to `<dir>/cmd`: `type <text>` (`\|` is Return, `^X` is Ctrl-X), `key <NAME> down\|up`, `mouse <dx> <dy>`, `click\|press\|release l\|m\|r`, `shot <png>`, `dump <file>`, `save`, `state`, `mesa on\|off`, `quit`. `<dir>/status` holds the emulated time and the MP. |
 | `D0SPINUP` | Milliseconds before the SA4000 comes ready. Boot reads Initial from a ready disk and ether-boots only when the disk is not ready, so this lets a machine with an installed disk ether-boot (on a real Dolphin, by switching the disk off and on). |
 | `D0STEPS` | Instruction limit for a non-interactive run (instructions, not milliseconds). |
 
@@ -44,6 +45,9 @@ choose what is mounted:
 | Pilot Othello 10.0 (Sierra, Jun-83), via Alto NetExec and MesaNetExec 8.0 | Sets its clock from the emulated time server. Create Physical Volume, Fetch Boot File, Germ Fetch, Initial and Pilot Microcode Fetch, Set Physical Volume Boot Files and Boot all work. Needs 512K words (`D0CARDS=128,128,128,128`); with 384K, Create Physical Volume calls the debugger (MP 915). |
 | Pilot Tajo 10.0 and CoPilot 10.0 (Sierra, Mar-83) | Boot from the disk to their desktops (about 140 emulated seconds). The Executive opens from its tiny window, and its commands run. Setting the debugger pointers (Tajo to CoPilot) is still open. |
 | Pilot Tajo and CoPilot (Portola Klamath, Sep-84) | Boot to their displays, then stall: Pilot's cached label for the temporary-file list (file 12) is marked permanent while the disk label says temporary, so writes of its page 0 never pass the label check. The IOCB label is Pilot's own, so this is not an RDC fault; still under investigation. Every component must come from one release: labels written by the Apr-84 Othello have the file ID in a different word than the Sep-84 germ and Pilot expect (MP 915/921). |
+| Smalltalk-80, 1100 Customer Version 3 (15-Nov-82) | Under Alto emulation: loads its microcode, boots the image to the full-width desktop, browses classes and method source, and compiles and evaluates expressions (`30 factorial printIt` gives the right 33-digit answer). |
+| Cedar 5.2 (BasicCedar, Murray set), via CedarNetExec 6.0c | Boots and initializes the VM, storage, file and communication layers (MP 845 to 870), then looks for a `BasicLoadees` command file it cannot find: the 5.3 loadees and `.bcd` files are not set up (open). The Murray set's `CedarOthelloD0` stops with MP 823 because its boot file is version 101 and its germ wants 102; the files themselves don't match. |
+| Alto boot files from the NetExec | AstroRoids, Invaders, Galaxian, MazeWar, Reversi, PinBall, PPong (Polish Pong), MissileCommand, Calculator, Chat, CopyDisk, DiEx, DMT, CRTTest, KeyTest, EtherWatch, Messenger, Neptune, NewOs, Scavenger, ShowAIS and What all start. |
 | EDmicroDiagnostics (Rev 1.1) | EDALU, EDTimex, EDCym, EDRMex, EDTNF, EDTask, EDMemEx, EDMemAbort, EDField, EDCSex, EDSmallMem, EDBitBlt and EDPackets pass. |
 
 ## Interlisp-D
@@ -70,6 +74,50 @@ D0CARDS=128,128,128,128 $B mp_history --ignored --nocapture
 ```
 
 Then type `compiler charIOPack|` and `type compiler.log|`.
+
+## Smalltalk-80
+
+The Xerox 1100 Smalltalk-80 release (Customer Version 3, 15-Nov-82) runs
+under the Alto emulator. Its `.sources` file is split across two archive
+disks: join part 1 (204 KB) and part 2 (1.15 MB), in that order, to get the
+1,355,954-byte file. The Alto Mesa pack has room once its four largest
+images are deleted:
+
+```
+D0CTL=<dir> D0BOOTFILE=InitialAltoD0.eb D0ALTODISK=Mesa6-14.bfs D0TERM=lf \
+D0CARDS=128,128,128,128 \
+D0ALTODEL=XDebug.image,Laurel.image,Compiler.image,Bravo.Run \
+D0ALTOADD=mc1100st80-82-11-15-customer.run.1,1100st80-82-11-15-customer.run.1,\
+st80-82-11-15-customer.im.1,st80-82-11-15-customer.sources.1 \
+$B mp_history --ignored --nocapture
+```
+
+At the Executive, type `mc1100st80-82-11-15-customer.run` (it loads the
+Smalltalk microcode and restarts the Executive on the full-width display),
+then `1100st80-82-11-15-customer.run st80-82-11-15-customer.im`. The
+desktop appears after about 40 emulated seconds. The left button selects,
+the middle button gives the text menu (`printIt`, `doIt`, `accept` and so on).
+
+`D0ALTODEL` deletes files from the Alto pack, and `D0ALTOLS` lists its
+files with their sizes in pages. Keeping only a minimal file set
+(`D0ALTOKEEP`) is not enough for Smalltalk: its interpreter stops in Swat
+with an unrecoverable disk error at address 0.
+
+![Smalltalk-80 on the Dolphin](img/img-d0-smalltalk80.png)
+
+## Alto boot files and Cedar through the NetExec
+
+With the Murray set of boot files in `D0ROMDIR` (Initial, the Alto NetExec
+and `BootDirectory`), the boot server lists all the boot files in its
+directory: the boot directory reply is split into packets of at most 532
+bytes. Type a boot file name at the NetExec to start it, for example
+`Invaders.boot`. Some programs (Clock, Kal, Pool, StarWars, Trek) need an
+Alto file system and stop in TeleSwat on a blank disk.
+
+`CedarNetExec.boot` (6.0c) boots `BasicCedar` (Cedar 5.2); see the results
+table. The `dump <file>` session command writes the first 2 MiB of real
+memory (big-endian words) followed by the map, for looking at a stopped
+world.
 
 ## Pilot (Othello, Tajo, CoPilot)
 

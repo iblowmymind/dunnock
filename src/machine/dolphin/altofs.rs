@@ -201,7 +201,11 @@ impl AltoPack {
             ld[6 + i / 2] |= (*b as u16) << if i % 2 == 0 { 8 } else { 0 };
         }
         ld[246] = (26 << 8) | 210;
-        ld[247] = 0x8000; // consecutive
+        // Consecutive (bit 0) only when the pages really are: programs
+        // that trust it compute page addresses instead of following labels.
+        if pages.windows(2).all(|w| w[1] == w[0] + 1) {
+            ld[247] = 0x8000;
+        }
         ld[248..253].copy_from_slice(&self.sysdir().words());
         ld[253..256].copy_from_slice(&[last as u16, (pages.len() - 1) as u16, (bytes.len() % 512) as u16]);
         self.pages[pages[0]][DATA..].copy_from_slice(&ld);
@@ -295,6 +299,13 @@ impl AltoPack {
         let mut lens: Vec<usize> = bt.free_runs().into_iter().map(|r| r.1).collect();
         lens.sort_unstable_by(|a, b| b.cmp(a));
         Ok(lens.iter().take(k).sum())
+    }
+
+    /// The number of runs of consecutive pages a file occupies.
+    pub fn extents(&self, name: &str) -> Result<usize, String> {
+        let e = self.lookup(&alto_name(name))?.ok_or_else(|| format!("{name}: no such file"))?;
+        let c = self.chain(&e.fp)?;
+        Ok(c.windows(2).filter(|w| w[1] != w[0] + 1).count() + 1)
     }
 
     pub fn free_pages(&self) -> Result<usize, String> {
