@@ -53,7 +53,7 @@ choose what is mounted:
 Retest after the hardware audit (13-Dec-26): Othello 11.0i Create Physical
 Volume (three logical volumes, label sweep, List Logical Volumes), Alto Mesa
 6 (compiles `charIOPack`), Smalltalk-80, Interlisp-D Chorus, Carol 9.6 and
-Harmony pass again. The other Lisp releases are being rerun.
+Harmony pass again. All eight Interlisp-D releases (Chorus, Fugue 4, 5 and 6, Carol, Carol 9.6, Harmony and Intermezzo) again boot to the Lisp top level and ask for the init file.
 
 The Dorado hardware notes gathered for the next emulator are in
 [`dorado/`](dorado/): processor, memory and IFU, I/O and boot.
