@@ -31,6 +31,21 @@ pub enum Model {
 impl Model {
     pub const ALL: [Model; 6] = [Model::Alto, Model::Dorado, Model::Dolphin, Model::Dandelion, Model::Daybreak, Model::Duke];
 
+    /// Whether the machine has a floppy drive.
+    pub fn has_floppy(self) -> bool {
+        !matches!(self, Model::Dolphin | Model::Dorado | Model::Alto)
+    }
+
+    /// Whether the machine takes the 8010/6085 alternate boot devices.
+    pub fn has_alternate_boot(self) -> bool {
+        !matches!(self, Model::Dolphin | Model::Dorado | Model::Alto)
+    }
+
+    /// Whether the machine has a four-digit maintenance panel to show.
+    pub fn has_mp(self) -> bool {
+        matches!(self, Model::Dandelion | Model::Dolphin)
+    }
+
     /// The name used in configuration files and on the command line.
     pub fn key(self) -> &'static str {
         match self {

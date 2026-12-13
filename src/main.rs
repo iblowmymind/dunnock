@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 const USAGE: &str = "\
-Dunnock - Xerox 8010 / 6085 workstation emulator
+Dunnock - Xerox workstation emulator (Alto II, 1100, 1132, 8010, 6085)
 
 usage: dunnock [--machine NAME | -config FILE] [-start] [options]
 
@@ -23,7 +23,7 @@ runs without either use dunnock.cfg in the current directory or
   -config FILE         a configuration file outside the library
   -start               start the machine as soon as the window opens
   --list-machines      list the library's machines and exit
-  --type M             system type: 8010 (default), 6085, 6085-II, 1100
+  --type M             system type: 8010 (default), 6085, 6085-II, 1100, 1132, alto
   --hd PATH            rigid disk image
   --floppy PATH        floppy image (.imd or .dmk)
   --memory KW          8010 memory in kilowords (128..1792; above 768 = XSIS 1108)
@@ -48,8 +48,9 @@ runs without either use dunnock.cfg in the current directory or
   --list-disk-types    list the rigid disk types for each system and exit
   --new-disk TYPE PATH create a new, formatted rigid disk image and exit
   --alto-pack N PACK DISK
-                       1100: install an Alto pack (raw Diablo image or CopyDisk
-                       dump) as AltoD0 partition N (1 or 2) of SA4000 image DISK
+                       1100: install a 14-sector Alto pack (a Dolphin or Dorado
+                       Alto partition, raw or CopyDisk dump; not a 12-sector
+                       Diablo .dsk) as AltoD0 partition N (1 or 2) of SA4000 DISK
 
 headless / automation:
   --headless           no window

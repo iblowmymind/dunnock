@@ -392,7 +392,6 @@ impl Settings {
         let get = |o: &std::collections::BTreeMap<String, String>, k: &str, d: &str| o.get(&format!("alto.{k}")).cloned().unwrap_or_else(|| d.to_string());
         let mut banks = get(opts, "memory_banks", "4");
         let mut ram = get(opts, "ram", "3k");
-        let mut files = get(opts, "file_server_dir", "");
         widgets::card(ui, "Processor", |ui| {
             widgets::form(ui, "altosys", |ui| {
                 widgets::row(ui, "Memory", |ui| {
@@ -408,19 +407,10 @@ impl Settings {
                     });
                 });
             });
-            widgets::hint(ui, "Alto II options: the extended memory board and the 3K control RAM (needed by Smalltalk-80 and later Mesa microcode).");
-        });
-        widgets::card(ui, "File server", |ui| {
-            widgets::form(ui, "altoftp", |ui| {
-                widgets::row(ui, "Directory", |ui| {
-                    ui.add(widgets::text_edit(&mut files));
-                });
-            });
-            widgets::hint(ui, "A host folder served by a Pup FTP server on the Ethernet.");
+            widgets::hint(ui, "Alto II options: the extended memory board and the 3K control RAM (needed by Smalltalk and later Mesa microcode).");
         });
         opts.insert("alto.memory_banks".into(), banks);
         opts.insert("alto.ram".into(), ram);
-        opts.insert("alto.file_server_dir".into(), files);
     }
 
     fn display(&mut self, ui: &mut egui::Ui) {
@@ -469,19 +459,21 @@ impl Settings {
                 self.section_disk(ui, model == Model::Duke);
             }
         });
-        widgets::card(ui, "Floppy disk", |ui| {
-            ui.add(egui::Label::new(name(&self.edit.floppy)).wrap());
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if ui.button("Choose…").clicked() {
-                    self.open(Pick::Floppy);
-                }
-                if ui.add_enabled(self.edit.floppy.is_some(), egui::Button::new("Eject")).clicked() {
-                    self.edit.floppy = None;
-                }
-                ui.checkbox(&mut self.edit.floppy_write_protect, "Write protected");
+        if model.has_floppy() {
+            widgets::card(ui, "Floppy disk", |ui| {
+                ui.add(egui::Label::new(name(&self.edit.floppy)).wrap());
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Choose…").clicked() {
+                        self.open(Pick::Floppy);
+                    }
+                    if ui.add_enabled(self.edit.floppy.is_some(), egui::Button::new("Eject")).clicked() {
+                        self.edit.floppy = None;
+                    }
+                    ui.checkbox(&mut self.edit.floppy_write_protect, "Write protected");
+                });
             });
-        });
+        }
         widgets::card(ui, "Timing", |ui| {
             ui.checkbox(&mut self.edit.fast_disks, "Uncap disk and floppy speed");
             widgets::hint(ui, "Off: seeks, rotation and transfers take as long as on a real drive. On: they finish at once.");

@@ -863,8 +863,8 @@ fn model_blurb(m: Model) -> &'static str {
         Model::Daybreak => "The 6085 Professional Computer System and 1186: ViewPoint, GlobalView, XDE, Medley and Smalltalk-80.",
         Model::Duke => "The 6085-2: a faster 6085 with 4 MB and a 16K control store.",
         Model::Dolphin => "The 1100 Scientific Information Processor: the Alto world through AltoD0, Pilot and XDE, Smalltalk-80, Interlisp-D.",
-        Model::Dorado => "The 1132 Dorado, PARC's fast ECL workstation: the Alto world through AltoMesa microcode, Cedar, Smalltalk-80, Interlisp-D.",
-        Model::Alto => "The Alto II, the original PARC personal computer: the Alto OS and Executive, Bravo, BCPL, Mesa, Smalltalk-72/76/80 and games.",
+        Model::Dorado => "The 1132 Dorado, PARC's fast ECL workstation: the Alto world through AltoMesa microcode, Cedar, Smalltalk-76, Interlisp-D.",
+        Model::Alto => "The Alto II, the original PARC personal computer: the Alto OS and Executive, Bravo, BCPL and Mesa tools, Smalltalk and games.",
     }
 }
 

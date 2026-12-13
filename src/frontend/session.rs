@@ -585,13 +585,13 @@ impl Session {
             if running {
                 ui.label(format!("{:.0}%", self.speed * 100.0));
             }
-            // What the machine says: its error, or the 8010's maintenance
-            // panel (the 6085 shows its codes on the display instead).
+            // What the machine says: its error, or the 8010's or 1100's
+            // maintenance panel (the 6085 shows its codes on the display).
             let status = if let Some(e) = &self.error {
                 e.clone()
             } else if !on {
                 "Powered off".into()
-            } else if self.cfg.model == Model::Dandelion {
+            } else if self.cfg.model.has_mp() {
                 let mp = self.machine.as_ref().and_then(|m| m.mp_code());
                 mp.map(|v| format!("MP {v:04}")).unwrap_or_else(|| "MP ----".into())
             } else if !self.running {
@@ -896,7 +896,7 @@ pub(crate) fn menu_bar(ui: &mut egui::Ui, st: &MenuState) -> Option<MenuAction> 
             pick(ui, if on && !st.running { "Resume" } else { "Pause" }, on, MenuAction::StartStop);
             pick(ui, "Reset", on, MenuAction::Reset);
             pick(ui, "Power Off", on, MenuAction::PowerOff);
-            ui.add_enabled_ui(on, |ui| {
+            ui.add_enabled_ui(on && st.model.has_alternate_boot(), |ui| {
                 ui.menu_button("Alternate Boot", |ui| {
                     for b in BootDevice::ALL {
                         if st.model != Model::Dandelion && b.dandelion_only() {
@@ -915,15 +915,17 @@ pub(crate) fn menu_bar(ui: &mut egui::Ui, st: &MenuState) -> Option<MenuAction> 
         });
         ui.menu_button("Media", |ui| {
             ui.spacing_mut().item_spacing.y = 2.;
-            widgets::caption(ui, "Floppy disk");
-            widgets::quiet(ui, st.floppy.clone().unwrap_or_else(|| "Empty".into()));
-            pick(ui, "Insert Floppy…", on, MenuAction::FloppyLoad);
-            pick(ui, "Eject Floppy", on && st.floppy.is_some(), MenuAction::FloppyUnload);
-            let mut wp = st.write_protect;
-            if ui.add_enabled(on, egui::Checkbox::new(&mut wp, "Write Protect")).changed() {
-                chosen.set(Some(MenuAction::FloppyWriteProtect));
+            if st.model.has_floppy() {
+                widgets::caption(ui, "Floppy disk");
+                widgets::quiet(ui, st.floppy.clone().unwrap_or_else(|| "Empty".into()));
+                pick(ui, "Insert Floppy…", on, MenuAction::FloppyLoad);
+                pick(ui, "Eject Floppy", on && st.floppy.is_some(), MenuAction::FloppyUnload);
+                let mut wp = st.write_protect;
+                if ui.add_enabled(on, egui::Checkbox::new(&mut wp, "Write Protect")).changed() {
+                    chosen.set(Some(MenuAction::FloppyWriteProtect));
+                }
+                ui.separator();
             }
-            ui.separator();
             widgets::caption(ui, "Rigid disk");
             widgets::quiet(ui, st.hard_disk.clone().unwrap_or_else(|| "None".into()));
             pick(ui, "Choose Rigid Disk…", on, MenuAction::DiskLoad);
