@@ -402,6 +402,18 @@ impl Utvfc {
     }
 }
 
+/// The host keys that are down in KB0 word `word` (a zero bit is a key
+/// down; KB0 is the first Alto keyboard word).
+pub fn kb0_keys(word: u16) -> Vec<Key> {
+    use Key::*;
+    [Num5, Num4, Num6, E, Num7, D, U, V, Num0, K, Minus, P, Slash, Backslash, Insert, Backspace]
+        .into_iter()
+        .enumerate()
+        .filter(|(b, _)| word & (0x8000 >> b) == 0)
+        .map(|(_, k)| k)
+        .collect()
+}
+
 /// The host key standing for the keyboard's boot button.
 pub const BOOT_KEY: Key = Key::Pause;
 

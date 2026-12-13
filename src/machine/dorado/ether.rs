@@ -252,10 +252,12 @@ impl Ether {
     /// files / Breath of Life / BootDirectory as for the Dolphin, and, if
     /// `files` is given, a Pup FTP server sharing that directory.
     pub fn with_boot_server(host: u8, boot_dir: PathBuf, files: Option<PathBuf>) -> Ether {
-        let mut s = BootServer::new(0o1, boot_dir);
-        if let Some(f) = files {
-            s = s.with_files(f);
-        }
+        Ether::with_servers(host, boot_dir, true, files)
+    }
+
+    /// As `with_boot_server`, with the boot service switched on or off.
+    pub fn with_servers(host: u8, boot_dir: PathBuf, boot: bool, files: Option<PathBuf>) -> Ether {
+        let s = BootServer::configured(0o1, boot_dir, boot, files);
         // Host numbers 0 (broadcast/promiscuous), 1 (the server) and 377
         // are not usable for the Dorado itself; use 100 as the Dolphin does.
         let host = if host == 0 || host == 0o1 || host == 0o377 { 0o100 } else { host };

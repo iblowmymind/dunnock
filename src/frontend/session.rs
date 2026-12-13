@@ -144,6 +144,8 @@ pub enum MenuAction {
     DiskNew(&'static str),
     DiskUnload,
     Configuration,
+    /// The machine's settings, at the Storage page.
+    StorageSettings,
     FullScreen,
     Scale(u32),
     Screenshot,
@@ -720,6 +722,7 @@ impl Session {
                 });
             }
             MenuAction::Configuration => self.requests.push(Request::Settings(Page::General)),
+            MenuAction::StorageSettings => self.requests.push(Request::Settings(Page::Storage)),
             MenuAction::FullScreen => {
                 self.fullscreen = !self.fullscreen;
                 ctx.send_viewport_cmd_to(egui::ViewportId::from_hash_of(("machine", &self.id)), egui::ViewportCommand::Fullscreen(self.fullscreen));
@@ -913,34 +916,38 @@ pub(crate) fn menu_bar(ui: &mut egui::Ui, st: &MenuState) -> Option<MenuAction> 
             pick(ui, "Settings…", st.selected, MenuAction::Configuration);
             pick(ui, "Remove…", st.selected && !on, MenuAction::Remove);
         });
-        ui.menu_button("Media", |ui| {
+        // Storage, laid out as VSEmu's: each drive on a row, "unit: medium ·
+        // drive"; a drive that takes removable media has a submenu to
+        // change or eject it, a sealed one is only shown.
+        ui.menu_button("Storage", |ui| {
             ui.spacing_mut().item_spacing.y = 2.;
+            let name = |m: &Option<String>, none: &str| m.clone().unwrap_or_else(|| none.into());
             if st.model.has_floppy() {
-                widgets::caption(ui, "Floppy disk");
-                widgets::quiet(ui, st.floppy.clone().unwrap_or_else(|| "Empty".into()));
-                pick(ui, "Insert Floppy…", on, MenuAction::FloppyLoad);
-                pick(ui, "Eject Floppy", on && st.floppy.is_some(), MenuAction::FloppyUnload);
-                let mut wp = st.write_protect;
-                if ui.add_enabled(on, egui::Checkbox::new(&mut wp, "Write Protect")).changed() {
-                    chosen.set(Some(MenuAction::FloppyWriteProtect));
-                }
+                widgets::caption(ui, "Floppy drive");
+                ui.add_enabled_ui(on, |ui| {
+                    ui.menu_button(format!("    0: {} · {}", name(&st.floppy, "No disk"), st.model.floppy_kind()), |ui| {
+                        pick(ui, if st.floppy.is_some() { "Change Disk…" } else { "Insert Disk…" }, true, MenuAction::FloppyLoad);
+                        pick(ui, "Eject", st.floppy.is_some(), MenuAction::FloppyUnload);
+                        let mut wp = st.write_protect;
+                        if ui.checkbox(&mut wp, "Write Protect").changed() {
+                            chosen.set(Some(MenuAction::FloppyWriteProtect));
+                        }
+                    });
+                });
                 ui.separator();
             }
             widgets::caption(ui, "Rigid disk");
-            widgets::quiet(ui, st.hard_disk.clone().unwrap_or_else(|| "None".into()));
-            pick(ui, "Choose Rigid Disk…", on, MenuAction::DiskLoad);
-            let types = machine::disk_types(st.model);
-            ui.add_enabled_ui(on && !types.is_empty(), |ui| {
-                ui.menu_button("New Rigid Disk", |ui| {
-                    for (key, desc) in types {
-                        if ui.button(desc).clicked() {
-                            chosen.set(Some(MenuAction::DiskNew(key)));
-                            ui.close();
-                        }
-                    }
+            let row = format!("    0: {} · {}", name(&st.hard_disk, if st.model.rigid_disk_removable() { "No pack" } else { "No image" }), st.model.rigid_disk_kind());
+            if st.model.rigid_disk_removable() {
+                ui.add_enabled_ui(on, |ui| {
+                    ui.menu_button(row, |ui| {
+                        pick(ui, if st.hard_disk.is_some() { "Change Pack…" } else { "Insert Pack…" }, true, MenuAction::DiskLoad);
+                        pick(ui, "Eject", st.hard_disk.is_some(), MenuAction::DiskUnload);
+                    });
                 });
-            });
-            pick(ui, "Remove Rigid Disk", on && st.hard_disk.is_some(), MenuAction::DiskUnload);
+            } else {
+                widgets::quiet(ui, row);
+            }
             if let Some(page) = &st.scanner {
                 ui.separator();
                 widgets::caption(ui, "Scanner");
@@ -948,6 +955,8 @@ pub(crate) fn menu_bar(ui: &mut egui::Ui, st: &MenuState) -> Option<MenuAction> 
                 pick(ui, "Place Page…", true, MenuAction::ScanPlace);
                 pick(ui, "Remove Page", page.is_some(), MenuAction::ScanRemove);
             }
+            ui.separator();
+            pick(ui, "Storage Settings…", st.selected, MenuAction::StorageSettings);
         });
         ui.menu_button("View", |ui| {
             ui.spacing_mut().item_spacing.y = 2.;

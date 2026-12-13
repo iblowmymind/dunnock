@@ -21,12 +21,8 @@
 //! microcode at InitMap (1076); three to six reload Bootstrap and Initial.
 //! A software boot is the microcode writing manifold 2264: the baseboard
 //! reloads Initial, which finds the boot parameter in the stack.
-//!
-//! For debugging, `dorado.boot = direct` loads an .eb straight into the
-//! control store and starts it, as Midas does (the old behaviour).
 
 use std::io;
-use std::path::PathBuf;
 
 use super::cpu::{Cpu, CYCLE_NS};
 use super::{eb, mb};
@@ -34,15 +30,6 @@ use crate::config::Config;
 use crate::input::{Key, MouseButton};
 use crate::machine::Machine;
 use crate::video::Framebuffer;
-
-/// Microcode that can be loaded directly (debugging), from roms/1132.
-pub const MICROCODES: [(&str, &str); 5] = [
-    ("AltoMesaDorado.eb", "Alto emulator with Mesa"),
-    ("SmalltalkDorado.eb", "Smalltalk-76 (DSemu)"),
-    ("DoradoLispMC.eb", "Interlisp-D"),
-    ("CedarDorado.eb", "Cedar (Pilot-based)"),
-    ("TestDorado.eb", "Test microcode"),
-];
 
 /// Keys Initial reads at boot (InitialMain.mc ReadBootKeys): the key, what
 /// it boots, and the Ethernet boot file (110-114).
@@ -78,10 +65,12 @@ fn boot_key(k: &str) -> Option<Key> {
     })
 }
 
-/// What the baseboard loads at a CoolBoot.
-enum Boot {
-    Initial { bootstrap: mb::Mb, initial: mb::Mb, keys: Vec<Key> },
-    Direct(eb::Image),
+/// What the baseboard loads at a CoolBoot: Bootstrap and Initial, and the
+/// keys held down at power-on.
+struct Boot {
+    bootstrap: mb::Mb,
+    initial: mb::Mb,
+    keys: Vec<Key>,
 }
 
 pub struct Dorado {
@@ -116,27 +105,14 @@ fn bad(path: &std::path::Path, e: String) -> io::Error {
 impl Dorado {
     pub fn new(cfg: &Config) -> io::Result<Dorado> {
         let dir = crate::config::rom_dir().join("1132");
-        let mode = if std::env::var_os("DORADO_MICROCODE").is_some() { "direct".to_string() } else { opt(cfg, "boot", "initial") };
-        let boot = if mode == "direct" {
-            let name = std::env::var("DORADO_MICROCODE").unwrap_or_else(|_| opt(cfg, "microcode", "AltoMesaDorado.eb"));
-            let path: PathBuf = if std::path::Path::new(&name).is_absolute() { name.clone().into() } else { dir.join(&name) };
-            let mut image = eb::parse(&read(&path)?).map_err(|e| bad(&path, e))?;
-            // dorado.start=<octal IM address>: where to start instead of the
-            // .eb file's own start (Alto-mode overlays start at 1070).
-            if let Some(s) = cfg.options.get("dorado.start").and_then(|v| u16::from_str_radix(v.trim(), 8).ok()) {
-                image.start = s;
-            }
-            Boot::Direct(image)
-        } else {
-            let load = |n: &str| -> io::Result<mb::Mb> {
-                let p = dir.join(n);
-                mb::parse(&read(&p)?).map_err(|e| bad(&p, e))
-            };
-            // dorado.boot_keys: keys held down at power-on ("M", "S", ...;
-            // empty for none).
-            let keys = opt(cfg, "boot_keys", "").split([' ', ',']).filter_map(boot_key).collect();
-            Boot::Initial { bootstrap: load("Bootstrap.mb")?, initial: load("Initial.mb")?, keys }
+        let load = |n: &str| -> io::Result<mb::Mb> {
+            let p = dir.join(n);
+            mb::parse(&read(&p)?).map_err(|e| bad(&p, e))
         };
+        // dorado.boot_keys: keys held down at power-on ("M", "S", ...;
+        // empty for none).
+        let keys = opt(cfg, "boot_keys", "").split([' ', ',']).filter_map(boot_key).collect();
+        let boot = Boot { bootstrap: load("Bootstrap.mb")?, initial: load("Initial.mb")?, keys };
         let mw: usize = opt(cfg, "memory_mw", "1").parse().unwrap_or(1).clamp(1, 4);
         let cpu = Cpu::new(mw << 20);
         let mut d = Dorado {
@@ -167,13 +143,9 @@ impl Dorado {
         self.cpu.halted = None;
         self.cpu.ifu.reset();
         self.manifold_seen = self.cpu.manifold_ops;
-        match &self.boot {
-            Boot::Direct(img) => {
-                super::load_image(&mut self.cpu, img);
-                self.cpu.start(img.start);
-                self.last_boot = format!("{} loaded directly", img.name);
-            }
-            Boot::Initial { bootstrap, initial, keys: k } => {
+        {
+            let Boot { bootstrap, initial, keys: k } = &self.boot;
+            {
                 for (i, w) in self.cpu.im.iter_mut().enumerate() {
                     *w = eb::ImWord::self_loop(i as u16);
                 }
@@ -222,7 +194,7 @@ impl Dorado {
             let n = (self.cpu.manifold_ops - self.manifold_seen).min(self.cpu.manifold.len() as u64) as usize;
             let soft = self.cpu.manifold[self.cpu.manifold.len() - n..].contains(&SOFTWARE_BOOT);
             self.manifold_seen = self.cpu.manifold_ops;
-            if soft && matches!(self.boot, Boot::Initial { .. }) {
+            if soft {
                 self.cool_boot(false);
                 self.last_boot = "Initial (software boot)".into();
                 return;

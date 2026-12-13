@@ -11,7 +11,7 @@
 //! tested in one instruction steers the instruction after next, and the
 //! instruction after a TASK still executes in the old task.
 
-use super::io::Devices;
+use super::io::{Devices, T_ETHER};
 use super::rom::Micro;
 
 /// Microcycle (ns).
@@ -274,6 +274,9 @@ impl Cpu {
         if self.mem_stall(&mi) {
             return;
         }
+        if task == T_ETHER {
+            self.dev.ether.executing();
+        }
         self.trace[self.trace_pos] = (task, self.mir_addr.0, self.mir_addr.1);
         self.trace_pos = (self.trace_pos + 1) & 63;
 
@@ -318,7 +321,10 @@ impl Cpu {
                 5 => {
                     let m = &mut self.mem_ref;
                     if m.active && !m.refresh {
-                        let k = (m.reads as usize).min(1);
+                        // The double-word toggle is shared by reads and
+                        // stores: the Ether post stores EPLOC (600) and
+                        // reads EBLOC (601) in one reference.
+                        let k = (m.reads as usize + m.writes as usize).min(1);
                         m.reads = m.reads.saturating_add(1);
                         bus &= m.data[k];
                     }
@@ -338,6 +344,10 @@ impl Cpu {
         if emu && mi.f1 == 0o16 {
             // RSNF: the Ethernet interface drives its host address.
             bus &= 0xff00 | self.dev.host_address() as u16;
+        }
+        if task == T_ETHER && matches!(mi.f1, 0o13 | 0o14) {
+            // EILFCT and EPFCT drive the bus.
+            bus &= self.dev.ether.f1_bus(mi.f1);
         }
 
         // ALU.

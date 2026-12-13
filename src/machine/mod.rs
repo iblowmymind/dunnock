@@ -36,6 +36,31 @@ impl Model {
         !matches!(self, Model::Dolphin | Model::Dorado | Model::Alto)
     }
 
+    /// The floppy drive, as the Storage menu names it.
+    pub fn floppy_kind(self) -> &'static str {
+        match self {
+            Model::Dandelion => "8-inch floppy",
+            _ => "5¼-inch floppy",
+        }
+    }
+
+    /// The rigid disk drive, as the Storage menu names it.
+    pub fn rigid_disk_kind(self) -> &'static str {
+        match self {
+            Model::Dolphin => "Shugart SA4000",
+            Model::Dorado => "Trident",
+            Model::Alto => "Diablo",
+            _ => "Rigid disk",
+        }
+    }
+
+    /// Whether the rigid disk takes removable packs (the Dorado's Trident
+    /// and the Alto's Diablo cartridges); the others are sealed drives,
+    /// changed only in the machine's storage settings.
+    pub fn rigid_disk_removable(self) -> bool {
+        matches!(self, Model::Dorado | Model::Alto)
+    }
+
     /// Whether the machine takes the 8010/6085 alternate boot devices.
     pub fn has_alternate_boot(self) -> bool {
         !matches!(self, Model::Dolphin | Model::Dorado | Model::Alto)
@@ -174,8 +199,7 @@ pub fn disk_types(model: Model) -> Vec<(&'static str, String)> {
             })
             .collect(),
         Model::Dolphin => vec![
-            ("sa4000", "29MB Shugart SA4000 (202 cyl, 8 heads, 28 sectors), Alto boot microcode".to_string()),
-            ("sa4000-pilot", "29MB Shugart SA4000, Pilot boot microcode".to_string()),
+            ("sa4000", "29MB Shugart SA4000 (202 cyl, 8 heads, 28 sectors), blank".to_string()),
         ],
         Model::Dorado => dorado::devices::disk_types(),
         Model::Alto => alto::disk::disk_types(),
@@ -224,18 +248,15 @@ pub fn new_disk(model: Model, kind: &str, path: &std::path::Path, host_id: u64) 
             Ok(if duke { format!("6085-2 {} pack, formatted for Pilot 15 (labelless, no volume yet)", t.label) } else { format!("6085 {} pack, formatted with physical volume RD0", t.label) })
         }
         Model::Dolphin => {
-            let initial = match kind.to_ascii_lowercase().as_str() {
-                "sa4000" | "sa4000-alto" => "InitialAltoD0.eb",
-                "sa4000-pilot" => "InitialPilotD0.eb",
-                _ => return Err(format!("unknown 1100 disk type {kind} (sa4000, sa4000-pilot)")),
-            };
-            let dir = crate::config::rom_dir().join("1100").join("boot");
-            let eb = std::fs::read(dir.join(initial)).map_err(|e| format!("{initial}: {e}"))?;
-            let words: Vec<u16> = eb.chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect();
-            let mut d = dolphin::rdc::Sa4000::formatted();
-            d.install_boot_file(&words);
+            // A pack fresh from formatting, as a real one comes: no boot
+            // microcode, no volume.  Installing Alto or Pilot is the
+            // software's job (Ethernet boot, then its installer).
+            if !kind.eq_ignore_ascii_case("sa4000") {
+                return Err(format!("unknown 1100 disk type {kind} (sa4000)"));
+            }
+            let d = dolphin::rdc::Sa4000::formatted();
             d.save_as(path).map_err(|e| e.to_string())?;
-            Ok(format!("1100 SA4000 pack, formatted, with {initial} as its boot microcode"))
+            Ok("1100 SA4000 pack, formatted, blank".to_string())
         }
         Model::Dorado => dorado::devices::new_disk(kind, path),
         Model::Alto => alto::disk::new_disk(kind, path),

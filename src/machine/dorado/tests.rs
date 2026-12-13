@@ -131,15 +131,15 @@ fn altomesa_initmap_runs() {
 }
 
 /// A persistent Dorado session: D1CTL=<dir> (commands as in machine::ctl),
-/// D1MC=<microcode file> (loaded directly), D1KEYS=<boot keys held>, D1DISK=<Trident image>, D0FTPDIR=<file server>.
+/// D1KEYS=<boot keys held>, D1DISK=<Trident image>, D0FTPDIR=<file server>.
 #[test]
 #[ignore]
 fn dorado_session() {
     let mut cfg = crate::config::Config::default();
     cfg.model = crate::machine::Model::Dorado;
-    if let Ok(mc) = std::env::var("D1MC") {
-        cfg.options.insert("dorado.microcode".into(), mc);
-        cfg.options.insert("dorado.boot".into(), "direct".into());
+    // D1NOBOOTSERVER: no built-in boot server on the wire.
+    if std::env::var_os("D1NOBOOTSERVER").is_none() {
+        cfg.options.insert("dorado.boot_server".into(), "true".into());
     }
     if let Ok(k) = std::env::var("D1KEYS") {
         cfg.options.insert("dorado.boot_keys".into(), k);
@@ -152,9 +152,6 @@ fn dorado_session() {
     }
     if let Ok(v) = std::env::var("D1DISPM") {
         cfg.options.insert("dorado.dispm".into(), v);
-    }
-    if let Ok(st) = std::env::var("D1START") {
-        cfg.options.insert("dorado.start".into(), st);
     }
     cfg.hard_disk = std::env::var_os("D1DISK").map(Into::into);
     let mut d = super::system::Dorado::new(&cfg).unwrap();

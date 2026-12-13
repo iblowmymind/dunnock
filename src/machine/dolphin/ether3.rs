@@ -470,6 +470,24 @@ impl Controller for Ether3 {
     }
 }
 
+/// The built-in Pup host's switches for a machine (`prefix` is "dolphin",
+/// "dorado" or "alto"): `<prefix>.boot_server` (true/false, default
+/// false) and `<prefix>.file_server` with `<prefix>.file_server_dir`
+/// (an older configuration with only a directory set has it on).
+/// D0FTPDIR shares a directory whatever the configuration says.
+pub fn servers_from_config(cfg: &crate::config::Config, prefix: &str) -> (bool, Option<PathBuf>) {
+    let get = |k: &str| cfg.options.get(&format!("{prefix}.{k}")).map(|v| v.trim().to_string());
+    let yes = |v: Option<String>| v.is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "on" | "yes" | "1"));
+    let boot = yes(get("boot_server"));
+    let dir = get("file_server_dir").filter(|d| !d.is_empty());
+    let ftp_on = match get("file_server") {
+        Some(v) => yes(Some(v)),
+        None => dir.is_some(),
+    };
+    let files = std::env::var_os("D0FTPDIR").map(PathBuf::from).or(if ftp_on { dir.map(PathBuf::from) } else { None });
+    (boot, files)
+}
+
 /// A Pup "MiscServices" boot server answering D0 microcode requests
 /// (pupType 264b) with the boot file `BFI + 3000b`, sent as data packets of
 /// 3N words (pupType 265b, PupID = 1,,packet number) and an empty end packet.
@@ -492,6 +510,11 @@ pub struct BootServer {
     /// emulators) that were booted from the Ethernet.
     bol: Option<Vec<u16>>,
     bol_next: u64,
+    /// The boot service is switched on: microcode and boot-file requests,
+    /// the boot directory and Breath of Life are answered.  Off, the
+    /// server is only the host behind the FTP server (name, time and
+    /// routing answers), or, with no FTP server either, silent.
+    pub boot: bool,
 }
 
 /// An EFTP transfer of a boot file in answer to a BootFileRequest (Pup type
@@ -581,7 +604,27 @@ const CHUNK: usize = 3 * 84;
 impl BootServer {
     pub fn new(host: u8, dir: PathBuf) -> BootServer {
         let bol = std::fs::read(dir.join("BreathOfLife")).ok().map(|b| b.chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect());
-        BootServer { host, dir, pending: VecDeque::new(), log: Vec::new(), eftp: None, ftp: None, name: "Dunnock".into(), bol, bol_next: BOL_PERIOD_NS }
+        BootServer { host, dir, pending: VecDeque::new(), log: Vec::new(), eftp: None, ftp: None, name: "Dunnock".into(), bol, bol_next: BOL_PERIOD_NS, boot: true }
+    }
+
+    /// The built-in Pup host as configured: the boot service if `boot`,
+    /// the Pup FTP server sharing `files` if given.  With neither, the
+    /// host answers nothing, as on a wire with no servers.
+    pub fn configured(host: u8, dir: PathBuf, boot: bool, files: Option<PathBuf>) -> BootServer {
+        let mut s = BootServer::new(host, dir);
+        s.boot = boot;
+        if !boot {
+            s.bol = None;
+        }
+        if let Some(f) = files {
+            s = s.with_files(f);
+        }
+        s
+    }
+
+    /// Whether the host answers anything at all.
+    fn on(&self) -> bool {
+        self.boot || self.ftp.is_some()
     }
 
     /// The Breath of Life packet: broadcast, from this host, of type 602b,
@@ -606,7 +649,7 @@ impl BootServer {
     /// time (206b).  Returns true if the Pup was one of these.
     fn misc_receive(&mut self, frame: &[u16], now: u64) -> bool {
         let ptype = frame[3] & 0xff;
-        if frame[8] != MISC_SOCKET || frame[7] != 0 || !matches!(ptype, 0o206 | 0o220 | 0o223 | 0o257) {
+        if frame[8] != MISC_SOCKET || frame[7] != 0 || !matches!(ptype, 0o206 | 0o220 | 0o223 | 0o257) || (ptype == 0o257 && !self.boot) {
             return false;
         }
         let from = frame[0] as u8;
@@ -694,7 +737,7 @@ impl BootServer {
             let mut it = line.split_whitespace();
             let (Some(n), Some(name)) = (it.next(), it.next()) else { continue };
             let Ok(bfn) = u16::from_str_radix(n, 8) else { continue };
-            let Ok(meta) = std::fs::metadata(self.dir.join(format!("{bfn:o}.eb"))) else { continue };
+            let Some(meta) = self.path(bfn).and_then(|p| std::fs::metadata(p).ok()) else { continue };
             let name = name.as_bytes();
             let record = 3 + 1 + name.len() / 2;
             if name.len() > 255 {
@@ -717,9 +760,14 @@ impl BootServer {
         packets
     }
 
+    /// Boot file `bfn` (octal): `<bfn>.eb` (microcode and Pilot boot files
+    /// in Ethernet format) or `<bfn>.boot` (an Alto boot file, sent as is).
+    fn path(&self, bfn: u16) -> Option<std::path::PathBuf> {
+        ["eb", "boot"].iter().map(|x| self.dir.join(format!("{bfn:o}.{x}"))).find(|p| p.is_file())
+    }
+
     fn file(&self, bfn: u16) -> Option<Vec<u16>> {
-        let p = self.dir.join(format!("{bfn:o}.eb"));
-        let b = std::fs::read(p).ok()?;
+        let b = std::fs::read(self.path(bfn)?).ok()?;
         Some(b.chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect())
     }
 
@@ -875,6 +923,9 @@ impl Ether3Node for BootServer {
             let head: Vec<String> = frame.iter().take(40).map(|w| format!("{w:o}")).collect();
             eprintln!("ether3 {now}: D0 sent {} words: {}", frame.len(), head.join(" "));
         }
+        if !self.on() {
+            return;
+        }
         if frame.len() >= 17 && frame[1] == NS {
             self.ns_receive(frame, now);
             return;
@@ -892,6 +943,9 @@ impl Ether3Node for BootServer {
             }
         }
         if self.misc_receive(frame, now) || self.gateway_receive(frame, now) {
+            return;
+        }
+        if !self.boot {
             return;
         }
         if frame[3] & 0xff != MICROCODE_REQUEST {

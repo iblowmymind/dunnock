@@ -44,6 +44,9 @@ impl Devices {
 
     pub fn clock(&mut self, cycle: u64, _mem: &mut [u16]) {
         self.display.clock();
+        if self.display.swakmrt() {
+            self.ether.swakmrt();
+        }
         self.disk.clock(cycle);
         self.ether.clock(cycle);
     }
@@ -55,6 +58,7 @@ impl Devices {
     /// Hardware reset (boot).
     pub fn reset(&mut self) {
         self.disk.reset();
+        self.ether.reset();
     }
 
     /// The task switch selected `task`.

@@ -2,13 +2,15 @@
 
 use crate::machine::Machine;
 
-/// ALCTL=<control dir>, ALDISK=<Diablo image>, ALSECS=<emulated seconds>.
+/// ALCTL=<control dir>, ALDISK=<Diablo image>, ALSECS=<emulated seconds>,
+/// ALKEYS=<power-on keys>, ALBOOTSERVER=true, ALBOOTDIR=<boot files>
+/// (D0FTPDIR shares a folder over Pup FTP).
 #[test]
 #[ignore]
 fn alto_session() {
     let mut cfg = crate::config::Config::default();
     cfg.model = crate::machine::Model::Alto;
-    for (env, key) in [("ALRAM", "alto.ram"), ("ALBANKS", "alto.memory_banks"), ("D0FTPDIR", "alto.ftpdir"), ("ALBOOTDIR", "alto.bootdir")] {
+    for (env, key) in [("ALRAM", "alto.ram"), ("ALBANKS", "alto.memory_banks"), ("ALBOOTDIR", "alto.boot_dir"), ("ALBOOTSERVER", "alto.boot_server"), ("ALKEYS", "alto.boot_keys")] {
         if let Ok(v) = std::env::var(env) {
             cfg.options.insert(key.into(), v);
         }

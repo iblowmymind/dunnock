@@ -185,6 +185,11 @@ impl Display {
         self.visible_line() && !self.dwt_block && !self.dht_block && self.fifo.len() < 16
     }
 
+    /// SWAKMRT happened in the microcycle just clocked.
+    pub fn swakmrt(&self) -> bool {
+        self.c == MRT_PHASE + 1
+    }
+
     pub fn wakeups(&self) -> u16 {
         (self.wake_mrt as u16) << T_MRT
             | (self.dwt_wake() as u16) << T_DWT

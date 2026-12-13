@@ -16,10 +16,21 @@ used only to cross-check behaviour.
 - 3 Mb Ethernet with the same emulated Pup boot, name and file server the
   Dolphin uses.
 
-The microcode is loaded straight into the control store at power-on (the
-real machine's baseboard and Initial do this over the Ethernet or from the
-disk). Choose it in the machine settings (`dorado.microcode`):
-`AltoMesaDorado.eb` (Alto emulator with Alto Mesa) or `CedarDorado.eb`.
+The machine boots the way a real Dorado does. At power-on (and at a boot
+from the boot button) the baseboard loads Bootstrap and Initial into the
+control store and starts Initial. Initial reads the keys held down: M, S,
+L, C or T ask the Ethernet for boot file 110 to 114 (Alto/Mesa, Smalltalk,
+Lisp, Cedar, Test). With none held it reads the microcode in the disk's
+Initial region, and if the disk has none, asks the Ethernet for 110.
+Choose the keys held at power-on in the machine settings (Boot ▸ Power-on
+keys, `dorado.boot_keys`).
+
+Ethernet boots need a boot server on the wire. Dunnock has one built in
+(the Pup boot server on the Connectivity page, `dorado.boot_server`); it is
+off unless switched on, and serves `roms/1132/boot` (110-114, the Alto boot
+files DMT (0) and NetExec (10), and `BootDirectory`). The Pup FTP file
+server (`dorado.file_server`, `dorado.file_server_dir`) is off unless
+switched on too.
 
 An Alto pack (`.dsk` or `.bfs` CopyDisk dump) mounted as the hard disk is
 copied once into a T-300 image beside it (`<name>.dorado`), into Alto
@@ -103,13 +114,14 @@ $B --ignored dorado_session --nocapture
 ## Smalltalk-76
 
 `SmalltalkDorado.eb` is DSemu (January 1981): the Alto emulator plus the
-Dorado Smalltalk-76 microcode. Its Alto emulator predates the one in
+Dorado Smalltalk-76 microcode, boot file 111. Hold S at power-on
+(`D1KEYS=S`) with the boot server on. Its Alto emulator predates the one in
 AltoMesaDorado and boots a lower default partition, so put the Alto pack in
-every partition (`D1ALTOPART=all`) and start at InitMap (`D1START=1076`):
+every partition (`D1ALTOPART=all`):
 
 ```
-D1CTL=<dir> D1DISK=xmsmall.dsk D1ALTOPART=all D1START=1076 \
-D1MC=SmalltalkDorado.eb $B --ignored dorado_session --nocapture
+D1CTL=<dir> D1DISK=xmsmall.dsk D1ALTOPART=all D1KEYS=S \
+$B --ignored dorado_session --nocapture
 # then: type Bootfrom xmsmall.boot|
 ```
 
@@ -147,8 +159,9 @@ Commands are appended to `<dir>/cmd` (`type TEXT`, `key NAME down|up`,
 debugging commands `pc`, `hist N`, `until PC RING`, `va ADDR`, `br N OFF`,
 `dev`, `im ADDR`, `ifum SET BYTE`, and `loadmc FILE.eb`, which loads a
 microcode image into the control store and starts it). `boot` pushes the
-boot button. `D1MC` picks the microcode, `D1BOOTDIR` the boot server's
-directory, `D0FTPDIR` the file server's.
+boot button. `D1KEYS` holds boot keys at power-on (M, S, L, C, T),
+`D1NOBOOTSERVER` leaves the built-in boot server off, `D1BOOTDIR` gives it
+another directory, `D0FTPDIR` turns the file server on for that folder.
 
 ## Cross-check against alanswx/xerox-dorado
 

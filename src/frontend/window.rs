@@ -401,6 +401,15 @@ impl App {
                 self.open_settings(&id, Page::General);
             }
             (MenuAction::Configuration, None) => self.tool(ctx, Tool::Settings),
+            (MenuAction::StorageSettings, Some(i)) => {
+                let id = self.sessions[i].id.clone();
+                self.open_settings(&id, Page::Storage);
+            }
+            (MenuAction::StorageSettings, None) => {
+                if let Some(id) = self.profile().map(|p| p.id.clone()) {
+                    self.open_settings(&id, Page::Storage);
+                }
+            }
             (MenuAction::Start, None) => {
                 if !self.library.profiles.is_empty() {
                     self.start(self.selected);
@@ -866,7 +875,7 @@ fn system_rows(c: &Config) -> Rows {
         }
         Model::Dolphin => {
             let o = |k: &str, d: &str| c.options.get(&format!("dolphin.{k}")).cloned().unwrap_or_else(|| d.to_string());
-            let boards: usize = o("storage_boards", "4").parse().unwrap_or(4);
+            let boards: usize = o("storage_boards", "6").parse().unwrap_or(6);
             let kw: usize = o("storage_card_kwords", "96").parse().unwrap_or(96);
             r.push(("Memory".into(), format!("{} KW", boards * kw)));
             r.push(("Crystal".into(), format!("{} MHz", o("crystal_mhz", "40"))));
@@ -874,7 +883,8 @@ fn system_rows(c: &Config) -> Rows {
         Model::Dorado => {
             let o = |k: &str, d: &str| c.options.get(&format!("dorado.{k}")).cloned().unwrap_or_else(|| d.to_string());
             r.push(("Memory".into(), format!("{} MW", o("memory_mw", "1"))));
-            r.push(("Microcode".into(), o("microcode", "AltoMesaDorado.eb")));
+            let keys = o("boot_keys", "");
+            r.push(("Power-on keys".into(), if keys.trim().is_empty() { "None".into() } else { keys }));
         }
         Model::Alto => {
             let o = |k: &str, d: &str| c.options.get(&format!("alto.{k}")).cloned().unwrap_or_else(|| d.to_string());

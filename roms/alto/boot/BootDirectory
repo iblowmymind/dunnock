@@ -1,0 +1,4 @@
+; Boot files this boot server gives out: octal number, name.
+; DMT is what an Ethernet boot gets with only BS held; NetExec is BS and quote.
+0	DMT.boot
+10	NetExec.boot

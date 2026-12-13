@@ -269,8 +269,11 @@ pub struct Dolphin {
     /// Emulated time in picoseconds, and the cycle time.
     now_ps: u64,
     cycle_ps: u64,
-    /// KB0 handed to Initial at power-on (see Settings::boot_keys).
+    /// Power-on keys (KB0 with those keys down, see Settings::boot_keys),
+    /// and where the keyboard boot that hands them to Initial has got to.
     pub boot_keys: Option<u16>,
+    kb_boot: KbBoot,
+    kb_check_ns: u64,
     /// The misc board's time-of-day and power controller.
     pub tms: tms1000::Tms1000,
 }
@@ -297,6 +300,20 @@ pub struct Settings {
 
 /// Keyboard boot selections decoded by Initial (Initial.mc): name, keys
 /// held, KB0 value.
+/// The power-on keyboard boot (Dolphin::select_boot).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum KbBoot {
+    /// Waiting for microcode that reads the keyboard; since when it has.
+    Waiting { since: Option<u64> },
+    /// Keys down; the boot button goes down shortly.
+    Holding { at: u64 },
+    /// Boot button down.
+    Pressing { at: u64 },
+    /// Boot button up; the keys come up shortly.
+    Letting { at: u64 },
+    Done,
+}
+
 pub const BOOT_SELECTIONS: [(&str, &str, u16); 7] = [
     ("alto-disk", "D", 0o175777),
     ("alto-disk-2", "0", 0o177577),
@@ -312,7 +329,7 @@ impl Settings {
         let opt = |k: &str| cfg.options.get(&format!("dolphin.{k}")).map(|v| v.trim().to_ascii_lowercase());
         let storage_boards = match opt("storage_boards") {
             Some(v) => v.parse().ok().filter(|n| (1..=8).contains(n)).ok_or("dolphin.storage_boards must be 1 to 8")?,
-            None => 4,
+            None => 6,
         };
         let card_kwords = match opt("storage_card_kwords") {
             Some(v) => v.parse().ok().filter(|n| matches!(*n, 64 | 96 | 128)).ok_or("dolphin.storage_card_kwords must be 64, 96 or 128")?,
@@ -323,8 +340,8 @@ impl Settings {
             None => 40.0,
         };
         let terminal = match opt("terminal").as_deref() {
-            None | Some("csl") => utvfc::Terminal::Csl,
-            Some("lf") => utvfc::Terminal::LfCsl,
+            Some("csl") => utvfc::Terminal::Csl,
+            None | Some("lf") => utvfc::Terminal::LfCsl,
             Some(_) => return Err("dolphin.terminal must be csl or lf".into()),
         };
         let boot_keys = match opt("boot").as_deref() {
@@ -388,6 +405,8 @@ impl Dolphin {
             tms: tms1000::Tms1000::default(),
             cycle_ps: CYCLE_NS * 1000,
             boot_keys: None,
+            kb_boot: KbBoot::Done,
+            kb_check_ns: 0,
         };
         d.cpu.boot(BootReason::Panel, &mut d.bus);
         d
@@ -401,10 +420,8 @@ impl Dolphin {
             Some(p) => Some(rdc::Sa4000::load(p).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", p.display())))?),
             None => None,
         };
-        let mut server = ether3::BootServer::new(0o1, dir.join("boot"));
-        if let Some(f) = set.file_server_dir.clone() {
-            server = server.with_files(f);
-        }
+        let (boot_on, files) = ether3::servers_from_config(cfg, "dolphin");
+        let server = ether3::BootServer::configured(0o1, dir.join("boot"), boot_on, files);
         let host = (cfg.host_id & 0o377) as u8;
         let boards: Vec<Box<dyn Controller>> = vec![
             Box::new(ether3::Ether3::new(if host == 0 || host == 0o1 || host == 0o377 { 0o100 } else { host }, Box::new(server))),
@@ -419,12 +436,68 @@ impl Dolphin {
         Ok(d)
     }
 
-    /// Leave KB0 for the chosen boot in BootTask's T register, where the
-    /// UTVFC microcode puts it on a keyboard boot (Display.mc) and Initial
-    /// looks for it; this is that boot without the boot PROM's long pause
-    /// after a programmed boot.
+    /// Arm the power-on keys: a keyboard boot with those keys held, done
+    /// as a user would on a real Dolphin. Initial takes the boot keys only
+    /// from a keyboard boot (the running microcode's display task puts KB0
+    /// in BootTask's T1 when it sees the boot button on the keyboard's back
+    /// channel), so the machine first boots as it would anyway, and once
+    /// the running microcode keeps the keyboard words up to date the keys
+    /// go down and the boot button is pressed.
     pub fn select_boot(&mut self) {
-        self.cpu.t[1] = self.boot_keys.unwrap_or(0xffff);
+        self.kb_boot = if self.boot_keys.is_some() { KbBoot::Waiting { since: None } } else { KbBoot::Done };
+    }
+
+    /// Whether the running microcode is keeping the Alto keyboard words
+    /// (177034-177037) in step with the keyboard, i.e. is reading the back
+    /// channel, where a keyboard boot is noticed.
+    fn keyboard_serviced(&self) -> bool {
+        (0o177034..=0o177037u32).all(|va| self.cpu.mem.translate(va).and_then(|r| self.cpu.mem.read(r)) == Some(0xffff))
+    }
+
+    fn kb0_keys(word: u16) -> Vec<Key> {
+        utvfc::kb0_keys(word)
+    }
+
+    /// Step the power-on keyboard boot along (see `select_boot`).
+    fn kb_boot_step(&mut self) {
+        const SETTLED_NS: u64 = 1_000_000_000;
+        const GIVE_UP_NS: u64 = 120_000_000_000;
+        let now = self.now_ns;
+        let Some(word) = self.boot_keys else { return };
+        match self.kb_boot {
+            KbBoot::Done => {}
+            KbBoot::Waiting { since } => {
+                if now > GIVE_UP_NS {
+                    self.kb_boot = KbBoot::Done;
+                } else if !self.keyboard_serviced() {
+                    self.kb_boot = KbBoot::Waiting { since: None };
+                } else if let Some(t) = since {
+                    if now >= t + SETTLED_NS {
+                        for k in Self::kb0_keys(word) {
+                            self.host_input(HostInput::Key(k, true));
+                        }
+                        self.kb_boot = KbBoot::Holding { at: now };
+                    }
+                } else {
+                    self.kb_boot = KbBoot::Waiting { since: Some(now) };
+                }
+            }
+            KbBoot::Holding { at } if now >= at + 200_000_000 => {
+                self.host_input(HostInput::Key(utvfc::BOOT_KEY, true));
+                self.kb_boot = KbBoot::Pressing { at: now };
+            }
+            KbBoot::Pressing { at } if now >= at + 500_000_000 => {
+                self.host_input(HostInput::Key(utvfc::BOOT_KEY, false));
+                self.kb_boot = KbBoot::Letting { at: now };
+            }
+            KbBoot::Letting { at } if now >= at + 300_000_000 => {
+                for k in Self::kb0_keys(word) {
+                    self.host_input(HostInput::Key(k, false));
+                }
+                self.kb_boot = KbBoot::Done;
+            }
+            _ => {}
+        }
     }
 
     fn host_input(&mut self, ev: HostInput) {
@@ -439,6 +512,10 @@ impl Dolphin {
         self.now_ps += c * self.cycle_ps;
         self.now_ns = self.now_ps / 1000;
         self.bus.advance(self.now_ns);
+        if self.kb_boot != KbBoot::Done && self.now_ns >= self.kb_check_ns {
+            self.kb_check_ns = self.now_ns + 1_000_000;
+            self.kb_boot_step();
+        }
         // The TMS1000's SetTime input is RS232 output bit 0o20; its output
         // is the TimeOut branch condition. Its alarm turns the D0 on.
         if self.tms.tick(self.now_ns, self.cpu.rs232_out & 0o20 != 0, self.cpu.powered) {

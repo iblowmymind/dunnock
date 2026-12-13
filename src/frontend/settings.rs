@@ -291,11 +291,10 @@ impl Settings {
     fn dolphin_system(&mut self, ui: &mut egui::Ui) {
         let opts = &mut self.edit.options;
         let get = |o: &std::collections::BTreeMap<String, String>, k: &str, d: &str| o.get(&format!("dolphin.{k}")).cloned().unwrap_or_else(|| d.to_string());
-        let mut boards = get(opts, "storage_boards", "4");
+        let mut boards = get(opts, "storage_boards", "6");
         let mut crystal = get(opts, "crystal_mhz", "40");
         let mut kw = get(opts, "storage_card_kwords", "96");
-        let mut terminal = get(opts, "terminal", "csl");
-        let mut files = get(opts, "file_server_dir", "");
+        let mut terminal = get(opts, "terminal", "lf");
         let mut boot = get(opts, "boot", "default");
         widgets::card(ui, "Processor", |ui| {
             widgets::form(ui, "d0sys", |ui| {
@@ -323,62 +322,49 @@ impl Settings {
             });
             widgets::hint(ui, "Smalltalk-80 needs four 128K-word boards.");
         });
-        widgets::card(ui, "Pup File server", |ui| {
-            widgets::form(ui, "d0ftp", |ui| {
-                widgets::row(ui, "Directory", |ui| {
-                    ui.add(widgets::text_edit(&mut files));
-                });
-            });
-            widgets::hint(ui, "A host folder served by a Pup FTP server on the Ethernet, e.g. {DUNNOCK}<LISP>LISP.SYSOUT");
-        });
         widgets::card(ui, "Terminal", |ui| {
             widgets::form(ui, "d0term", |ui| {
                 widgets::row(ui, "Monitor", |ui| {
-                    egui::ComboBox::from_id_salt("d0mon").width(240.0).selected_text(if terminal == "lf" { "Large format (1024 × 808)" } else { "CSL (608 × 808)" }).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut terminal, "csl".to_string(), "CSL (608 × 808)");
+                    egui::ComboBox::from_id_salt("d0mon").width(240.0).selected_text(if terminal == "csl" { "CSL (608 × 808)" } else { "Large format (1024 × 808)" }).show_ui(ui, |ui| {
                         ui.selectable_value(&mut terminal, "lf".to_string(), "Large format (1024 × 808)");
+                        ui.selectable_value(&mut terminal, "csl".to_string(), "CSL (608 × 808)");
                     });
                 });
             });
         });
         widgets::card(ui, "Boot", |ui| {
             widgets::form(ui, "d0boot", |ui| {
-                widgets::row(ui, "Power-on boot", |ui| {
+                widgets::row(ui, "Power-on keys", |ui| {
                     let label = |b: &str| -> String {
                         match crate::machine::dolphin::BOOT_SELECTIONS.iter().find(|s| s.0 == b) {
                             Some((n, k, _)) => format!("{n} (keys {k})"),
-                            None => "Default (Initial's choice)".to_string(),
+                            None => "None (Initial's default)".to_string(),
                         }
                     };
                     egui::ComboBox::from_id_salt("d0bootsel").width(240.0).selected_text(label(&boot)).show_ui(ui, |ui| {
                         ui.selectable_value(&mut boot, "default".to_string(), label("default"));
-                        // alphamesa-ether needs boot files 43001-43003, which
-                        // the built-in boot server does not have.
-                        for (n, _, _) in crate::machine::dolphin::BOOT_SELECTIONS.iter().filter(|s| s.0 != "alphamesa-ether") {
+                        for (n, _, _) in crate::machine::dolphin::BOOT_SELECTIONS.iter() {
                             ui.selectable_value(&mut boot, n.to_string(), label(n));
                         }
                     });
                 });
             });
-            widgets::hint(ui, "What Initial boots at power-on, as if the keys shown were held (D = Alto disk, P = Pilot disk, BS = Ethernet). Later boots can still be chosen by holding the keys, or with Pause. The built-in boot server has the Pilot (Othello) boot files; Alto Ethernet boots need the Alto NetExec added to roms/1100/boot.");
+            widgets::hint(ui, "Keys held down when the machine is switched on, with the keyboard's boot button (Pause) pressed once the microcode is up, as on a real Dolphin (D = Alto disk, P = Pilot disk, BS = Ethernet). Later boots: hold the keys and press Pause.");
         });
         opts.insert("dolphin.boot".into(), boot);
         opts.insert("dolphin.storage_boards".into(), boards);
         opts.insert("dolphin.storage_card_kwords".into(), kw);
         opts.insert("dolphin.crystal_mhz".into(), crystal);
         opts.insert("dolphin.terminal".into(), terminal);
-        opts.insert("dolphin.file_server_dir".into(), files);
     }
 
     fn dorado_system(&mut self, ui: &mut egui::Ui) {
         let opts = &mut self.edit.options;
         let get = |o: &std::collections::BTreeMap<String, String>, k: &str, d: &str| o.get(&format!("dorado.{k}")).cloned().unwrap_or_else(|| d.to_string());
         let mut mem = get(opts, "memory_mw", "1");
-        let mut mc = get(opts, "microcode", "AltoMesaDorado.eb");
-        let mut files = get(opts, "file_server_dir", "");
         let mut dispm = get(opts, "dispm", "false");
         let mut monitor = get(opts, "monitor", "alto");
-        let mut start = get(opts, "start", "");
+        let mut keys = get(opts, "boot_keys", "").trim().to_ascii_uppercase();
         widgets::card(ui, "Processor", |ui| {
             widgets::form(ui, "d1sys", |ui| {
                 widgets::row(ui, "Memory", |ui| {
@@ -388,20 +374,26 @@ impl Settings {
                         }
                     });
                 });
-                widgets::row(ui, "Microcode", |ui| {
-                    egui::ComboBox::from_id_salt("d1mc").width(240.0).selected_text(mc.clone()).show_ui(ui, |ui| {
-                        for (f, d) in crate::machine::dorado::system::MICROCODES {
-                            ui.selectable_value(&mut mc, f.to_string(), format!("{f} — {d}"));
+            });
+        });
+        widgets::card(ui, "Boot", |ui| {
+            widgets::form(ui, "d1boot", |ui| {
+                widgets::row(ui, "Power-on keys", |ui| {
+                    let label = |k: &str| -> String {
+                        match crate::machine::dorado::system::BOOT_KEYS.iter().find(|b| b.0 == k) {
+                            Some((k, what, bfn)) => format!("{what} (key {k}, boot file {bfn:o})"),
+                            None => "None (disk, then Ethernet 110)".to_string(),
+                        }
+                    };
+                    egui::ComboBox::from_id_salt("d1keys").width(240.0).selected_text(label(&keys)).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut keys, String::new(), label(""));
+                        for (k, _, _) in crate::machine::dorado::system::BOOT_KEYS {
+                            ui.selectable_value(&mut keys, k.to_string(), label(k));
                         }
                     });
                 });
             });
-            widgets::form(ui, "d1start", |ui| {
-                widgets::row(ui, "Start address", |ui| {
-                    ui.add(widgets::text_edit(&mut start));
-                });
-            });
-            widgets::hint(ui, "The microcode loaded at power-on (in the real machine, by the baseboard from the Ethernet or disk). AltoMesaDorado emulates the Alto and runs Alto Mesa; CedarDorado runs Pilot/Cedar. Start address: octal microcode address to start at; leave empty for the file's own.");
+            widgets::hint(ui, "Keys held down when the machine is switched on or reset; Initial reads them and boots that microcode from the Ethernet. With none held it boots the microcode in the disk's Initial region, if the disk has one, else Alto/Mesa from the Ethernet. Ethernet boots need a boot server on the wire (Connectivity).");
         });
         widgets::card(ui, "Display", |ui| {
             widgets::form(ui, "d1disp", |ui| {
@@ -420,20 +412,13 @@ impl Settings {
             });
             widgets::hint(ui, "Cedar needs the DispM board. Interlisp-D needs the large-format monitor.");
         });
-        widgets::card(ui, "Pup File server", |ui| {
-            widgets::form(ui, "d1ftp", |ui| {
-                widgets::row(ui, "Directory", |ui| {
-                    ui.add(widgets::text_edit(&mut files));
-                });
-            });
-            widgets::hint(ui, "A host folder served by a Pup FTP server on the Ethernet, e.g. {DUNNOCK}<LISP>LISP.SYSOUT");
-        });
         opts.insert("dorado.memory_mw".into(), mem);
-        opts.insert("dorado.microcode".into(), mc);
-        opts.insert("dorado.file_server_dir".into(), files);
         opts.insert("dorado.dispm".into(), dispm);
         opts.insert("dorado.monitor".into(), monitor);
-        opts.insert("dorado.start".into(), start.trim().to_string());
+        opts.insert("dorado.boot_keys".into(), keys);
+        opts.remove("dorado.microcode");
+        opts.remove("dorado.start");
+        opts.remove("dorado.boot");
     }
 
     fn alto_system(&mut self, ui: &mut egui::Ui) {
@@ -441,6 +426,7 @@ impl Settings {
         let get = |o: &std::collections::BTreeMap<String, String>, k: &str, d: &str| o.get(&format!("alto.{k}")).cloned().unwrap_or_else(|| d.to_string());
         let mut banks = get(opts, "memory_banks", "4");
         let mut ram = get(opts, "ram", "3k");
+        let mut keys = get(opts, "boot_keys", "").trim().to_ascii_uppercase();
         widgets::card(ui, "Processor", |ui| {
             widgets::form(ui, "altosys", |ui| {
                 widgets::row(ui, "Memory", |ui| {
@@ -458,6 +444,26 @@ impl Settings {
             });
             widgets::hint(ui, "Alto II options: the extended memory board and the 3K control RAM (needed by Smalltalk and later Mesa microcode).");
         });
+        widgets::card(ui, "Boot", |ui| {
+            widgets::form(ui, "altoboot", |ui| {
+                widgets::row(ui, "Power-on keys", |ui| {
+                    let label = |k: &str| -> String {
+                        match crate::machine::alto::system::BOOT_KEYS.iter().find(|b| b.0 == k) {
+                            Some((k, what)) => format!("{what} (keys {k})"),
+                            None => "None (boot from the disk)".to_string(),
+                        }
+                    };
+                    egui::ComboBox::from_id_salt("altokeys").width(240.0).selected_text(label(&keys)).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut keys, String::new(), label(""));
+                        for (k, _) in crate::machine::alto::system::BOOT_KEYS {
+                            ui.selectable_value(&mut keys, k.to_string(), label(k));
+                        }
+                    });
+                });
+            });
+            widgets::hint(ui, "Keys held down when the machine is switched on or reset, as on a real Alto: BS boots from the Ethernet (the boot server's Breath of Life loader), which needs a boot server on the wire (Connectivity). Later boots: hold the keys and press Pause.");
+        });
+        opts.insert("alto.boot_keys".into(), keys);
         opts.insert("alto.memory_banks".into(), banks);
         opts.insert("alto.ram".into(), ram);
     }
@@ -543,6 +549,15 @@ impl Settings {
                 });
             });
         });
+        let prefix = match self.edit.model {
+            Model::Dolphin => Some("dolphin"),
+            Model::Dorado => Some("dorado"),
+            Model::Alto => Some("alto"),
+            _ => None,
+        };
+        if let Some(m) = prefix {
+            self.pup_servers(ui, m);
+        }
         if !self.edit.model.has_serial() {
             return;
         }
@@ -560,6 +575,41 @@ impl Settings {
             });
             widgets::hint(ui, "none, printer[:PAPER], 4045[:PAPER], listen:PORT, connect:HOST:PORT or file:PATH");
         });
+    }
+
+    /// The built-in Pup host on the Ethernet: a boot server and a Pup FTP
+    /// file server, each off until switched on. A real machine boots the
+    /// same way with or without them; they stand in for the boot and file
+    /// servers that were on the PARC networks.
+    fn pup_servers(&mut self, ui: &mut egui::Ui, m: &str) {
+        let opts = &mut self.edit.options;
+        let flag = |o: &std::collections::BTreeMap<String, String>, k: &str| matches!(o.get(&format!("{m}.{k}")).map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("true" | "on" | "yes" | "1"));
+        let mut boot = flag(opts, "boot_server");
+        let dir = opts.get(&format!("{m}.file_server_dir")).cloned().unwrap_or_default();
+        // An older settings file has only the directory: on when one is set.
+        let mut ftp = match opts.get(&format!("{m}.file_server")) {
+            Some(_) => flag(opts, "file_server"),
+            None => !dir.trim().is_empty(),
+        };
+        let mut dir = dir;
+        widgets::card(ui, "Pup boot server", |ui| {
+            ui.checkbox(&mut boot, "Answer boot requests");
+            widgets::hint(ui, "A built-in Pup host that answers microcode and boot-file requests (and Breath of Life) from the boot files in roms. Off: the machine boots only from its disk, or from a boot server elsewhere on the network.");
+        });
+        widgets::card(ui, "Pup File server", |ui| {
+            ui.checkbox(&mut ftp, "Serve a folder over Pup FTP");
+            ui.add_enabled_ui(ftp, |ui| {
+                widgets::form(ui, &format!("{m}ftp"), |ui| {
+                    widgets::row(ui, "Directory", |ui| {
+                        ui.add(widgets::text_edit(&mut dir));
+                    });
+                });
+            });
+            widgets::hint(ui, "A host folder served by a Pup FTP server on the Ethernet, e.g. {DUNNOCK}<LISP>LISP.SYSOUT");
+        });
+        opts.insert(format!("{m}.boot_server"), boot.to_string());
+        opts.insert(format!("{m}.file_server"), ftp.to_string());
+        opts.insert(format!("{m}.file_server_dir"), dir);
     }
 
     /// The clock: host local time, host time shifted by a signed offset, or

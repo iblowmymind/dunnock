@@ -10,6 +10,22 @@ use crate::input::{Key, MouseButton};
 use crate::machine::Machine;
 use crate::video::Framebuffer;
 
+/// Power-on key choices: keys held down while the boot button is pressed
+/// (BS: boot from the Ethernet; the other keys spell the boot file number,
+/// EtherBoot memo: 3 2 W Q S A 9 I X O L , " ] BLANK-MIDDLE BLANK-TOP, most
+/// significant bit first).  None held: boot from the disk.
+pub const BOOT_KEYS: [(&str, &str); 2] = [("BS", "Ethernet: DMT, boot file 0"), ("BS '", "Ethernet: NetExec, boot file 10")];
+
+/// Power-on keys are let go after this long, or as soon as a real key is
+/// pressed.  The boot loader reads them only when a Breath of Life packet
+/// has come (a gateway sends one every 5 s), so they stay down past that,
+/// as a user holds them until the small square appears.
+const KEY_HOLD_NS: u64 = 8_000_000_000;
+
+fn boot_keys(s: &str) -> Vec<Key> {
+    s.split([' ', ',', '+']).filter(|k| !k.is_empty()).filter_map(|k| if k.eq_ignore_ascii_case("BS") { Some(Key::Backspace) } else { Key::from_name(k) }).collect()
+}
+
 /// Visible raster: 606 x 808.
 pub const WIDTH: usize = 606;
 pub const HEIGHT: usize = 808;
@@ -18,6 +34,10 @@ pub struct Alto {
     pub cpu: Cpu,
     fb: Framebuffer,
     now_ns: u64,
+    /// Power-on keys, those held now, and when to let them go.
+    boot_keys: Vec<Key>,
+    held: Vec<Key>,
+    release_at: u64,
 }
 
 fn opt(cfg: &Config, k: &str, d: &str) -> String {
@@ -32,7 +52,26 @@ impl Alto {
         let banks: usize = opt(cfg, "memory_banks", "4").parse().unwrap_or(4).clamp(1, 4);
         let dev = Devices::new(cfg)?;
         let cpu = Cpu::new(mi, k, ram, banks * 65536, dev);
-        Ok(Alto { cpu, fb: Framebuffer::new(WIDTH, HEIGHT), now_ns: 0 })
+        let mut a = Alto { cpu, fb: Framebuffer::new(WIDTH, HEIGHT), now_ns: 0, boot_keys: boot_keys(&opt(cfg, "boot_keys", "")), held: Vec::new(), release_at: 0 };
+        a.hold_boot_keys();
+        Ok(a)
+    }
+
+    /// Hold the power-on keys down, as the user would while pressing the
+    /// boot button.
+    fn hold_boot_keys(&mut self) {
+        self.release_keys();
+        for &k in &self.boot_keys {
+            self.cpu.dev.key(k, true);
+        }
+        self.held = self.boot_keys.clone();
+        self.release_at = self.now_ns + KEY_HOLD_NS;
+    }
+
+    fn release_keys(&mut self) {
+        for k in std::mem::take(&mut self.held) {
+            self.cpu.dev.key(k, false);
+        }
     }
 
     pub fn sync_time(&mut self) {
@@ -51,6 +90,9 @@ impl Machine for Alto {
             self.cpu.step();
         }
         self.now_ns += ns;
+        if !self.held.is_empty() && self.now_ns >= self.release_at {
+            self.release_keys();
+        }
         self.cpu.dev.copy_framebuffer(&mut self.fb);
     }
     fn now_ns(&self) -> u64 {
@@ -63,11 +105,15 @@ impl Machine for Alto {
         self.cpu.dev.copy_framebuffer(&mut self.fb);
     }
     fn key(&mut self, key: Key, down: bool) {
+        // The boot button: whatever keys the user holds choose the boot.
         if key == Key::Pause {
             if down {
                 self.cpu.reset();
             }
             return;
+        }
+        if down && !self.held.is_empty() {
+            self.release_keys();
         }
         self.cpu.dev.key(key, down);
     }
@@ -91,5 +137,6 @@ impl Machine for Alto {
     }
     fn reset(&mut self) {
         self.cpu.reset();
+        self.hold_boot_keys();
     }
 }

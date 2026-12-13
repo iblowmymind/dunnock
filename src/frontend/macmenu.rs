@@ -1,12 +1,12 @@
 //! The macOS menu bar: the same commands as the in-window menu bar other
-//! platforms draw (Machine, Media, View, Help), in the system menu bar
+//! platforms draw (Machine, Storage, View, Help), in the system menu bar
 //! where Mac applications keep them, with the application, Edit and
 //! Window menus a Mac application has.
 
 pub(crate) use super::session::MenuState;
 use super::session::MenuAction;
 use crate::config::BootDevice;
-use crate::machine::{self, Model};
+use crate::machine::Model;
 use eframe::egui;
 use muda::accelerator::{Accelerator, Code, Modifiers};
 use muda::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem as P, Submenu};
@@ -91,21 +91,22 @@ pub struct NativeMenu {
     machine_items: Vec<MenuItem>,
     boot_menu: Submenu,
     boot: Vec<(BootDevice, CheckMenuItem)>,
-    floppy_label: MenuItem,
-    floppy_unload: MenuItem,
-    write_protect: CheckMenuItem,
-    disk_label: MenuItem,
-    disk_unload: MenuItem,
-    disk_new: Submenu,
-    scanner: Vec<Box<dyn muda::IsMenuItem>>,
-    scan_label: MenuItem,
-    scan_place: MenuItem,
-    scan_remove: MenuItem,
     scales: Vec<(u32, CheckMenuItem)>,
     fullscreen: CheckMenuItem,
-    media: Submenu,
-    scanner_shown: bool,
+    /// The Storage menu, rebuilt whenever the drives or their media change.
+    storage: Submenu,
     state: Option<MenuState>,
+}
+
+fn action_item(actions: &mut HashMap<MenuId, MenuAction>, text: &str, enabled: bool, a: MenuAction) -> MenuItem {
+    let i = MenuItem::new(text, enabled, None);
+    actions.insert(i.id().clone(), a);
+    i
+}
+
+/// What the Storage menu shows; it is rebuilt when this changes.
+fn storage_key(s: &MenuState) -> (Model, bool, bool, Option<String>, Option<String>, bool, Option<Option<String>>) {
+    (s.model, s.has_machine, s.selected, s.floppy.clone(), s.hard_disk.clone(), s.write_protect, s.scanner.clone())
 }
 
 impl NativeMenu {
@@ -179,30 +180,9 @@ impl NativeMenu {
         menu.append(&edit).ok()?;
         menu.append(&machine_menu).ok()?;
 
-        // Media.
-        let floppy_caption = MenuItem::new("Floppy Disk", false, None);
-        let floppy_label = MenuItem::new("Empty", false, None);
-        let floppy_load = item(&mut actions, "Insert Floppy…", MenuAction::FloppyLoad, None);
-        let floppy_unload = item(&mut actions, "Eject Floppy", MenuAction::FloppyUnload, None);
-        let write_protect = check(&mut actions, "Write Protect", MenuAction::FloppyWriteProtect, None);
-        let disk_caption = MenuItem::new("Rigid Disk", false, None);
-        let disk_label = MenuItem::new("None", false, None);
-        let disk_load = item(&mut actions, "Choose Rigid Disk…", MenuAction::DiskLoad, None);
-        let disk_new = Submenu::new("New Rigid Disk", true);
-        let disk_unload = item(&mut actions, "Remove Rigid Disk", MenuAction::DiskUnload, None);
-        let media = Submenu::with_items(
-            "Media",
-            true,
-            &[&floppy_caption, &floppy_label, &floppy_load, &floppy_unload, &write_protect, &P::separator(), &disk_caption, &disk_label, &disk_load, &disk_new, &disk_unload],
-        )
-        .ok()?;
-        menu.append(&media).ok()?;
-        // The scanner's items join the Media menu when an SPO is fitted.
-        let scan_label = MenuItem::new("No page on the glass", false, None);
-        let scan_place = item(&mut actions, "Place Page…", MenuAction::ScanPlace, None);
-        let scan_remove = item(&mut actions, "Remove Page", MenuAction::ScanRemove, None);
-        let scanner: Vec<Box<dyn muda::IsMenuItem>> =
-            vec![Box::new(P::separator()), Box::new(MenuItem::new("Scanner", false, None)), Box::new(scan_label.clone()), Box::new(scan_place.clone()), Box::new(scan_remove.clone())];
+        // Storage: filled in by `refresh`.
+        let storage = Submenu::new("Storage", true);
+        menu.append(&storage).ok()?;
 
         // View.
         let view = Submenu::new("View", true);
@@ -251,23 +231,12 @@ impl NativeMenu {
             pause,
             remove,
             settings,
-            machine_items: vec![reset, power_off, floppy_load, disk_load, shot, keyboard_item],
+            machine_items: vec![reset, power_off, shot, keyboard_item],
             boot_menu,
             boot,
-            floppy_label,
-            floppy_unload,
-            write_protect,
-            disk_label,
-            disk_unload,
-            disk_new,
-            scanner,
-            scan_label,
-            scan_place,
-            scan_remove,
             scales,
             fullscreen,
-            media,
-            scanner_shown: false,
+            storage,
             state: None,
         })
     }
@@ -292,43 +261,59 @@ impl NativeMenu {
             c.set_checked(m && *b == s.boot);
             c.set_enabled(m && (s.model == Model::Dandelion || !b.dandelion_only()));
         }
-        self.floppy_label.set_text(s.floppy.as_deref().unwrap_or("Empty"));
-        self.floppy_unload.set_enabled(m && s.floppy.is_some());
-        self.write_protect.set_enabled(m);
-        self.write_protect.set_checked(s.write_protect);
-        self.disk_label.set_text(s.hard_disk.as_deref().unwrap_or("None"));
-        self.disk_unload.set_enabled(m && s.hard_disk.is_some());
-        self.disk_new.set_enabled(m && !machine::disk_types(s.model).is_empty());
         for (n, c) in &self.scales {
             c.set_enabled(m);
             c.set_checked(m && *n == s.scale);
         }
         self.fullscreen.set_enabled(m);
         self.fullscreen.set_checked(s.fullscreen);
-        // The scanner's items, while the active machine has one.
-        if s.scanner.is_some() != self.scanner_shown {
-            self.scanner_shown = s.scanner.is_some();
-            for i in &self.scanner {
-                if self.scanner_shown {
-                    let _ = self.media.append(i.as_ref());
-                } else {
-                    let _ = self.media.remove(i.as_ref());
-                }
-            }
-        }
-        let page = s.scanner.clone().flatten();
-        self.scan_label.set_text(page.as_deref().unwrap_or("No page on the glass"));
-        self.scan_place.set_enabled(s.scanner.is_some());
-        self.scan_remove.set_enabled(page.is_some());
-        if self.state.as_ref().map(|o| o.model) != Some(s.model) {
-            while self.disk_new.remove_at(0).is_some() {}
-            for (key, desc) in machine::disk_types(s.model) {
-                let i = MenuItem::new(desc, true, None);
-                self.actions.insert(i.id().clone(), MenuAction::DiskNew(key));
-                let _ = self.disk_new.append(&i);
-            }
+        if self.state.as_ref().map(storage_key) != Some(storage_key(&s)) {
+            self.build_storage(&s);
         }
         self.state = Some(s);
+    }
+
+    /// The Storage menu, laid out as VSEmu's (and as the in-window menu):
+    /// each drive on a row, "unit: medium · drive"; a drive that takes
+    /// removable media has a submenu to change or eject it, a sealed one
+    /// is only shown.
+    fn build_storage(&mut self, s: &MenuState) {
+        let menu = &self.storage;
+        while menu.remove_at(0).is_some() {}
+        let a = &mut self.actions;
+        let m = s.has_machine;
+        let label = |t: &str| MenuItem::new(t, false, None);
+        if s.model.has_floppy() {
+            let _ = menu.append(&label("Floppy Drive"));
+            let row = Submenu::new(format!("    0: {} · {}", s.floppy.as_deref().unwrap_or("No disk"), s.model.floppy_kind()), m);
+            let _ = row.append(&action_item(a, if s.floppy.is_some() { "Change Disk…" } else { "Insert Disk…" }, m, MenuAction::FloppyLoad));
+            let _ = row.append(&action_item(a, "Eject", m && s.floppy.is_some(), MenuAction::FloppyUnload));
+            let wp = CheckMenuItem::new("Write Protect", m, s.write_protect, None);
+            a.insert(wp.id().clone(), MenuAction::FloppyWriteProtect);
+            let _ = row.append(&wp);
+            let _ = menu.append(&row);
+            let _ = menu.append(&P::separator());
+        }
+        let _ = menu.append(&label("Rigid Disk"));
+        let removable = s.model.rigid_disk_removable();
+        let text = format!("    0: {} · {}", s.hard_disk.as_deref().unwrap_or(if removable { "No pack" } else { "No image" }), s.model.rigid_disk_kind());
+        if removable {
+            let row = Submenu::new(text, m);
+            let _ = row.append(&action_item(a, if s.hard_disk.is_some() { "Change Pack…" } else { "Insert Pack…" }, m, MenuAction::DiskLoad));
+            let _ = row.append(&action_item(a, "Eject", m && s.hard_disk.is_some(), MenuAction::DiskUnload));
+            let _ = menu.append(&row);
+        } else {
+            let _ = menu.append(&label(&text));
+        }
+        if let Some(page) = &s.scanner {
+            let _ = menu.append(&P::separator());
+            let _ = menu.append(&label("Scanner"));
+            let _ = menu.append(&label(page.as_deref().unwrap_or("No page on the glass")));
+            let _ = menu.append(&action_item(a, "Place Page…", true, MenuAction::ScanPlace));
+            let _ = menu.append(&action_item(a, "Remove Page", page.is_some(), MenuAction::ScanRemove));
+        }
+        let _ = menu.append(&P::separator());
+        let _ = menu.append(&action_item(a, "Storage Settings…", s.selected || m, MenuAction::StorageSettings));
     }
 
     /// Commands chosen since the last call.
