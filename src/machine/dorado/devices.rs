@@ -12,7 +12,8 @@ use crate::machine::dolphin::altopack::AltoPack;
 use crate::video::Framebuffer;
 
 pub fn attach(cpu: &mut Cpu, cfg: &Config) -> std::io::Result<()> {
-    let dir = crate::config::rom_dir().join("1132").join("boot");
+    // D1BOOTDIR: boot-server files from there instead (debugging aid).
+    let dir = std::env::var_os("D1BOOTDIR").map(std::path::PathBuf::from).unwrap_or_else(|| crate::config::rom_dir().join("1132").join("boot"));
     let files = std::env::var_os("D0FTPDIR")
         .map(std::path::PathBuf::from)
         .or_else(|| cfg.options.get("dorado.file_server_dir").filter(|s| !s.is_empty()).map(Into::into));
