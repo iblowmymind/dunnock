@@ -258,6 +258,14 @@ Single settings can also be given for one run, such as
   Decline the personal profile again if Ivy is empty. When the CommandTool
   prompt returns, enter `Checkpoint`. Use **Rigid disk** for future starts.
 
+  On a cold boot from a copy of the checkpointed Q2040, CommandTool
+  showed `Rollback at` and listed all three font definitions with
+  `ls [Cyan]<CedarFonts>Top>*`. If parts of the login screen still cover
+  Viewers, click **Idle** at the far right of the top bar, even if its
+  label is missing. When the screen goes black, press Space, log in
+  again and decline the profile if Ivy is empty. Cedar redraws Viewers
+  with the same CommandTool session.
+
 ## Logging
 
 `DUNNOCK_NETLOG=1` prints each service's work to the standard error

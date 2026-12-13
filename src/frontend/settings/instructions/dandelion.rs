@@ -204,7 +204,9 @@ pub(super) const CATEGORIES: &[Category] = &[
         title: "Cedar",
         setup: "Choose 1536 KW, 16K control store and −40 years. Enable Pup boot, XNS boot and Pup FTP. \
                 Give Ivy / CedarUser an empty writable folder. Add an enabled Grapevine account such as \
-                CedarUser.pa.",
+                CedarUser.pa.\nIf login text remains over CommandTool after rollback, click Idle at the far \
+                right of the top bar, even if the label is missing. Press Space and log in again to \
+                redraw Viewers.",
         releases: &[
             release(
                 "6.1 • Network installation",
@@ -221,8 +223,10 @@ pub(super) const CATEGORIES: &[Category] = &[
             release(
                 "6.1 • Installed disk",
                 "Extract Cedar61.7z and select a copy of Cedar61-DLion-q2040.img. Choose Rigid disk and \
-                Reset. Log in, then run Checkpoint in CommandTool.",
+                Reset. Log in and decline the personal profile if Ivy is empty. Check the Cyan share \
+                in CommandTool with the command below.",
             )
+                .command("ls [Cyan]<CedarFonts>Top>*")
                 .media(&[
                     ("Cedar disk", "https://github.com/iblowmymind/dunnock/releases/download/prebuilt-disks/Cedar61.7z"),
                 ])
