@@ -512,6 +512,7 @@ impl Cpu {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
     fn finish_loads(&mut self, mi: &Micro, task: u8, raddr: usize, bus: u16, alu: u16, cy: bool, sh: u16, dns: bool, new_carry: bool, ram_task: bool) {
         let ir = self.ir;
         let emu = task == EMULATOR;

@@ -119,6 +119,11 @@ pub trait Machine: Send {
     fn name(&self) -> &'static str;
     /// Run for (approximately) `ns` nanoseconds of emulated time.
     fn run_for(&mut self, ns: u64);
+    /// Run without eagerly rendering a screen. Front ends using this call
+    /// must request refresh_display before reading the framebuffer.
+    fn run_for_deferred(&mut self, ns: u64) {
+        self.run_for(ns);
+    }
     /// Current emulated time in nanoseconds.
     fn now_ns(&self) -> u64;
     fn framebuffer(&self) -> &Framebuffer;

@@ -11,9 +11,10 @@ use crate::machine::daybreak::sysconfig;
 use crate::machine::{self, Machine, Model};
 use eframe::egui;
 use egui_file_dialog::FileDialog;
+use parking_lot::FairMutex;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// On macOS the menu lives in the system menu bar.
@@ -32,10 +33,8 @@ fn menu_bar_height(ctx: &egui::Context) -> f32 {
     }
 }
 
-/// The machine and its run state, shared with the runner thread. The UI
-/// takes the machine for the length of a frame and puts it back; between
-/// frames the runner runs it, so it keeps running when its window gets no
-/// frames (hidden, minimised or covered).
+/// The runner releases the machine between short slices. A fair lock lets
+/// input and display requests through without sleeping between slices.
 struct Core {
     machine: Option<Box<dyn Machine>>,
     running: bool,
@@ -50,12 +49,6 @@ struct Core {
     crashed: Option<String>,
 }
 
-/// Lock the core even if a thread panicked while holding it: the state it
-/// guards stays usable (a crashed machine is dropped, not used again).
-fn lock(core: &Mutex<Core>) -> std::sync::MutexGuard<'_, Core> {
-    core.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 fn panic_text(e: &(dyn std::any::Any + Send)) -> String {
     e.downcast_ref::<&str>()
         .map(|s| s.to_string())
@@ -64,66 +57,58 @@ fn panic_text(e: &(dyn std::any::Any + Send)) -> String {
 }
 
 /// The runner thread: runs the machine in real time (or flat out).
-fn runner(core: Arc<Mutex<Core>>, beep: Arc<AtomicU32>) {
+fn runner(core: Arc<FairMutex<Core>>, beep: Arc<AtomicU32>) {
+    const SLICE: Duration = Duration::from_millis(2);
     loop {
-        let throttle;
-        {
-            let mut g = lock(&core);
-            if g.stop {
-                return;
-            }
-            let now = Instant::now();
-            if g.restart_timing {
-                g.restart_timing = false;
-                g.last_tick = now;
-                g.speed_window = (now, g.machine.as_ref().map(|m| m.now_ns()).unwrap_or(0));
-            }
-            throttle = g.throttle;
-            let running = g.running;
-            if running && g.machine.is_none() {
-                // The UI has the machine for a frame: the time it holds it
-                // is run when it comes back.
+        let mut g = core.lock();
+        if g.stop {
+            return;
+        }
+        if !g.running || g.machine.is_none() {
+            beep.store(0f32.to_bits(), Ordering::Relaxed);
+            drop(g);
+            std::thread::park();
+            continue;
+        }
+        let now = Instant::now();
+        if g.restart_timing {
+            g.restart_timing = false;
+            g.last_tick = now;
+            g.speed_window = (now, g.machine.as_ref().unwrap().now_ns());
+        }
+        let mut budget = SLICE;
+        if g.throttle {
+            // Carry outstanding time across slices, capping catch-up after
+            // a host stall. Sleep only when we are ahead of the next tick.
+            let due = now.duration_since(g.last_tick).min(Duration::from_millis(100));
+            if due < Duration::from_millis(1) {
                 drop(g);
-                std::thread::sleep(Duration::from_micros(200));
+                std::thread::park_timeout(Duration::from_millis(1) - due);
                 continue;
             }
-            let real = now.duration_since(g.last_tick).min(Duration::from_millis(100));
-            g.last_tick = now;
-            let (t0, ns0) = g.speed_window;
-            if let (true, Some(m)) = (running, g.machine.as_mut()) {
-                let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if throttle {
-                        m.run_for(real.as_nanos() as u64);
-                    } else {
-                        let budget = Instant::now() + Duration::from_millis(10);
-                        while Instant::now() < budget {
-                            m.run_for(2_000_000);
-                        }
-                    }
-                }));
-                if let Err(e) = ran {
-                    // The machine's state can't be trusted any more: drop it
-                    // (its disks were last saved at the previous flush).
-                    g.crashed = Some(panic_text(e.as_ref()));
-                    g.machine = None;
-                    g.running = false;
-                    beep.store(0f32.to_bits(), Ordering::Relaxed);
-                    continue;
-                }
-                let m = g.machine.as_mut().unwrap();
-                beep.store((m.beeper().unwrap_or(0.0) as f32).to_bits(), Ordering::Relaxed);
-                let dt = t0.elapsed().as_secs_f64();
-                if dt >= 1.0 {
-                    let ns = m.now_ns();
-                    g.speed = ns.saturating_sub(ns0) as f64 / 1e9 / dt;
-                    g.speed_window = (Instant::now(), ns);
-                }
-            } else {
-                beep.store(0f32.to_bits(), Ordering::Relaxed);
-            }
+            budget = due.min(SLICE);
+            g.last_tick = now - (due - budget);
         }
-        // Let the UI in; in real time, wake about every millisecond.
-        std::thread::sleep(if throttle { Duration::from_millis(1) } else { Duration::from_micros(50) });
+        let (t0, ns0) = g.speed_window;
+        let m = g.machine.as_mut().unwrap();
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            m.run_for_deferred(budget.as_nanos() as u64);
+        }));
+        if let Err(e) = ran {
+            g.crashed = Some(panic_text(e.as_ref()));
+            g.machine = None;
+            g.running = false;
+            beep.store(0f32.to_bits(), Ordering::Relaxed);
+            continue;
+        }
+        beep.store((m.beeper().unwrap_or(0.0) as f32).to_bits(), Ordering::Relaxed);
+        let end = Instant::now();
+        let dt = end.duration_since(t0).as_secs_f64();
+        if dt >= 1.0 {
+            let ns = m.now_ns();
+            g.speed = ns.saturating_sub(ns0) as f64 / 1e9 / dt;
+            g.speed_window = (end, ns);
+        }
     }
 }
 
@@ -203,8 +188,9 @@ pub struct Session {
     /// Requests for the manager, taken each frame.
     pub requests: Vec<Request>,
     pub beep: Arc<AtomicU32>,
-    machine: Option<Box<dyn Machine>>,
-    core: Arc<Mutex<Core>>,
+    mp: Option<u16>,
+    pixels: Vec<u32>,
+    core: Arc<FairMutex<Core>>,
     runner: Option<std::thread::JoinHandle<()>>,
     message: Option<(String, Instant)>,
     phosphor: Vec<f32>,
@@ -231,7 +217,7 @@ impl Session {
     /// Power on the machine `cfg` describes, running.
     pub fn start(id: String, cfg: Config) -> Session {
         let beep = Arc::new(AtomicU32::new(0));
-        let core = Arc::new(Mutex::new(Core {
+        let core = Arc::new(FairMutex::new(Core {
             machine: None,
             running: false,
             throttle: cfg.throttle,
@@ -257,7 +243,8 @@ impl Session {
             focused: false,
             requests: Vec::new(),
             beep,
-            machine: None,
+            mp: None,
+            pixels: Vec::new(),
             core,
             runner,
             message: None,
@@ -286,44 +273,57 @@ impl Session {
 
     /// (Re)create the machine from the configuration: a power cycle.
     fn power_on(&mut self) {
-        let old = self.machine.take().or_else(|| lock(&self.core).machine.take());
+        let old = self.core.lock().machine.take();
         if let Some(mut m) = old {
             m.shutdown();
         }
-        match machine::create(&self.cfg) {
+        let machine = match machine::create(&self.cfg) {
             Ok(m) => {
-                self.machine = Some(m);
                 self.error = None;
+                Some(m)
             }
             Err(e) => {
                 self.running = false;
                 self.error = Some(e.to_string());
+                None
             }
+        };
+        {
+            let mut g = self.core.lock();
+            g.machine = machine;
+            g.running = self.running;
+            g.crashed = None;
+            g.restart_timing = true;
         }
-        lock(&self.core).restart_timing = true;
+        self.wake_runner();
         self.last_frame = u64::MAX;
         self.fitted = None;
+        self.mp = None;
+        self.texture = None;
+        self.phosphor.clear();
     }
 
-    /// Run `f` on the machine wherever it is (held for the frame, or with
-    /// the runner).
-    fn with_machine<R>(&mut self, f: impl FnOnce(&mut dyn Machine) -> R) -> Option<R> {
-        if let Some(m) = self.machine.as_mut() {
-            return Some(f(m.as_mut()));
+    fn wake_runner(&self) {
+        if let Some(t) = &self.runner {
+            t.thread().unpark();
         }
-        let mut g = lock(&self.core);
-        g.machine.as_mut().map(|m| f(m.as_mut()))
+    }
+
+    fn with_machine<R>(&mut self, f: impl FnOnce(&mut dyn Machine) -> R) -> Option<R> {
+        self.core.lock().machine.as_mut().map(|m| f(m.as_mut()))
     }
 
     /// Stop the machine for good: save its disks and end its thread.
     pub fn power_off(&mut self) {
-        self.with_machine(|m| m.shutdown());
-        {
-            let mut g = lock(&self.core);
+        let machine = {
+            let mut g = self.core.lock();
             g.stop = true;
-            g.machine = None;
+            g.machine.take()
+        };
+        self.wake_runner();
+        if let Some(mut m) = machine {
+            m.shutdown();
         }
-        self.machine = None;
         if let Some(t) = self.runner.take() {
             let _ = t.join();
         }
@@ -334,9 +334,12 @@ impl Session {
     }
 
     pub fn set_running(&mut self, on: bool) {
-        if self.machine.is_some() || lock(&self.core).machine.is_some() {
+        let mut g = self.core.lock();
+        if g.machine.is_some() {
             self.running = on;
-            lock(&self.core).restart_timing = true;
+            g.running = on;
+            g.restart_timing = true;
+            self.wake_runner();
         }
     }
 
@@ -357,6 +360,16 @@ impl Session {
         let restart = super::settings::needs_restart(&self.cfg, &cfg);
         let floppy_changed = cfg.floppy != self.cfg.floppy;
         self.fitted = None;
+        if self.cfg.throttle != cfg.throttle {
+            let mut g = self.core.lock();
+            g.throttle = cfg.throttle;
+            g.restart_timing = true;
+            self.wake_runner();
+        }
+        if self.cfg.slow_phosphor != cfg.slow_phosphor {
+            self.phosphor.clear();
+            self.texture = None;
+        }
         self.cfg = cfg;
         if floppy_changed {
             let f = self.cfg.floppy.clone();
@@ -393,69 +406,67 @@ impl Session {
 
     // ---- Each frame ----
 
-    /// Take the machine from its runner for this frame and bring the
-    /// picture up to date. Call before `ui`, and `end_frame` after.
-    pub fn begin_frame(&mut self, ctx: &egui::Context) {
-        {
-            let mut g = lock(&self.core);
-            if self.machine.is_none() {
-                self.machine = g.machine.take();
-            }
-            self.speed = g.speed;
-            if let Some(e) = g.crashed.take() {
-                self.running = false;
-                self.error = Some(format!("The emulation stopped with an internal error: {e}. Power the machine on again to restart it."));
-            }
+    /// Snapshot only the changed rows. All colour conversion, texture uploads
+    /// and window drawing run concurrently with the emulator.
+    pub fn begin_frame(&mut self, ctx: &egui::Context, preview: bool) {
+        let texture_size = self.texture.as_ref().map(|t| t.size());
+        let mut g = self.core.lock();
+        self.speed = g.speed;
+        if let Some(e) = g.crashed.take() {
+            self.running = false;
+            self.error = Some(format!("The emulation stopped with an internal error: {e}. Power the machine on again to restart it."));
         }
-        let frame = self.machine.as_ref().map(|m| m.now_ns() / 16_000_000).unwrap_or(0);
-        if frame != self.last_frame || self.texture.is_none() {
-            self.last_frame = frame;
-            if let Some(m) = self.machine.as_mut() {
-                m.refresh_display();
-            }
-            self.update_texture(ctx);
+        if !self.visible && !preview {
+            return;
         }
-    }
-
-    pub fn end_frame(&mut self) {
-        let mut g = lock(&self.core);
-        if g.machine.is_none() {
-            g.machine = self.machine.take();
+        let Some(m) = g.machine.as_mut() else { return };
+        self.mp = m.mp_code();
+        let frame = m.now_ns() / 16_000_000;
+        if frame == self.last_frame && self.texture.is_some() {
+            return;
         }
-        g.running = self.running;
-        g.throttle = self.cfg.throttle;
-    }
-
-    fn update_texture(&mut self, ctx: &egui::Context) {
-        let Some(m) = self.machine.as_ref() else { return };
+        self.last_frame = frame;
+        m.refresh_display();
         let fb = m.framebuffer();
-        let n = fb.width * fb.height;
-        let mut rgba = Vec::with_capacity(n * 4);
-        if self.cfg.slow_phosphor {
-            if self.phosphor.len() != n {
-                self.phosphor = vec![0.0; n];
+        let (w, h) = (fb.width, fb.height);
+        let mut rows = 0..h;
+        if !self.cfg.slow_phosphor && texture_size == Some([w, h]) {
+            let pairs = self.pixels.chunks_exact(w).zip(fb.pixels.chunks_exact(w));
+            let mut changed = pairs.enumerate().filter(|(_, (old, new))| old != new);
+            let Some((first, _)) = changed.next() else { return };
+            let last = changed.next_back().map_or(first, |(i, _)| i);
+            rows = first..last + 1;
+        }
+        let range = rows.start * w..rows.end * w;
+        self.pixels.resize(w * h, 0);
+        self.pixels[range.clone()].copy_from_slice(&fb.pixels[range.clone()]);
+        drop(g);
+
+        let src = &self.pixels[range];
+        let pixels = if self.cfg.slow_phosphor {
+            if texture_size != Some([w, h]) {
+                self.phosphor = vec![0.0; src.len()];
             }
-            for (p, &px) in self.phosphor.iter_mut().zip(&fb.pixels) {
+            self.phosphor.iter_mut().zip(src).map(|(p, &px)| {
                 let v = (px & 0xff) as f32;
                 *p = if v >= *p { v } else { *p * 0.55 + v * 0.45 };
-                let b = *p as u8;
-                rgba.extend_from_slice(&[b, b, b, 255]);
-            }
+                egui::Color32::from_gray(*p as u8)
+            }).collect()
         } else {
-            for &px in &fb.pixels {
-                rgba.extend_from_slice(&[(px >> 16) as u8, (px >> 8) as u8, px as u8, 255]);
-            }
-        }
-        let img = egui::ColorImage::from_rgba_unmultiplied([fb.width, fb.height], &rgba);
+            src.iter().map(|&px| egui::Color32::from_rgb((px >> 16) as u8, (px >> 8) as u8, px as u8)).collect()
+        };
+        let img = egui::ColorImage::new([w, rows.len()], pixels);
+        let options = egui::TextureOptions::NEAREST;
         match &mut self.texture {
-            Some(t) => t.set(img, egui::TextureOptions::NEAREST),
-            None => self.texture = Some(ctx.load_texture(format!("screen-{}", self.id), img, egui::TextureOptions::NEAREST)),
+            Some(t) if rows.len() < h => t.set_partial([0, rows.start], img, options),
+            Some(t) => t.set(img, options),
+            None => self.texture = Some(ctx.load_texture(format!("screen-{}", self.id), img, options)),
         }
     }
 
     /// The window's size for the picture at the configured scale.
     fn fit_size(&self) -> egui::Vec2 {
-        let (w, h) = self.machine.as_ref().map(|m| (m.framebuffer().width, m.framebuffer().height)).unwrap_or((1024, 808));
+        let [w, h] = self.texture.as_ref().map(|t| t.size()).unwrap_or([1024, 808]);
         let s = self.cfg.display_scale.max(1) as f32;
         egui::vec2(w as f32 * s, h as f32 * s + self.menu_height + STATUS_BAR_HEIGHT)
     }
@@ -464,6 +475,10 @@ impl Session {
     pub fn ui(&mut self, ctx: &egui::Context) {
         if !self.visible {
             return;
+        }
+        // The manager can start or reset a session after begin_frame.
+        if self.texture.is_none() {
+            self.begin_frame(ctx, false);
         }
         self.menu_height = menu_bar_height(ctx);
         let vid = egui::ViewportId::from_hash_of(("machine", &self.id));
@@ -508,9 +523,9 @@ impl Session {
             egui::Panel::bottom("status").exact_size(STATUS_BAR_HEIGHT).show(root, |ui| self.status_bar(ui));
             // Fit the window to the picture whenever its size or the
             // scale changes (the guest can switch display sizes).
-            if let Some(m) = &self.machine {
-                let fb = m.framebuffer();
-                let key = (fb.width, fb.height, self.cfg.display_scale);
+            if let Some(tex) = &self.texture {
+                let [w, h] = tex.size();
+                let key = (w, h, self.cfg.display_scale);
                 if self.fitted != Some(key) {
                     if self.fitted.is_some() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(self.fit_size()));
@@ -574,7 +589,7 @@ impl Session {
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
-            let on = self.machine.is_some() && self.error.is_none();
+            let on = self.error.is_none();
             let running = on && self.running;
             let (rect, _) = ui.allocate_exact_size(egui::vec2(10., 12.), egui::Sense::hover());
             super::icons::paint(
@@ -594,7 +609,7 @@ impl Session {
             } else if !on {
                 "Powered off".into()
             } else if self.cfg.model.has_mp() {
-                let mp = self.machine.as_ref().and_then(|m| m.mp_code());
+                let mp = self.mp;
                 mp.map(|v| format!("MP {v:04}")).unwrap_or_else(|| "MP ----".into())
             } else if !self.running {
                 "Paused".into()
@@ -636,7 +651,11 @@ impl Session {
         let chord = |m: &egui::Modifiers| m.alt && (m.ctrl || m.mac_cmd);
         let release = chord(&mods) && !chord(&self.mods) && captured;
         self.mods = mods;
-        let Some(m) = self.machine.as_mut() else { return };
+        if events.is_empty() && !release {
+            return;
+        }
+        let mut g = self.core.lock();
+        let Some(m) = g.machine.as_mut() else { return };
         for e in events {
             match e {
                 egui::Event::Key { key, physical_key, pressed, repeat, .. } => {
@@ -662,6 +681,7 @@ impl Session {
                 _ => {}
             }
         }
+        drop(g);
         if release {
             self.set_capture(ctx, false);
         }
@@ -761,7 +781,7 @@ impl Session {
                 let name = format!("{}-{}.png", crate::library::slug(&self.name()), DateTime::now().to_string().replace([' ', ':'], "-"));
                 self.dialog = FileDialog::new().title("Save Screenshot").initial_directory(folder).default_file_name(&name);
                 // The picture is taken now, not when the dialog closes.
-                self.shot = self.machine.as_mut().map(|m| {
+                self.shot = self.with_machine(|m| {
                     m.refresh_display();
                     m.framebuffer().to_png()
                 });
@@ -1025,4 +1045,34 @@ fn map_key(k: egui::Key) -> Option<Key> {
         E::PrintScreen => Key::PrintScreen, E::ScrollLock => Key::ScrollLock, E::NumLock => Key::NumLock,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runner_progresses_during_a_frame_and_parks_on_pause() {
+        let cfg = Config { throttle: false, ..Config::default() };
+        let mut session = Session::start("runner-test".into(), cfg);
+        let ctx = egui::Context::default();
+        session.begin_frame(&ctx, false);
+        let time = |s: &mut Session| s.with_machine(|m| m.now_ns()).unwrap();
+        let start = time(&mut session);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while time(&mut session) == start {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        session.set_running(false);
+        let paused = time(&mut session);
+        session.begin_frame(&ctx, false);
+        assert_eq!(time(&mut session), paused);
+        session.set_running(true);
+        while time(&mut session) == paused {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        session.power_off();
+    }
 }

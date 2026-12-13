@@ -537,31 +537,54 @@ impl DaybreakCp {
             // Halt stops the processor at the end of a click.
             if self.run_was && self.cycle != 1 {
                 for _ in self.cycle..=3 {
-                    self.step(cs, mem);
+                    self.step::<true>(cs, mem);
                 }
             }
             self.run_was = false;
             return;
         }
         self.run_was = true;
-        for _ in 0..n {
-            self.step(cs, mem);
+        // Select once per IOP instruction so the common microcycle has
+        // no history buffers, watchpoints or string formatting paths.
+        if self.upc_hist.is_some() || self.feat.is_some() || self.utrace.is_some()
+            || self.utrace_upc.is_some() || self.utrace_after != 0 || self.utrace_at.is_some()
+            || self.map_watch.is_some() || self.map_hist.is_some() || self.flag_hist.is_some()
+            || self.op_count.is_some() || self.op_hist.is_some() || !self.uwatch.is_empty() || !self.watch.is_empty()
+        {
+            for _ in 0..n {
+                self.step::<true>(cs, mem);
+            }
+        } else {
+            for _ in 0..n {
+                self.step::<false>(cs, mem);
+            }
         }
     }
 
     #[inline]
-    fn step(&mut self, cs: &ControlStore, mem: &mut CpMemory) {
+    fn step<const TRACE: bool>(&mut self, cs: &ControlStore, mem: &mut CpMemory) {
+        // Specialise the three phases of a click. Only cycle 1 needs
+        // MAR arithmetic, cycle 2 can store, and cycle 3 can read MD.
+        match self.cycle {
+            1 => self.step_cycle::<TRACE>(1, cs, mem),
+            2 => self.step_cycle::<TRACE>(2, cs, mem),
+            _ => self.step_cycle::<TRACE>(3, cs, mem),
+        }
+    }
+
+    #[inline(always)]
+    fn step_cycle<const TRACE: bool>(&mut self, cycle: u8, cs: &ControlStore, mem: &mut CpMemory) {
         self.instructions += 1;
         self.pit_clock(4);
-        if let Some(h) = self.upc_hist.as_mut() {
+        if let Some(h) = self.upc_hist.as_mut().filter(|_| TRACE) {
             h[(self.bank * BANK_WORDS + (self.tpc as usize & 0xfff)) & (BANKS * BANK_WORDS - 1)] += 1;
         }
-        let m = cs.ops[(self.bank & cs.bank_mask) * BANK_WORDS + (self.tpc as usize & 0xfff)];
-        if let Some(f) = self.feat.as_mut() {
+        let m = &cs.ops[(self.bank & cs.bank_mask) * BANK_WORDS + (self.tpc as usize & 0xfff)];
+        if let Some(f) = self.feat.as_mut().filter(|_| TRACE) {
             let ibrel = (m.fsy == fsy::NORM && (m.fy == 3 || m.fy == 6)) || (m.fsz == fsz::IOX_IN && m.fz >= 0xc) || (m.fsz == fsz::NORM && (m.fz == 1 || m.fz == 2));
             let key = format!(
                 "c{} mem{} d{} f{} s{} cin{} su{}{}{} y{}:{:x} z{}:{:x} x{} rab{} ib{} nt{:?} pc{} alt{}",
-                self.cycle, m.mem as u8, m.dest, m.afn, m.asrc, m.cin as u8, m.su_read as u8, m.su_write as u8, (m.fsz >= 2) as u8,
+                cycle, m.mem as u8, m.dest, m.afn, m.asrc, m.cin as u8, m.su_read as u8, m.su_write as u8, (m.fsz >= 2) as u8,
                 m.fsy, m.fy, m.fsz, m.fz,
                 if m.fx < 8 { if m.inia & 0x10 == 0 { "Ls".to_string() } else { "Ld".to_string() } } else { format!("{:x}", m.fx) },
                 (m.ra == m.rb) as u8,
@@ -637,7 +660,7 @@ impl DaybreakCp {
             };
         }
 
-        if m.mem && self.cycle == 3 {
+        if m.mem && cycle == 3 {
             if self.io_ref_pending {
                 self.xbus = self.pit_read();
                 self.io_ref_pending = false;
@@ -659,14 +682,14 @@ impl DaybreakCp {
         // A MAR<- that also loads the map ("MAR <- Map <- [rh, r + k]", used by
         // BandBLT and the RES support code to splice a virtual address) still
         // forces the upper slices; a plain Map<- does not.
-        let mar_cycle = m.mem && self.cycle == 1 && !self.io_ref_pending;
-        self.ybus = self.alu.exec(&m, self.xbus, cin, mar_cycle);
+        let mar_cycle = m.mem && cycle == 1 && !self.io_ref_pending;
+        self.ybus = self.alu.exec(m, self.xbus, cin, mar_cycle);
 
         let page_cross_cancel = self.page_cross;
         self.page_cross = false;
 
         if m.mar_map_mdr {
-            match self.cycle {
+            match cycle {
                 1 => {
                     if m.load_map {
                         let mut lo = self.ybus;
@@ -697,7 +720,7 @@ impl DaybreakCp {
                         let va = ((self.rh[m.rb as usize] as u32) << 16) | lo as u32;
                         self.mar = ((self.map_base & 0xf) << 16) | ((va >> 8) & 0xffff);
                         self.last_map_va = va >> 8;
-                        if self.map_watch == Some(va >> 8) {
+                        if TRACE && self.map_watch == Some(va >> 8) {
                             self.map_watch = None;
                             let ops: Vec<String> = self.op_hist.as_ref().map(|h| h.iter().rev().take(40).map(|(p, o, a)| format!("{p:03x}:{o:02x}@{a:05x}")).collect()).unwrap_or_default();
                             eprintln!("MAPWATCH vpage {:05x} at uPC {:03x} (instr {}) R0={:04x} R1={:04x} R2={:04x} R3={:04x} R4={:04x} rh2={:02x} recent ops (newest first) {:?}", va >> 8, self.tpc, self.instructions, self.alu.r[0], self.alu.r[1], self.alu.r[2], self.alu.r[3], self.alu.r[4], self.rh[2], ops);
@@ -708,7 +731,7 @@ impl DaybreakCp {
                                 eprintln!();
                             }
                         }
-                        if self.map_hist.is_some() {
+                        if TRACE && self.map_hist.is_some() {
                             let e = mem.read(self.mar);
                             let h = self.map_hist.as_mut().unwrap();
                             if h.len() >= 400 {
@@ -749,7 +772,7 @@ impl DaybreakCp {
                     } else if !page_cross_cancel && !self.ib_empty_pending {
                         // (An IB-empty error in c1 cancels the write, as a page
                         // cross does.)
-                        if !self.watch.is_empty() && self.watch.contains(&self.mar) {
+                        if TRACE && !self.watch.is_empty() && self.watch.contains(&self.mar) {
                             let last: Vec<String> = self.op_hist.as_ref().map(|h| h.iter().rev().take(6).map(|(p, o, a)| format!("{p:03x}:{o:02x}@{a:05x}")).collect()).unwrap_or_default();
                             eprintln!("WATCH write {:05x} <- {:04x} at uPC {:03x} (instr {}) recent ops {:?}", self.mar, self.ybus, self.tpc, self.instructions, last);
                             if std::env::var("DUNNOCK_WATCH_VAL").ok().and_then(|v| u16::from_str_radix(v.trim(), 16).ok()) == Some(self.ybus) {
@@ -781,7 +804,7 @@ impl DaybreakCp {
         }
 
         if m.fsy == fsy::DISP_BR {
-            if let Some(h) = self.flag_hist.as_mut() {
+            if let Some(h) = self.flag_hist.as_mut().filter(|_| TRACE) {
                 let kind = match m.fy {
                     fyd::XREF_BR => Some(0),
                     fyd::XWD_DISP => Some(1),
@@ -806,7 +829,7 @@ impl DaybreakCp {
                 fyd::NIB_CARRY_BR => self.alu.nib_carry as u16,
                 fyd::X_DISP => self.xbus & 0xf,
                 fyd::Y_DISP => self.ybus & 0xf,
-                fyd::XC2NPC_DISP => (self.xbus & 0xc) | if self.cycle == 2 { 2 } else { 0 } | if self.pc16 { 0 } else { 1 },
+                fyd::XC2NPC_DISP => (self.xbus & 0xc) | if cycle == 2 { 2 } else { 0 } | if self.pc16 { 0 } else { 1 },
                 // XWtOKDisp on Daybreak: map flags say "writable and present".
                 fyd::YIO_DISP => {
                     0xc | if self.xbus & 0x80 != 0 && self.xbus & 0x40 != 0 && self.xbus & 0x20 == 0 { 2 } else { 0 }
@@ -856,16 +879,16 @@ impl DaybreakCp {
                         } else {
                             self.nia_mod |= self.ib_front as u16;
                             self.nia_type = NiaMod::IbDispatch;
-                            if let Some(c) = self.op_count.as_mut() {
+                            if let Some(c) = self.op_count.as_mut().filter(|_| TRACE) {
                                 c[self.ib_front as usize] += 1;
                             }
-                            if let Some(h) = self.op_hist.as_mut() {
+                            if let Some(h) = self.op_hist.as_mut().filter(|_| TRACE) {
                                 if h.len() >= self.op_hist_len {
                                     h.pop_front();
                                 }
                                 h.push_back((self.tpc, self.ib_front, self.last_ib_mar));
                             }
-                            if self.ib_front == 0 {
+                            if TRACE && self.ib_front == 0 {
                                 if let Some(t) = self.utrace.take() {
                                     eprintln!("microinstructions before opcode 00 at IB word {:05x} (uPC pc16 X Y):", self.last_ib_mar);
                                     for (i, (pc, p, x, y, _, a)) in t.iter().enumerate() {
@@ -889,7 +912,7 @@ impl DaybreakCp {
                 0x6 => {
                     // LoadIB
                     self.last_ib_mar = self.mar;
-                    if self.utrace_at == Some(self.mar) {
+                    if TRACE && self.utrace_at == Some(self.mar) {
                         self.utrace_at = None;
                         self.utrace_after = std::env::var("DUNNOCK_UTRACE_AFTER").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
                         if let Some(t) = &self.utrace {
@@ -977,7 +1000,7 @@ impl DaybreakCp {
                 self.u[((m.ra << 4) | (last_y as u8 & 0xf)) as usize] = self.ybus;
             } else {
                 self.u[m.uaddr as usize] = self.ybus;
-                if self.uwatch.contains(&m.uaddr) && self.instructions >= self.uwatch_from {
+                if TRACE && self.uwatch.contains(&m.uaddr) && self.instructions >= self.uwatch_from {
                     eprintln!("  U{:02x} <- {:04x} at {:03x} (instr {}) R5={:04x} pc16={}", m.uaddr, self.ybus, self.tpc, self.instructions, self.alu.r[5], self.pc16 as u8);
                 }
             }
@@ -1016,7 +1039,7 @@ impl DaybreakCp {
             NiaMod::IbDispatch => (m.inia & 0xf00) | nia_modifier,
             NiaMod::IbRefillTrap => (m.inia & 0x0ff) | nia_modifier,
         };
-        if let Some((u, n)) = self.utrace_upc {
+        if let Some((u, n)) = self.utrace_upc.filter(|_| TRACE) {
             if self.instructions + 60 >= n {
                 let line = format!("  before: {:03x} pc16={} X={:04x} Y={:04x} MAR={:05x} R5={:04x} rh5={:02x} R6={:04x} rh6={:02x} IB={:?} front={:02x} ib={:02x}{:02x}", self.tpc, self.pc16 as u8, self.xbus, self.ybus, self.mar, self.alu.r[5], self.rh[5], self.alu.r[6], self.rh[6], self.ib_ptr, self.ib_front, self.ib[0], self.ib[1]);
                 if self.utrace_pre.len() >= 60 {
@@ -1032,11 +1055,11 @@ impl DaybreakCp {
                 self.utrace_after = std::env::var("DUNNOCK_UTRACE_AFTER").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
             }
         }
-        if self.utrace_after > 0 {
+        if TRACE && self.utrace_after > 0 {
             self.utrace_after -= 1;
             eprintln!("  after: {:03x} i={} pc16={} X={:04x} Y={:04x} MAR={:05x} R5={:04x} rh5={:02x} R6={:04x} rh6={:02x} IB={:?} front={:02x} ib={:02x}{:02x}", self.tpc, self.instructions, self.pc16 as u8, self.xbus, self.ybus, self.mar, self.alu.r[5], self.rh[5], self.alu.r[6], self.rh[6], self.ib_ptr, self.ib_front, self.ib[0], self.ib[1]);
         }
-        if let Some(t) = self.utrace.as_mut() {
+        if let Some(t) = self.utrace.as_mut().filter(|_| TRACE) {
             if t.len() >= 150 {
                 t.pop_front();
             }
@@ -1046,7 +1069,7 @@ impl DaybreakCp {
 
         // IB-empty errors trap to 0 at the start of the next click ("the trap always
         // occurs in the click AFTER the one which error'd"); smaller EKErr wins.
-        if self.cycle == 3 {
+        if cycle == 3 {
             let mut vector = false;
             if self.ib_empty_pending {
                 self.ib_empty_pending = false;
@@ -1061,7 +1084,6 @@ impl DaybreakCp {
             }
             if vector {
                 self.tpc = 0;
-                self.cycle = 0;
             }
         }
 
@@ -1080,10 +1102,7 @@ impl DaybreakCp {
                 self.bank = self.bank_target;
             }
         }
-        self.cycle += 1;
-        if self.cycle > 3 {
-            self.cycle = 1;
-        }
+        self.cycle = if cycle == 3 { 1 } else { cycle + 1 };
     }
 }
 

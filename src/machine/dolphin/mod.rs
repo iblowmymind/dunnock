@@ -96,6 +96,8 @@ pub struct Backplane {
     pub boards: Vec<Box<dyn Controller>>,
     /// (board, unit, CAddr') for each register on the address chain.
     chain: Vec<(usize, usize, u8)>,
+    /// Tasks with a controller on the chain, updated on address shifts.
+    addressed: u16,
     pub now_ns: u64,
     /// Cached wakeup mask; recomputed after every controller access.
     wake: u16,
@@ -112,7 +114,8 @@ impl Backplane {
                 chain.push((k, u, 0xf));
             }
         }
-        let mut bp = Backplane { boards, chain, now_ns: 0, wake: 0, next_event: 0, cur_task: 0 };
+        let addressed = u16::from(!chain.is_empty()); // All CAddr' initially 0xf.
+        let mut bp = Backplane { boards, chain, addressed, now_ns: 0, wake: 0, next_event: 0, cur_task: 0 };
         bp.refresh();
         bp
     }
@@ -195,6 +198,9 @@ impl IoBus for Backplane {
     fn task_run(&mut self, task: u8) {
         let prev = self.cur_task;
         self.cur_task = task;
+        if self.addressed & ((1 << task) | (1 << prev)) == 0 {
+            return;
+        }
         let mut any = false;
         for i in 0..self.chain.len() {
             let (k, u, c) = self.chain[i];
@@ -227,6 +233,9 @@ impl IoBus for Backplane {
     }
 
     fn io_attn(&mut self, task: u8) -> bool {
+        if self.addressed & (1 << task) == 0 {
+            return false;
+        }
         let now = self.now_ns;
         let (boards, chain) = (&mut self.boards, &self.chain);
         chain.iter().any(|&(k, u, c)| {
@@ -245,9 +254,11 @@ impl IoBus for Backplane {
         // Each CAddr' register shifts toward its low-order bit; SROut' (the
         // bit shifted out) feeds the next register's SRIn'.
         let mut inb = bit as u8;
+        self.addressed = 0;
         for c in self.chain.iter_mut() {
             let out = c.2 & 1;
             c.2 = (c.2 >> 1) | (inb << 3);
+            self.addressed |= 1 << (!c.2 & 0xf);
             inb = out;
         }
         self.refresh();

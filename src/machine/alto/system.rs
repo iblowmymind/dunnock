@@ -85,6 +85,10 @@ impl Machine for Alto {
         "Xerox Alto II"
     }
     fn run_for(&mut self, ns: u64) {
+        self.run_for_deferred(ns);
+        self.refresh_display();
+    }
+    fn run_for_deferred(&mut self, ns: u64) {
         let end = (self.now_ns + ns) / CYCLE_NS;
         while self.cpu.cycle < end {
             self.cpu.step();
@@ -93,7 +97,6 @@ impl Machine for Alto {
         if !self.held.is_empty() && self.now_ns >= self.release_at {
             self.release_keys();
         }
-        self.cpu.dev.copy_framebuffer(&mut self.fb);
     }
     fn now_ns(&self) -> u64 {
         self.now_ns

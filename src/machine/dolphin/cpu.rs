@@ -311,10 +311,11 @@ pub struct Cpu {
     pw: PendingWrite,
     /// ALU output of the previous instruction (the bypass path).
     alu_prev: u16,
-    /// Next instruction address and the instruction register (MIR).
+    /// Next instruction address.
     pub next: u16,
-    /// The instruction being executed and its address (for NCIA reads).
-    cur: (Inst, u16),
+    bypass_log: bool,
+    /// D0BYPASS=alu selects the ALUOUT bypass across memory references.
+    bypass_alu: bool,
     /// The previous microinstruction's task, address and decoding (bypass log).
     prev: (u8, u16, Inst),
     /// Branch condition latched for QWO (5.2.3).
@@ -423,7 +424,8 @@ impl Cpu {
             pw: PendingWrite::default(),
             alu_prev: 0,
             next: 0,
-            cur: (Inst::default(), 0),
+            bypass_log: std::env::var_os("D0BYPLOG").is_some(),
+            bypass_alu: std::env::var("D0BYPASS").is_ok_and(|v| v == "alu"),
             prev: (0, 0, Inst::default()),
             qwo: false,
             pipe: [PipeEntry::default(); 2],
@@ -562,7 +564,8 @@ impl Cpu {
 
     /// External R-bus sources (Table 3.1), selected with RMOD=1,
     /// RSEL[4:5]=3, RSEL[0:1]#3.
-    fn ext_source(&mut self, rsel: u8, regshift: bool) -> u16 {
+    fn ext_source(&mut self, i: &Inst, regshift: bool) -> u16 {
+        let rsel = i.rsel;
         match rsel {
             0o03 => ((self.sstkp as u16) << 8) | (!self.stkp as u16 & 0xff),
             0o07 => {
@@ -600,7 +603,7 @@ impl Cpu {
             0o43 => ((self.apctask as u16) << 12) | (self.apc & 0xfff),
             // InCTsk follows CTask and stays frozen only while Fault is
             // asserted (4.6), when CTask itself has been forced to 15.
-            0o47 => ((self.inctask as u16) << 12) | (!self.ncia() & 0xfff),
+            0o47 => ((self.inctask as u16) << 12) | (!self.ncia(i) & 0xfff),
             0o53 => self.csdata,
             // R[8:9] are grounded (cs p3).
             0o57 => ((self.page as u16) << 12) | ((self.parity as u16) << 8) | (!self.boot_reason as u16 & 0x3f),
@@ -613,11 +616,10 @@ impl Cpu {
     /// the late low-order bit of a branch or of a NextInst Return (EDTNF
     /// CheckByteCode expects 2000b + 4n after NIRET to 2001b + 4n).  Fault
     /// freezes CIA on the aborted instruction.
-    fn ncia(&self) -> u16 {
+    fn ncia(&self, i: &Inst) -> u16 {
         if self.fault {
             return self.cia;
         }
-        let (i, _) = self.cur;
         let page = (self.page as u16) << 8;
         match i.jc {
             0..=3 => page | (i.ja as u16 & 0xfe),
@@ -820,11 +822,9 @@ impl Cpu {
         }
         let addr = self.next & 0xfff;
         let i = self.decoded[addr as usize];
-        self.cur = (i, addr);
         if !i.parity_ok {
             self.raise(PAR_CSPARITY);
         }
-        let htask = self.htask(bus);
         if self.trace {
             let rv = match self.raddr(&i, i.rsel).0 {
                 Some(a) => self.rm[a as usize],
@@ -841,11 +841,11 @@ impl Cpu {
             );
         }
         if i.mem {
-            cycles += self.mem_inst(addr, &i, htask, bus);
+            cycles += self.mem_inst(addr, &i, bus);
         } else {
-            cycles += self.normal_inst(addr, &i, htask, bus);
+            cycles += self.normal_inst(addr, &i, bus);
         }
-        if bypass_log() {
+        if self.bypass_log {
             self.prev = (self.ctask, addr, i);
         }
         self.cycles += cycles as u64;
@@ -853,7 +853,7 @@ impl Cpu {
         cycles
     }
 
-    fn normal_inst(&mut self, addr: u16, i: &Inst, htask: u8, bus: &mut dyn IoBus) -> u32 {
+    fn normal_inst(&mut self, addr: u16, i: &Inst, bus: &mut dyn IoBus) -> u32 {
         // The task executing this instruction (a Return switches `ctask`
         // before the instruction's own T write is posted).
         let task = self.ctask;
@@ -865,6 +865,8 @@ impl Cpu {
         let stkp0 = self.stkp;
         let fn_ok = i.bsel == 2;
         let f1 = if fn_ok { Some(i.f1) } else { None };
+        // Only NextInst needs the early sample. APC samples again after I/O.
+        let next_inst_ready = f1 == Some(F1_NEXTINST) && self.htask(bus) == 0;
         let gb = if f1 == Some(F1_GROUPB) { Some(i.f2) } else { None };
         // F2ok (CS p10): F2 is off when F1 uses the F2 field (Group B,
         // LoadPage) and also for the unused F1 codes 4 and 6.
@@ -909,15 +911,15 @@ impl Cpu {
                 // timing is that exact. D0BYPLOG=1 logs every read whose
                 // two values differ.
                 if self.pw.r == Some(a) {
-                    if self.alu_prev != self.pw.value && bypass_log() {
+                    if self.alu_prev != self.pw.value && self.bypass_log {
                         eprintln!("BYP task {} addr {:04o} r {:03o} alu {:06o} written {:06o} | {} | prev t{} {:04o} {}", self.ctask, addr, a, self.alu_prev, self.pw.value, super::disasm::disasm(i), self.prev.0, self.prev.1, super::disasm::disasm(&self.prev.2));
                     }
-                    if bypass_alu() { self.alu_prev } else { self.pw.value }
+                    if self.bypass_alu { self.alu_prev } else { self.pw.value }
                 } else {
                     self.rm[a as usize]
                 }
             }
-            None => self.ext_source(i.rsel, regshift),
+            None => self.ext_source(i, regshift),
         };
         let tval = if self.pw.t == Some(self.ctask) { self.alu_prev } else { self.t[self.ctask as usize] };
         // Complete the pending write (H3P).
@@ -1074,7 +1076,7 @@ impl Cpu {
             Some(F1_NEXTINST) => {
                 self.bytecode = (alua >> 2) as u8;
                 // Lisp and Mesa code live above the Alto MDS (PCBhi # 0).
-                if htask == 0 && !self.ring_frozen && (self.ring_freeze_va.is_some() || self.rm[0o31] != 0) {
+                if next_inst_ready && !self.ring_frozen && (self.ring_freeze_va.is_some() || self.rm[0o31] != 0) {
                     if let Some(ring) = self.op_ring.as_mut() {
                         if ring.len() >= 40000 {
                             ring.pop_front();
@@ -1096,7 +1098,7 @@ impl Cpu {
                         ]);
                     }
                 }
-                if self.mesa_trace && htask == 0 {
+                if self.mesa_trace && next_inst_ready {
                     // Pilot register layout (GlobalDefs.mc): PCB 30, LOCAL 34, CODE 42.
                     let (pcb, code) = (self.rm[0o30] as i32, self.rm[0o42] as i32);
                     // The byte after the opcode (alpha), read from the code.
@@ -1122,7 +1124,7 @@ impl Cpu {
                     );
                 }
                 self.pcf = (self.pcf + 1) & 0xf;
-                if htask == 0 {
+                if next_inst_ready {
                     apc_load = Some((alua | 0o2001, 0));
                 }
             }
@@ -1361,7 +1363,7 @@ impl Cpu {
     // ------------------------------------------------------------------
     // Memory reference instructions (section 5).
 
-    fn mem_inst(&mut self, addr: u16, i: &Inst, _htask: u8, bus: &mut dyn IoBus) -> u32 {
+    fn mem_inst(&mut self, addr: u16, i: &Inst, bus: &mut dyn IoBus) -> u32 {
         let df2 = i.rmod;
         let f2 = if df2 { None } else { Some(i.f2) };
         let typ = i.aluf;
@@ -1374,10 +1376,10 @@ impl Cpu {
         // pending register gets the held value even after other references.
         // (A non-memory instruction after a reference gets the ALU output,
         // i.e. the address sum: the "bypass kludge" in normal_inst.)
-        let byp = if bypass_alu() { self.alu_prev } else { self.pw.value };
+        let byp = if self.bypass_alu { self.alu_prev } else { self.pw.value };
         let h1 = if self.pw.r == Some(base) { byp } else { self.rm[base as usize] };
         let tval = if self.pw.t == Some(self.ctask) { byp } else { self.t[self.ctask as usize] };
-        if bypass_log() && self.alu_prev != self.pw.value && (self.pw.r == Some(base) || (self.pw.t == Some(self.ctask) && !df2)) {
+        if self.bypass_log && self.alu_prev != self.pw.value && (self.pw.r == Some(base) || (self.pw.t == Some(self.ctask) && !df2)) {
             eprintln!("BYPM task {} addr {:04o} base {:03o} r {:?} t {:?} alu {:06o} written {:06o} | {} | prev t{} {:04o} {}", self.ctask, addr, base, self.pw.r, self.pw.t, self.alu_prev, self.pw.value, super::disasm::disasm(i), self.prev.0, self.prev.1, super::disasm::disasm(&self.prev.2));
         }
         let h2 = if df2 { i.f2 as u16 } else { tval };
@@ -1832,6 +1834,7 @@ impl Cpu {
         self.timers[k] = TimerSlot { state: ns, data: nd };
     }
 
+    #[inline]
     fn tick_misc(&mut self, cycles: u64, bus: &mut dyn IoBus) {
         self.timer_cycles += cycles;
         while self.timer_cycles >= 4 {
@@ -1941,19 +1944,6 @@ mod tests {
 /// goes to `r0`: the memory controller counts only the low four bits, so
 /// the address wraps within its 16-register block (Trinity MesaP.Mc
 /// RSLoadAndGo: "PFetch4 wraps the RM address from 17b back to 0").
-/// D0BYPASS=alu: hardware R/T bypass from ALUOUT across memory references.
-fn bypass_log() -> bool {
-    use std::sync::OnceLock;
-    static V: OnceLock<bool> = OnceLock::new();
-    *V.get_or_init(|| std::env::var_os("D0BYPLOG").is_some())
-}
-
-fn bypass_alu() -> bool {
-    use std::sync::OnceLock;
-    static V: OnceLock<bool> = OnceLock::new();
-    *V.get_or_init(|| std::env::var("D0BYPASS").map_or(false, |v| v == "alu"))
-}
-
 fn rm_blk(r0: u8, k: u8) -> u8 {
     (r0 & 0xf0) | (r0.wrapping_add(k) & 0x0f)
 }

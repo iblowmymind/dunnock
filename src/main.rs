@@ -403,9 +403,9 @@ fn run_headless(
         // Feed queued key transitions at a human pace.
         if let Some((k, d)) = pending.pop_front() {
             m.key(k, d);
-            m.run_for(if d { dunnock::frontend::console::KEY_HOLD_NS } else { dunnock::frontend::console::KEY_GAP_NS });
+            m.run_for_deferred(if d { dunnock::frontend::console::KEY_HOLD_NS } else { dunnock::frontend::console::KEY_GAP_NS });
         } else {
-            m.run_for(slice);
+            m.run_for_deferred(slice);
         }
         if realtime {
             let ahead = std::time::Duration::from_nanos(m.now_ns()).saturating_sub(start.elapsed());

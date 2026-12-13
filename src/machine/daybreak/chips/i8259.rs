@@ -220,20 +220,16 @@ impl I8259 {
         }
     }
 
+    /// Drive all eight requests together, as eight raise/lower calls.
+    pub(in crate::machine::daybreak) fn set_requests(&mut self, lines: u8) {
+        self.irr = lines;
+    }
+
     /// The highest-priority unmasked request that outranks everything in
-    /// service, if any.
+    /// service, if any. An empty mask has eight trailing zeros.
     pub fn has_pending(&self) -> Option<u8> {
-        let ready = self.irr & !self.imr;
-        for i in 0..8u8 {
-            let bit = 1 << i;
-            if self.isr & bit != 0 {
-                return None;
-            }
-            if ready & bit != 0 {
-                return Some(i);
-            }
-        }
-        None
+        let line = (self.irr & !self.imr).trailing_zeros();
+        (line < self.isr.trailing_zeros()).then_some(line as u8)
     }
 
     /// INTA: move `line` from requesting to in service (unless auto-EOI) and

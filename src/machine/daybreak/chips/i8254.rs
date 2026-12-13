@@ -258,8 +258,9 @@ impl I8254 {
             }
             let period = c.period();
             let before = c.output;
-            let wrapped = c.phase as u64 + inputs as u64 >= period as u64;
-            c.phase = ((c.phase as u64 + inputs as u64) % period as u64) as u32;
+            let phase = c.phase as u64 + inputs as u64;
+            let wrapped = phase >= period as u64;
+            c.phase = if wrapped { (phase % period as u64) as u32 } else { phase as u32 };
             c.count = period - c.phase;
             if c.mode == 3 {
                 c.output = c.phase < period.div_ceil(2);

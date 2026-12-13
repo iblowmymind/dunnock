@@ -98,6 +98,7 @@ pub struct Disk {
     scycle: u64,
     sector: u16,
     cell: usize,
+    cell_phase: u64,
     track: Vec<u16>,
     track_written: bool,
     track_key: Option<(usize, usize, usize, usize)>,
@@ -147,6 +148,7 @@ impl Disk {
             scycle: 0,
             sector: 0,
             cell: 0,
+            cell_phase: 0,
             track: vec![0; CELLS + 2],
             track_written: false,
             track_key: None,
@@ -302,6 +304,7 @@ impl Disk {
         let _ = PAGE_WORDS;
     }
 
+    #[inline]
     pub fn clock(&mut self, cycle: u64) {
         if self.scycle == 0 {
             // Sector pulse.
@@ -321,10 +324,13 @@ impl Disk {
             self.wake_kwd = false;
         }
         self.scycle += 1;
-        let cell = (self.scycle * CELLS as u64 / self.sector_cycles) as usize;
-        if cell != self.cell && cell <= CELLS {
+        // Remainder of scycle * CELLS / sector_cycles. It returns to
+        // zero at the sector pulse, including on 25 ms Diablo 44 drives.
+        self.cell_phase += CELLS as u64;
+        if self.cell_phase >= self.sector_cycles {
+            self.cell_phase -= self.sector_cycles;
             self.word_boundary(self.cell, cycle);
-            self.cell = cell;
+            self.cell += 1;
         }
         if self.scycle >= self.sector_cycles {
             self.scycle = 0;
@@ -496,4 +502,22 @@ pub fn new_disk(kind: &str, path: &std::path::Path) -> Result<String, String> {
     let mut d = Drive { pack: Some(p), path: Some(path.to_path_buf()), raw: true, dirty: true, cylinder: 0, seek_end: 0 };
     d.save().map_err(|e| e.to_string())?;
     Ok(format!("Alto {kind} pack ({cyl} cylinders), blank"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cell_boundaries_stay_in_phase_across_sectors() {
+        for rev_ns in [25_000_000, 40_000_000] {
+            let mut disk = Disk::new(&Config::default()).unwrap();
+            disk.sector_cycles = rev_ns / 12 / crate::machine::alto::cpu::CYCLE_NS;
+            for cycle in 0..disk.sector_cycles * 2 {
+                disk.clock(cycle);
+                let elapsed = cycle % disk.sector_cycles + 1;
+                assert_eq!(disk.cell as u64, elapsed * CELLS as u64 / disk.sector_cycles);
+            }
+        }
+    }
 }

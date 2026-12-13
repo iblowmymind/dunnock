@@ -3,7 +3,7 @@
 //! its own and composites a 16x16 hardware cursor; the boot ROM draws the
 //! maintenance-panel code into that cursor sprite.
 
-use crate::video::{Framebuffer, BLACK, WHITE};
+use crate::video::{Framebuffer, BLACK, MONO, WHITE};
 
 pub const WINDOW_BASE: u16 = 0xe800;
 pub const WINDOW_END: u16 = 0xefff;
@@ -29,7 +29,6 @@ pub struct Display {
     border_toggle: bool,
     /// ECCC: bit1 = gate-array DCM, bit0 = 15" monitor.  0 = CMOS DCM + 19".
     pub type_size: u8,
-    frame: Vec<u8>,
 }
 
 impl Default for Display {
@@ -40,7 +39,7 @@ impl Default for Display {
 
 impl Display {
     pub fn new() -> Display {
-        Display { reg: vec![0; 0x800], border_top: 0, border_bottom: 0, border_toggle: false, type_size: 0, frame: Vec::new() }
+        Display { reg: vec![0; 0x800], border_top: 0, border_bottom: 0, border_toggle: false, type_size: 0 }
     }
 
     pub fn handles(port: u16) -> bool {
@@ -146,93 +145,79 @@ impl Display {
         if fb.width != w || fb.height != h {
             *fb = Framebuffer::new(w, h);
         }
-        if self.frame.len() != w * h {
-            self.frame = vec![0; w * h];
-        }
-        let q = self.quadwords();
-        let words_per_line = q * 4;
-        let pic_h = h - 2 * BORDER;
-        // Border: two lines of the first-written pattern, two of the second.
-        for y in 0..h {
-            let pat = if (y >> 1) & 1 == 0 { self.border_top } else { self.border_bottom };
-            let picture_row = y >= BORDER && y < BORDER + pic_h;
-            let row = &mut self.frame[y * w..(y + 1) * w];
-            let mut put = |x: usize| row[x] = (pat >> (7 - (x & 7))) & 1;
-            if picture_row {
-                for x in 0..BORDER {
-                    put(x);
-                }
-                for x in w - BORDER..w {
-                    put(x);
-                }
-            } else {
-                for x in 0..w {
-                    put(x);
-                }
-            }
-        }
-        // Picture: byte-sequential, MSB = leftmost pixel; a set bit is white.
-        let origin = ((((self.reg[R_BITMAP_HI] as usize) << 8) | self.reg[R_BITMAP_LO] as usize) << 5) * 2;
+        let mix = if std::env::var("DUNNOCK_FORCE_MIX").is_ok() { 0xc } else { self.mix() };
+        self.render_mixed(ram, fb, mix);
+    }
+
+    fn render_mixed(&self, ram: &[u8], fb: &mut Framebuffer, mix: u8) {
+        let origin = (((self.reg[R_BITMAP_HI] as usize) << 8) | self.reg[R_BITMAP_LO] as usize) << 6;
         let mask = ram.len() - 1;
-        let line_bytes = words_per_line * 2;
-        for y in 0..pic_h {
-            let base = origin + y * line_bytes;
-            let px0 = (y + BORDER) * w + BORDER;
-            for bx in 0..line_bytes {
-                let byte = ram[(base + bx) & mask];
-                let p = px0 + bx * 8;
-                for b in 0..8 {
-                    self.frame[p + b] = (byte >> (7 - b)) & 1;
-                }
-            }
-        }
-        // Hardware cursor, combined through the mix function.
-        let mut mix = self.mix();
-        if std::env::var("DUNNOCK_FORCE_MIX").is_ok() {
-            mix = 0xc;
-        }
-        let mixpix = |v: u8, c: u8| (mix >> ((v << 1) | c)) & 1;
+        let line_bytes = self.quadwords() * 8;
+        let (w, h) = (fb.width, fb.height);
         let (cx, cy) = self.cursor_pos();
-        let rows = self.cursor_rows();
+        let cursor = self.cursor_rows();
         let enabled = !self.cursor_disabled();
-        if enabled {
-            for (r, pattern) in rows.iter().enumerate() {
-                let y = cy + r as i32;
-                if y < 0 || y >= h as i32 {
-                    continue;
-                }
-                for col in 0..16 {
-                    let x = cx + col;
-                    if x < 0 || x >= w as i32 {
-                        continue;
-                    }
-                    let c = ((pattern >> (15 - col)) & 1) as u8;
-                    let i = y as usize * w + x as usize;
-                    self.frame[i] = mixpix(self.frame[i], c);
-                }
-            }
-        }
-        let (m0, m1) = (mixpix(0, 0), mixpix(1, 0));
-        let identity = m0 == 0 && m1 == 1;
-        let blank = !self.video_enabled() && self.reg[R_CONTROL] != 0 && false;
-        for y in 0..h {
-            let in_band = enabled && (y as i32) >= cy && (y as i32) < cy + 16;
-            for x in 0..w {
-                let i = y * w + x;
-                let mut v = self.frame[i];
-                let in_cursor = in_band && (x as i32) >= cx && (x as i32) < cx + 16;
-                if !identity && !in_cursor {
-                    v = if v != 0 { m1 } else { m0 };
-                }
-                fb.pixels[i] = if blank {
-                    BLACK
-                } else if v != 0 {
-                    WHITE
+        // For cursor=0, bits 0 and 2 of the truth table select one of
+        // four mappings: black, inverted, normal or white.
+        let xor = if mix & 1 != 0 { 0xff } else { 0 };
+        let pass = if (mix ^ (mix >> 2)) & 1 != 0 { 0xff } else { 0 };
+        for (y, row) in fb.pixels.chunks_exact_mut(w).enumerate() {
+            let border = if (y >> 1) & 1 == 0 { self.border_top } else { self.border_bottom };
+            let picture = (BORDER..h - BORDER).contains(&y);
+            let base = origin + y.saturating_sub(BORDER) * line_bytes;
+            let byte_at = |x: usize| {
+                if picture && (BORDER..w - BORDER).contains(&x) {
+                    ram[(base + (x - BORDER) / 8) & mask]
                 } else {
-                    BLACK
-                };
+                    border
+                }
+            };
+            for (i, pixels) in row.chunks_exact_mut(8).enumerate() {
+                let byte = (byte_at(i * 8) & pass) ^ xor;
+                pixels.copy_from_slice(&MONO[byte as usize]);
+            }
+            // Read the original bit again under the cursor. A constant
+            // background mix can still depend on video when cursor=1.
+            let r = y as i32 - cy;
+            if enabled && (0..16).contains(&r) {
+                let pattern = cursor[r as usize];
+                for col in 0..16 {
+                    let x = (cx + col) as usize;
+                    if x < w && pattern & (0x8000 >> col) != 0 {
+                        let v = (byte_at(x) >> (7 - (x & 7))) & 1;
+                        row[x] = if mix & (2 << (2 * v)) != 0 { WHITE } else { BLACK };
+                    }
+                }
             }
         }
         fb.frames += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_cursor_mixes_across_the_border_and_wrapped_bitmap() {
+        let mut display = Display::new();
+        display.reg[R_QUADWORDS] = 1;
+        display.reg[R_CURSOR_X_HI] = 12;
+        display.reg[R_CURSOR_X_LO] = 12; // x = 28
+        display.reg[R_CURSOR_Y_LO] = 32;
+        display.reg[CURSOR_BUF] = 0xcc;
+        display.reg[CURSOR_BUF + 1] = 0xcc;
+        display.border_top = 0x55;
+        let (w, h) = display.geometry();
+        let mut fb = Framebuffer::new(w, h);
+        for mix in 0..16 {
+            display.render_mixed(&[0xaa], &mut fb, mix);
+            for x in 24..48 {
+                let v = if x < BORDER { x & 1 } else { 1 - (x & 1) };
+                let c = usize::from((28..44).contains(&x) && x % 4 < 2);
+                let expected = if mix & (1 << (2 * v + c)) != 0 { WHITE } else { BLACK };
+                assert_eq!(fb.pixels[32 * w + x], expected, "mix {mix:x} x {x}");
+            }
+        }
     }
 }

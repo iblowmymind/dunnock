@@ -14,7 +14,7 @@
 
 use std::collections::VecDeque;
 
-use crate::video::Framebuffer;
+use crate::video::{Framebuffer, BLACK, WHITE};
 
 pub const LINE: u32 = 224;
 /// Cycle within the line at which video starts.
@@ -102,6 +102,7 @@ impl Display {
     }
 
     /// Advance one microcycle.
+    #[inline]
     pub fn clock(&mut self) {
         if self.c == 0 {
             self.line_start();
@@ -157,26 +158,21 @@ impl Display {
         if y >= self.fb.height {
             return;
         }
-        let mut px = [false; WIDTH];
+        let ink = if self.white { WHITE } else { BLACK };
         if self.lowres {
-            for (x, p) in px.iter_mut().enumerate() {
-                let b = x / 2;
-                *p = self.linebuf[b / 16] & (0x8000 >> (b % 16)) != 0;
+            let row = &mut self.fb.pixels[y * WIDTH..(y + 1) * WIDTH];
+            for (b, pair) in row.chunks_exact_mut(2).enumerate() {
+                let set = self.linebuf[b / 16] & (0x8000 >> (b % 16)) != 0;
+                pair.fill(if set { ink } else { ink ^ WHITE });
             }
         } else {
-            for (x, p) in px.iter_mut().enumerate() {
-                *p = self.linebuf[x / 16] & (0x8000 >> (x % 16)) != 0;
-            }
+            self.fb.draw_words(y, 0, &self.linebuf, self.white);
         }
         let cx = self.cursor_x as usize;
         for i in 0..16 {
             if self.csr & (0x8000 >> i) != 0 && cx + i < WIDTH {
-                px[cx + i] = true;
+                self.fb.pixels[y * WIDTH + cx + i] = ink;
             }
-        }
-        let row = &mut self.fb.pixels[y * WIDTH..(y + 1) * WIDTH];
-        for (d, &p) in row.iter_mut().zip(px.iter()) {
-            *d = if p != self.white { crate::video::BLACK } else { crate::video::WHITE };
         }
         self.linebuf = [0; 40];
     }

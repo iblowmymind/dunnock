@@ -128,6 +128,14 @@ fn bad(path: &std::path::Path, e: String) -> io::Error {
 }
 
 impl Dorado {
+    fn run_cycles(&mut self, ns: u64) {
+        let n = ns / CYCLE_NS;
+        for _ in 0..n {
+            self.cpu.step();
+        }
+        self.now_ns += n * CYCLE_NS;
+    }
+
     pub fn new(cfg: &Config) -> io::Result<Dorado> {
         let dir = crate::config::rom_dir().join("1132");
         let load = |n: &str| -> io::Result<mb::Mb> {
@@ -295,12 +303,12 @@ impl Machine for Dorado {
         "Xerox 1132 (Dorado)"
     }
     fn run_for(&mut self, ns: u64) {
-        let n = ns / CYCLE_NS;
-        for _ in 0..n {
-            self.cpu.step();
-        }
-        self.now_ns += n * CYCLE_NS;
-        super::devices::copy_framebuffer(&mut self.cpu, &mut self.fb);
+        self.run_cycles(ns);
+        self.refresh_display();
+        self.baseboard();
+    }
+    fn run_for_deferred(&mut self, ns: u64) {
+        self.run_cycles(ns);
         self.baseboard();
     }
     fn now_ns(&self) -> u64 {

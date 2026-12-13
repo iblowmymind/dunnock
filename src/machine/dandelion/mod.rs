@@ -248,6 +248,9 @@ impl Dandelion {
     /// Run the DMA controller once; returns true if it took the bus.
     fn run_dma(&mut self) -> bool {
         let drq = [self.dev.fdc.dma_drq(), self.cp.dma_drq(), false, false];
+        if !drq[0] && !drq[1] {
+            return false;
+        }
         let Some(ch) = self.dev.dma.select(drq) else { return false };
         let c = self.dev.dma.ch[ch];
         match c.kind {
@@ -298,6 +301,23 @@ impl Dandelion {
         let scaled = t * CP_PER_IOP_T_NUM + self.cp_cycle_rem;
         let cycles = scaled / CP_PER_IOP_T_DEN;
         self.cp_cycle_rem = scaled % CP_PER_IOP_T_DEN;
+        // While the IOP holds the CP, only scheduler events can do work.
+        // Keep cycle-by-cycle dispatch whenever this interval includes one.
+        if self.cp.chan.iop_wait && !self.dev.sched.due_within(cycles as u64 * CP_CYCLE_NS) {
+            self.dev.sched.advance(cycles as u64 * CP_CYCLE_NS);
+        } else {
+            self.run_cp(cycles);
+        }
+        // RST5.5 is wired to CPAttn (OR the mouse-halt switch, not modelled);
+        // RST6.5 to the RS232C option's SIO.
+        self.iop.set_rst55(self.cp.chan.cp_attn);
+        self.dev.poll_rs232();
+        self.iop.set_rst65(self.dev.sio_interrupt());
+        cycles as u64 * CP_CYCLE_NS
+    }
+
+    #[inline]
+    fn run_cp(&mut self, cycles: u32) {
         for _ in 0..cycles {
             self.dev.sched.advance(CP_CYCLE_NS);
             if self.dev.sched.due() {
@@ -307,12 +327,6 @@ impl Dandelion {
             }
             self.cp.step(&mut self.dev);
         }
-        // RST5.5 is wired to CPAttn (OR the mouse-halt switch, not modelled);
-        // RST6.5 to the RS232C option's SIO.
-        self.iop.set_rst55(self.cp.chan.cp_attn);
-        self.dev.poll_rs232();
-        self.iop.set_rst65(self.dev.sio_interrupt());
-        cycles as u64 * CP_CYCLE_NS
     }
 
     /// What a host key is on the 8010, for Help ▸ Keyboard ("" = the key

@@ -29,7 +29,103 @@ pub struct Bc {
     pub ovf: bool,
 }
 
+/// Static control signals. Tasks 0 and 15 interpret two memory functions
+/// differently from the I/O tasks.
+#[derive(Clone, Copy)]
+struct Decoded {
+    left: u32,
+    right: u32,
+    system_task: bool,
+    rstk: u8,
+    aluf: u8,
+    bsel: u8,
+    lc: u8,
+    asel: u8,
+    ff: u8,
+    jcn: u8,
+    block: bool,
+    ffok: bool,
+    fv: u8,
+    fa: u8,
+    shift: bool,
+    ffshift: bool,
+    ext: bool,
+    refkind: Option<Ref>,
+    long_fetch: bool,
+    ifetch: bool,
+    md_imm: bool,
+    md_def: bool,
+    tests_atten: bool,
+    a_id: bool,
+}
+
+impl Decoded {
+    fn new(mi: ImWord, system_task: bool) -> Self {
+        let rstk = mi.rstk();
+        let aluf = mi.aluf();
+        let bsel = mi.bsel();
+        let lc = mi.lc();
+        let asel = mi.asel();
+        let ff = mi.ff();
+        let jcn = mi.jcn();
+        let block = mi.block();
+        let ffok = bsel < 4 && jcn >= 0o20;
+        let fv = if !ffok {
+            0o77
+        } else if asel < 4 {
+            ff & 0o77
+        } else {
+            ff
+        };
+        let fa = ff >> 6;
+        let shift = asel == 7;
+        let ffshift = shift && bsel >= 4;
+        let ext = (0o160..=0o177).contains(&fv);
+
+        // Memory reference kind (ASEL 0-3).
+        let refkind: Option<Ref> = if asel < 4 {
+            Some(if ffok {
+                match (asel, fa) {
+                    (0, 0) => Ref::PreFetch,
+                    (0, 1) if system_task => Ref::Map { read_only: fv == 0o31 },
+                    (0, 1) => Ref::IoFetch,
+                    (0, 2) => Ref::Fetch, // LongFetch
+                    (0, _) => Ref::Store,
+                    (1, 0) => Ref::DummyRef,
+                    (1, 1) if system_task => Ref::Flush,
+                    (1, 1) => Ref::IoStore,
+                    (1, _) => Ref::Fetch, // IFetch (2) / Fetch (3)
+                    (2, _) => Ref::Store,
+                    _ => Ref::Fetch,
+                }
+            } else if asel & 1 == 0 {
+                Ref::Store
+            } else {
+                Ref::Fetch
+            })
+        } else {
+            None
+        };
+        let long_fetch = ffok && asel == 0 && fa == 2;
+        let ifetch = ffok && asel == 1 && fa == 2;
+
+        let md_imm = (bsel == 0 && !ffshift && !ext)
+            || fv == 0o22
+            || (ffok && (asel == 2 || asel == 3) && fa == 0)
+            || (shift && aluf & 8 != 0);
+        let md_def = matches!(lc, 2..=5);
+        let tests_atten = fv == 0o66 || ((0o20..0o200).contains(&jcn) && jcn & 7 == 6);
+        let a_id = asel == 5 || (ffok && (asel == 2 || asel == 3) && fa == 1);
+        Self {
+            left: mi.left, right: mi.right, system_task,
+            rstk, aluf, bsel, lc, asel, ff, jcn, block, ffok, fv, fa, shift, ffshift,
+            ext, refkind, long_fetch, ifetch, md_imm, md_def, tests_atten, a_id,
+        }
+    }
+}
+
 pub struct Cpu {
+    decoded: Vec<Decoded>,
     pub im: Vec<ImWord>,
     pub rm: [u16; 256],
     pub stk: [u16; 256],
@@ -97,6 +193,7 @@ impl Cpu {
     pub fn new(words: usize) -> Cpu {
         let alufm = STD_ALUFM;
         Cpu {
+            decoded: vec![Decoded::new(ImWord::default(), true); 4096],
             im: (0..4096).map(ImWord::self_loop).collect(),
             rm: [0; 256],
             stk: [0; 256],
@@ -315,55 +412,20 @@ impl Cpu {
             self.halted = Some(format!("breakpoint at {cia:04o}"));
             return (cia, false);
         }
-        let rstk = mi.rstk();
-        let aluf = mi.aluf();
-        let bsel = mi.bsel();
-        let lc = mi.lc();
-        let asel = mi.asel();
-        let ff = mi.ff();
-        let jcn = mi.jcn();
+        // IM is writable both from the loader and from microcode. Check
+        // both halves on fetch so either write immediately takes effect.
+        let slot = &mut self.decoded[cia as usize];
+        let system_task = t == 0 || t == 15;
+        if slot.left != mi.left || slot.right != mi.right || slot.system_task != system_task {
+            *slot = Decoded::new(mi, system_task);
+        }
+        let Decoded {
+            rstk, aluf, bsel, lc, asel, ff, jcn, block, ffok, fv, fa, shift, ffshift,
+            ext, refkind, long_fetch, ifetch, md_imm, md_def, tests_atten, a_id, ..
+        } = *slot;
         let emu = t == 0;
-        let iotask = t != 0 && t != 15;
-        let block = mi.block();
-        let ffok = bsel < 4 && jcn >= 0o20;
-        let f: Option<u8> = if ffok { Some(if asel < 4 { ff & 0o77 } else { ff }) } else { None };
-        let fv = f.unwrap_or(0o77);
-        let fa = ff >> 6;
-        let shift = asel == 7;
-        let ffshift = shift && bsel >= 4;
         let stack = emu && block;
-        let subtask = if iotask { self.subtask(t as u8) } else { 0 };
-        let rb = self.rbase[t] | subtask;
-        let rm_addr = ((rb as usize) << 4) | rstk as usize;
-        let ext = (0o160..=0o177).contains(&fv);
         let now = self.cycle;
-
-        // Memory reference kind (ASEL 0-3).
-        let refkind: Option<Ref> = if asel < 4 {
-            Some(if ffok {
-                match (asel, fa) {
-                    (0, 0) => Ref::PreFetch,
-                    (0, 1) if emu || t == 15 => Ref::Map { read_only: fv == 0o31 },
-                    (0, 1) => Ref::IoFetch,
-                    (0, 2) => Ref::Fetch, // LongFetch
-                    (0, _) => Ref::Store,
-                    (1, 0) => Ref::DummyRef,
-                    (1, 1) if emu || t == 15 => Ref::Flush,
-                    (1, 1) => Ref::IoStore,
-                    (1, _) => Ref::Fetch, // IFetch (2) / Fetch (3)
-                    (2, _) => Ref::Store,
-                    _ => Ref::Fetch,
-                }
-            } else if asel & 1 == 0 {
-                Ref::Store
-            } else {
-                Ref::Fetch
-            })
-        } else {
-            None
-        };
-        let long_fetch = ffok && asel == 0 && fa == 2;
-        let ifetch = ffok && asel == 1 && fa == 2;
 
         // ---- Hold evaluation (before any side effect) ----
         let mut stk_new = self.stkp;
@@ -380,11 +442,6 @@ impl Cpu {
                 return (cia, false);
             }
         }
-        let md_imm = (bsel == 0 && !ffshift && !ext)
-            || fv == 0o22
-            || (ffok && (asel == 2 || asel == 3) && fa == 0)
-            || (shift && aluf & 8 != 0);
-        let md_def = matches!(lc, 2..=5);
         if (md_imm && now < self.md_at[t] + 1) || (md_def && now < self.md_at[t]) {
             return (cia, false);
         }
@@ -411,10 +468,12 @@ impl Cpu {
         }
 
         // ---- Data section ----
+        let subtask = self.subtask(t as u8);
+        let rb = self.rbase[t] | subtask;
+        let rm_addr = ((rb as usize) << 4) | rstk as usize;
         let r_raw = if stack { self.stk[self.stkp as usize] } else { self.rm[rm_addr] };
         let risid = fv == 0o34;
         let tisid = fv == 0o35;
-        let a_id = asel == 5 || (ffok && (asel == 2 || asel == 3) && fa == 1);
         let idv = if risid || tisid || a_id {
             self.ifu.take_id()
         } else if ifetch {
@@ -446,7 +505,7 @@ impl Cpu {
             self.q = b;
         }
 
-        let ff_a = if f.is_some() && matches!(asel, 0 | 1 | 4 | 7) {
+        let ff_a = if ffok && matches!(asel, 0 | 1 | 4 | 7) {
             match fv {
                 0..=0o17 => Some(fv as u16 & 0xF),
                 0o20 => Some(r),
@@ -543,7 +602,7 @@ impl Cpu {
         let mut new_q: Option<u16> = None;
         // IOAtten is sampled before an Input in the same instruction
         // (`T_ Input, Branch[.., IOAtten]` tests the word just read).
-        let atten0 = if !emu { self.ioatten(t as u8) } else { false };
+        let atten0 = !emu && tests_atten && self.ioatten(t as u8);
         match fv {
             0o032 | 0o033 => pd = self.input(self.tioa[t]),
             0o072 => {
@@ -682,14 +741,7 @@ impl Cpu {
                 }
             }
         }
-        let is_ifu = ifu_done.is_some();
-        if ffbc && !is_ifu {
-            next |= 1;
-        }
-        if is_ifu && ffbc {
-            next |= 1;
-        }
-        next |= self.disp[t];
+        next |= self.disp[t] | u16::from(ffbc);
         self.disp[t] = 0;
         if call {
             link_load = Some(cia1);
@@ -979,5 +1031,30 @@ impl Cpu {
     /// Recent (task, address) pairs, oldest first.
     pub fn recent(&self) -> Vec<(u8, u16)> {
         (0..64).map(|i| self.trace[(self.trace_pos + i) & 63]).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_tracks_both_im_halves_and_the_executing_task() {
+        let mut cpu = Cpu::new(1 << 18);
+        // Hold memory references so each fetch reuses the same address.
+        cpu.mem.busy_until = cpu.cycle + 10;
+        cpu.im[0] = ImWord::from_item(0, 0, (0o131 << 8) | 0o20);
+        cpu.execute(0, 0);
+        assert_eq!(cpu.decoded[0].refkind, Some(Ref::Map { read_only: true }));
+        cpu.execute(2, 0);
+        assert_eq!(cpu.decoded[0].refkind, Some(Ref::IoFetch));
+        cpu.im[0].left = 1;
+        cpu.execute(2, 0);
+        assert_eq!(cpu.decoded[0].refkind, Some(Ref::IoStore));
+        cpu.execute(15, 0);
+        assert_eq!(cpu.decoded[0].refkind, Some(Ref::Flush));
+        cpu.im[0].right = 0o20;
+        cpu.execute(15, 0);
+        assert_eq!(cpu.decoded[0].refkind, Some(Ref::DummyRef));
     }
 }

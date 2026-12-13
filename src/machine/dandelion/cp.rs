@@ -270,6 +270,17 @@ impl DlionCp {
         if self.chan.iop_wait {
             return;
         }
+        // Specialise the MAR, MDR and MD phases of the click. This
+        // keeps MAR arithmetic out of the other two microcycles.
+        match self.cycle {
+            1 => self.step_cycle(1, dev),
+            2 => self.step_cycle(2, dev),
+            _ => self.step_cycle(3, dev),
+        }
+    }
+
+    #[inline(always)]
+    fn step_cycle(&mut self, cycle: u8, dev: &mut Devices) {
         self.instructions += 1;
         let task = self.task;
         if let Some((b, n)) = self.bank_pending {
@@ -280,7 +291,10 @@ impl DlionCp {
                 self.bank_pending = Some((b, n - 1));
             }
         }
-        let m = self.ops[self.cs_addr(task)];
+        // The IOP can rewrite the control store between steps. Borrow
+        // its decoded word in each phase instead of copying all fields.
+        let addr = self.cs_addr(task);
+        let m = &self.ops[addr];
         let mut cin = m.cin;
         let mut invert_pc16 = false;
 
@@ -326,14 +340,14 @@ impl DlionCp {
                 _ => {}
             },
             fsz::IOX_IN => match m.fz {
-                0x0 => self.xbus = dev.eth.eidata(self.cycle, &mut dev.sched, &mut dev.wake),
+                0x0 => self.xbus = dev.eth.eidata(cycle, &mut dev.sched, &mut dev.wake),
                 0x1 => self.xbus = dev.eth.estatus(),
                 0x2 => self.xbus = dev.disk.read_kidata(&mut dev.wake),
                 0x3 => self.xbus = dev.disk.read_kstatus(),
                 0x4 => {} // KStrobe
                 0x5 => self.xbus = dev.mem.mstatus,
                 0x6 => self.xbus = dev.disk.read_ktest(),
-                0x7 => dev.eth.estrobe(self.cycle, &mut dev.sched, &mut dev.wake),
+                0x7 => dev.eth.estrobe(cycle, &mut dev.sched, &mut dev.wake),
                 0x8 => self.xbus = self.read_iop_data(&mut dev.wake) as u16,
                 0x9 => self.xbus = self.read_iop_status() as u16,
                 0xa => {
@@ -346,7 +360,7 @@ impl DlionCp {
                     // ibNA / ib / ibLow / ibHigh
                     if self.ib_ptr == IbState::Empty {
                         self.signal_error(ErrTrap::IbEmpty);
-                        self.ib_empty_cancel = self.cycle == 1;
+                        self.ib_empty_cancel = cycle == 1;
                     } else {
                         match m.fz {
                             0xc => self.xbus = self.ib_front as u16,
@@ -364,6 +378,7 @@ impl DlionCp {
             _ => {}
         }
 
+        let m = &self.ops[addr];
         if m.fx == fx::CIN_PC16 {
             cin = self.pc16;
             invert_pc16 = true;
@@ -379,7 +394,7 @@ impl DlionCp {
             };
         }
 
-        if m.mem && self.cycle == 3 {
+        if m.mem && cycle == 3 {
             let (v, ok) = dev.mem.read_md(task);
             self.xbus = v;
             if !ok {
@@ -388,7 +403,8 @@ impl DlionCp {
         }
 
         // ---- ALU ----
-        self.ybus = self.alu.exec(&m, self.xbus, cin, m.mem && self.cycle == 1);
+        let m = &self.ops[addr];
+        self.ybus = self.alu.exec(m, self.xbus, cin, m.mem && cycle == 1);
 
         // Bank_: the extended CP's 4-bit bank register, loaded from Ybus by
         // fY-Norm 0D, the standard CP's ClrIOPRq ("Bank_ is FYNorm 0D. Beware
@@ -406,11 +422,11 @@ impl DlionCp {
         // click.  In particular, IOPMain deliberately primes MDR before
         // its first MAR<-; without a memory reference in c1 that value
         // must not be written to whatever stale address MAR contains.
-        if self.cycle == 1 {
+        if cycle == 1 {
             self.mem_active = m.mem || m.load_map;
         }
         if m.mar_map_mdr {
-            match self.cycle {
+            match cycle {
                 1 => {
                     if m.load_map {
                         let va = ((self.rh[m.rb as usize] as u32) << 16) | self.ybus as u32;
@@ -445,7 +461,7 @@ impl DlionCp {
         match m.fsy {
             fsy::NORM => match m.fy {
                 fyn::EXIT_KERN => {
-                    if self.cycle == 1 {
+                    if cycle == 1 {
                         self.exit_kernel = true;
                     }
                 }
@@ -517,7 +533,7 @@ impl DlionCp {
                     fyd::NIB_CARRY_BR => self.alu.nib_carry as u16,
                     fyd::X_DISP => self.xbus & 0xf,
                     fyd::Y_DISP => self.ybus & 0xf,
-                    fyd::XC2NPC_DISP => (self.xbus & 0xc) | if self.cycle == 2 { 2 } else { 0 } | if self.pc16 { 0 } else { 1 },
+                    fyd::XC2NPC_DISP => (self.xbus & 0xc) | if cycle == 2 { 2 } else { 0 } | if self.pc16 { 0 } else { 1 },
                     fyd::YIO_DISP => (self.ybus & 0xc) | dev.eth.ether_disp(),
                     fyd::XWD_DISP => (self.xbus & 0x60) >> 5,
                     fyd::XH_DISP => ((self.xbus & 0x8000) >> 15) | ((self.xbus & 0x0800) >> 10),
@@ -546,6 +562,7 @@ impl DlionCp {
         }
 
         // ---- SU write ----
+        let m = &self.ops[addr];
         if m.su_write {
             if m.fsz < 2 {
                 self.u[self.stackp as usize] = self.ybus;
@@ -603,6 +620,7 @@ impl DlionCp {
         }
 
         // ---- next address ----
+        let m = &self.ops[addr];
         let mut nia_modifier = nia_modifier;
         if self.ekerr > 0 && nia_type == NiaMod::IbRefillTrap {
             nia_type = NiaMod::Normal;
@@ -610,7 +628,7 @@ impl DlionCp {
         }
         if self.eb_count >= self.trace_after_eb && self.trace_left > 0 {
             self.trace_left -= 1;
-            eprintln!("{} {:03x} c{} x={:04x} y={:04x} w={:02x} d={} p={}", task, self.tpc[task], self.cycle, self.xbus, self.ybus, dev.wake, dev.display.on as u8, self.printer_active as u8);
+            eprintln!("{} {:03x} c{} x={:04x} y={:04x} w={:02x} d={} p={}", task, self.tpc[task], cycle, self.xbus, self.ybus, dev.wake, dev.display.on as u8, self.printer_active as u8);
         }
         let mut nia = m.inia;
         match nia_type {
@@ -632,9 +650,8 @@ impl DlionCp {
             }
         }
 
-        self.cycle += 1;
-        if self.cycle > 3 {
-            self.cycle = 1;
+        self.cycle = if cycle == 3 { 1 } else { cycle + 1 };
+        if cycle == 3 {
             self.task_switch(dev);
         }
     }

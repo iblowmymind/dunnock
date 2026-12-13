@@ -57,7 +57,7 @@ impl Alu {
     /// `mar_splice` selects the DLion's MAR<- behaviour: the upper byte of F is
     /// forced to R[rB] (or its complement) because the high slices compute
     /// with sources 0,B and function aF|3 during a MAR<- (HW ref p.25).
-    #[inline]
+    #[inline(always)]
     pub fn exec(&mut self, m: &MicroOp, d: u16, cin: bool, mar_splice: bool) -> u16 {
         let ra = self.r[m.ra as usize] as u32;
         let rb = self.r[m.rb as usize] as u32;
@@ -84,8 +84,11 @@ impl Alu {
                 };
                 f = a + b + c;
                 self.carry = f > 0xffff;
-                self.nib_carry = (a & 0xf) + (b & 0xf) + c > 0xf;
-                self.pg_carry = (a & 0xff) + (b & 0xff) + c > 0xff;
+                // Removing both operands from the sum leaves the carry
+                // into each bit, including the nibble and page boundaries.
+                let carries = a ^ b ^ f;
+                self.nib_carry = carries & 0x10 != 0;
+                self.pg_carry = carries & 0x100 != 0;
                 let sum = f & 0xffff;
                 self.overflow = ((a ^ sum) & (b ^ sum) & 0x8000) != 0;
             }
@@ -204,6 +207,23 @@ mod tests {
         assert_eq!(a.exec(&m, 0, false, false), 0x8000);
         assert!(a.overflow && a.neg && !a.carry && a.nib_carry && a.pg_carry);
         assert_eq!(a.r[1], 0x8000);
+    }
+
+    #[test]
+    fn carries_at_nibble_and_page_boundaries() {
+        let mut alu = Alu::default();
+        let add = op(src::AB as u64, func::R_PLUS_S as u64, 1, false);
+        for x in 0..=255 {
+            for y in 0..=255 {
+                alu.r[0] = x;
+                alu.r[1] = y;
+                for cin in [0, 1] {
+                    alu.exec(&add, 0, cin != 0, false);
+                    assert_eq!(alu.nib_carry, (x & 15) + (y & 15) + cin > 15);
+                    assert_eq!(alu.pg_carry, x + y + cin > 255);
+                }
+            }
+        }
     }
 
     #[test]

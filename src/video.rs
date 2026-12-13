@@ -3,6 +3,24 @@
 pub const WHITE: u32 = 0x00ff_ffff;
 pub const BLACK: u32 = 0x0000_0000;
 
+/// One MSB-first monochrome byte expanded to opaque-screen RGB values.
+/// The caller can complement the byte for black ink on white paper.
+pub(crate) static MONO: [[u32; 8]; 256] = {
+    let mut pixels = [[BLACK; 8]; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        let mut bit = 0;
+        while bit < 8 {
+            if byte & (0x80 >> bit) != 0 {
+                pixels[byte][bit] = WHITE;
+            }
+            bit += 1;
+        }
+        byte += 1;
+    }
+    pixels
+};
+
 pub struct Framebuffer {
     pub width: usize,
     pub height: usize,
@@ -28,15 +46,17 @@ impl Framebuffer {
             return;
         }
         let row = &mut self.pixels[y * self.width..(y + 1) * self.width];
-        let (on, off) = if invert { (WHITE, BLACK) } else { (BLACK, WHITE) };
-        let mut x = x0;
-        for &w in words {
-            for b in 0..16 {
-                if x >= row.len() {
-                    return;
+        let Some(dst) = row.get_mut(x0..) else { return };
+        let xor = if invert { 0 } else { 0xffff };
+        for (pixels, word) in dst.chunks_mut(16).zip(words) {
+            let [hi, lo] = (word ^ xor).to_be_bytes();
+            if pixels.len() == 16 {
+                pixels[..8].copy_from_slice(&MONO[hi as usize]);
+                pixels[8..].copy_from_slice(&MONO[lo as usize]);
+            } else {
+                for (part, byte) in pixels.chunks_mut(8).zip([hi, lo]) {
+                    part.copy_from_slice(&MONO[byte as usize][..part.len()]);
                 }
-                row[x] = if w & (0x8000 >> b) != 0 { on } else { off };
-                x += 1;
             }
         }
     }

@@ -67,6 +67,7 @@ pub struct Io {
     pub pic_slave: I8259,
     pub pic_options: I8259,
     pub pit: I8254,
+    pit_clocks: u32,
     pub kbd: I8251,
     pub fdc: I8272,
     pub eeprom: I93C46,
@@ -116,6 +117,12 @@ pub struct Io {
 }
 
 impl Io {
+    /// The IOP 8254 OUT pins are unconnected. Accumulate clocks until a
+    /// port access or the end of the slice. The Mesa PIT is independent.
+    fn sync_pit(&mut self) {
+        self.pit.tick(std::mem::take(&mut self.pit_clocks));
+    }
+
     /// A write to the reset-control register (C0/C1).  The controller resets
     /// are active low: the boot ROM releases each device by setting its bit.
     /// A bit going from 1 to 0 resets b1 the 8274, b8 the rigid disk
@@ -176,11 +183,8 @@ impl Io {
         lv(&mut self.pic_master, 4, rs);
         // The options 8259 (ports 60h/62h) cascades into slave IR6
         // (RAMData.asm: options0ICB at slave vector 6; HardOpie.asm).
-        let lines = self.lpo.irq_lines();
-        for l in 0..8 {
-            if self.lpo.kind != lpo::Kind::None {
-                lv(&mut self.pic_options, l, lines >> l & 1 != 0);
-            }
+        if self.lpo.kind != lpo::Kind::None {
+            self.pic_options.set_requests(self.lpo.irq_lines());
         }
         let op = self.pic_options.has_pending().is_some();
         lv(&mut self.pic_slave, 6, op);
@@ -370,9 +374,10 @@ impl IopBus<'_> {
             0x12 => io.pic_slave.read_data(),
             0x60 => io.pic_options.read_command(),
             0x62 => io.pic_options.read_data(),
-            0x20 => io.pit.read_counter(0),
-            0x22 => io.pit.read_counter(1),
-            0x24 => io.pit.read_counter(2),
+            0x20 | 0x22 | 0x24 => {
+                io.sync_pit();
+                io.pit.read(((port - 0x20) / 2) as usize)
+            }
             0x30 => {
                 let st = io.kbd.rx_ready();
                 let v = io.kbd.read_data();
@@ -487,10 +492,10 @@ impl IopBus<'_> {
             0x12 => io.pic_slave.write_data(v),
             0x60 => io.pic_options.write_command(v),
             0x62 => io.pic_options.write_data(v),
-            0x20 => io.pit.write_counter(0, v),
-            0x22 => io.pit.write_counter(1, v),
-            0x24 => io.pit.write_counter(2, v),
-            0x26 => io.pit.write_control(v),
+            0x20 | 0x22 | 0x24 | 0x26 => {
+                io.sync_pit();
+                io.pit.write(((port - 0x20) / 2) as usize, v);
+            }
             0x30 => {
                 if io.kbd_log {
                     eprintln!("kbd tx {v:02x}");
@@ -757,6 +762,7 @@ impl Daybreak {
             pic_slave: I8259::new(),
             pic_options: I8259::new(),
             pit: I8254::new(),
+            pit_clocks: 0,
             kbd: I8251::new(),
             fdc: I8272::with_timing(!cfg.fast_disks),
             eeprom,
@@ -999,6 +1005,13 @@ impl Daybreak {
     /// One IOP instruction plus the CP cycles and device time it covers.
     #[inline]
     pub fn step(&mut self) -> u32 {
+        let clocks = self.step_inner();
+        self.io.sync_pit();
+        clocks
+    }
+
+    #[inline]
+    fn step_inner(&mut self) -> u32 {
         if !self.watch_pcs.is_empty() {
             let pc = self.iop.pc();
             if self.watch_pcs.contains(&pc) {
@@ -1050,7 +1063,10 @@ impl Daybreak {
             }
         }
         let io = &mut self.io;
-        io.pit.tick(clocks);
+        io.pit_clocks += clocks;
+        if io.pit_clocks >= 1 << 30 {
+            io.sync_pit();
+        }
         io.kbd.tick(clocks);
         io.rdc.tick(clocks);
         io.lpo.tick(clocks as u64);
@@ -1332,6 +1348,13 @@ impl Machine for Daybreak {
     }
 
     fn run_for(&mut self, ns: u64) {
+        self.run_for_deferred(ns);
+        if self.dirty_frame && self.last_render.map(|t| t.elapsed().as_millis() >= 15).unwrap_or(true) {
+            self.render();
+        }
+    }
+
+    fn run_for_deferred(&mut self, ns: u64) {
         self.debt += ns as i64;
         // Rigid-disk sectors are written through as they are written; a
         // changed floppy is written back at most a second later.
@@ -1394,12 +1417,10 @@ impl Machine for Daybreak {
         }
         while self.debt > 0 {
             self.pump_input();
-            let c = self.step();
+            let c = self.step_inner();
             self.debt -= c as i64 * NS_PER_CLOCK as i64;
         }
-        if self.dirty_frame && self.last_render.map(|t| t.elapsed().as_millis() >= 15).unwrap_or(true) {
-            self.render();
-        }
+        self.io.sync_pit();
     }
 
     fn now_ns(&self) -> u64 {

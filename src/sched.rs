@@ -98,6 +98,11 @@ impl<E> Scheduler<E> {
         self.now >= self.next_due
     }
 
+    #[inline]
+    pub fn due_within(&self, ns: u64) -> bool {
+        self.now.saturating_add(ns) >= self.next_due
+    }
+
     /// Pop the next due event, if any, along with its lateness (skew) in ns.
     pub fn pop_due(&mut self) -> Option<(E, u64)> {
         loop {

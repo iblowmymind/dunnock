@@ -774,8 +774,9 @@ impl eframe::App for App {
             let msg = super::printdlg::present(&job);
             self.note(msg);
         }
+        let selected = self.library.profiles.get(self.selected);
         for s in &mut self.sessions {
-            s.begin_frame(&ctx);
+            s.begin_frame(&ctx, selected.is_some_and(|p| p.id == s.id));
         }
         self.handle_console(&ctx);
         #[cfg(target_os = "macos")]
@@ -828,9 +829,6 @@ impl eframe::App for App {
             }
         }
 
-        for s in &mut self.sessions {
-            s.end_frame();
-        }
         if self.sessions.iter().any(|s| s.running) {
             ctx.request_repaint();
         } else {
