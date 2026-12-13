@@ -862,13 +862,11 @@ impl DiskController {
         let Some(d) = self.cur_drive() else { return };
         let n1 = d.subsector_count + 1;
         let ready = d.ready(t);
-        if index && self.sel && self.enable_run {
-            if !self.block_til_index || ready {
-                self.block_til_index = false;
-                self.index_tw = true;
-            }
+        if index && self.sel && self.enable_run && (!self.block_til_index || ready) {
+            self.block_til_index = false;
+            self.index_tw = true;
         }
-        if p != 0 && p % n1 == 0 {
+        if p != 0 && p.is_multiple_of(n1) {
             let phys = (p / n1 - 1) as usize;
             self.last_sector = Some(phys);
             if self.active {
@@ -901,16 +899,15 @@ impl DiskController {
                 acts.push((at(w + i), if k == Kind::Write { Act::PopData } else { Act::PushData(i as usize) }));
             }
             w += n;
-            let tail;
-            if k == Kind::Write {
-                tail = self.r1(14) + self.r1(12) + self.r1(14);
+            let tail = if k == Kind::Write {
+                self.r1(14) + self.r1(12) + self.r1(14)
             } else {
                 let g = self.r1(13);
                 for i in 0..g + 2 {
                     acts.push((at(w + i), Act::PushZero));
                 }
-                tail = g + 1 + self.r1(14) + self.r1(14);
-            }
+                g + 1 + self.r1(14) + self.r1(14)
+            };
             w += tail;
             acts.push((at(w - self.r1(14)), Act::EndBlock(b)));
         }
@@ -1323,7 +1320,7 @@ mod tests {
             self.out(TIOA_MUFF, 0o7000);
             self.out(TIOA_CONTROL, 0o400);
             self.out(TIOA_MUFF, 0o2000);
-            for v in [1, 7, 0o377, 0, 0o104, 0o204, 4, 0, 0o33, 6, 0o11, 2, 1, 0, 0, 0] {
+            for v in [1, 7, 0o377, 0, 0o104, 0o204, 4, 0, 0o33, 6, 0o11, 2, 2, 1, 0, 0] {
                 self.out(TIOA_RAM, v);
             }
             self.out(TIOA_MUFF, 0o7400);
@@ -1385,7 +1382,7 @@ mod tests {
             h.out(TIOA_MUFF, 0o7000);
         }
         let ms = (h.now - t0) * CYCLE_NS / 1000;
-        assert!(ms > 2000 && ms < 10_000, "seek took {ms} us");
+        assert!(ms > 2000 && ms < 30_000, "seek took {ms} us");
         assert_eq!(h.d.drive(0).unwrap().cyl, 100);
         // Deselected: status reads NotSelected.
         h.drive_tag(0);

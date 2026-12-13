@@ -129,3 +129,34 @@ fn altomesa_initmap_runs() {
     eprintln!("map[0]={:?} map[1]={pg:?} real430={:o} junk-task tpc={:o}", c.mem.map[0], c.mem.storage[0o430], c.tpc[2]);
     eprintln!("manifold {:?}", c.manifold.iter().map(|m| format!("{m:o}")).collect::<Vec<_>>());
 }
+
+/// A persistent Dorado session: D1CTL=<dir> (commands as in machine::ctl),
+/// D1MC=<microcode file>, D1DISK=<Trident image>, D0FTPDIR=<file server>.
+#[test]
+#[ignore]
+fn dorado_session() {
+    let mut cfg = crate::config::Config::default();
+    cfg.model = crate::machine::Model::Dorado;
+    if let Ok(mc) = std::env::var("D1MC") {
+        cfg.options.insert("dorado.microcode".into(), mc);
+    }
+    cfg.hard_disk = std::env::var_os("D1DISK").map(Into::into);
+    let mut d = super::system::Dorado::new(&cfg).unwrap();
+    let dir: std::path::PathBuf = std::env::var_os("D1CTL").map(Into::into).unwrap_or("/tmp/d1ctl".into());
+    let secs: u64 = std::env::var("D1SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(3600);
+    crate::machine::ctl::run(&mut d, &dir, secs * 1_000_000_000, |d: &mut super::system::Dorado, cmd, arg| {
+        match cmd {
+            "pc" => Some(format!("task {} pc {:04o} ready {:o} recent {:?}", d.cpu.ctask, d.cpu.pc, d.cpu.ready, d.cpu.recent().iter().rev().take(12).map(|(t, p)| format!("{t}:{p:o}")).collect::<Vec<_>>())),
+            "boot" => {
+                if let Some(x) = super::devices::display(&mut d.cpu) {
+                    x.push_boot_button();
+                }
+                Some("ok".into())
+            }
+            _ => {
+                let _ = arg;
+                None
+            }
+        }
+    });
+}

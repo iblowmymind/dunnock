@@ -22,7 +22,7 @@ pub const MICROCODES: [(&str, &str); 3] = [
 pub struct Dorado {
     pub cpu: Cpu,
     image: eb::Image,
-    blank: Framebuffer,
+    fb: Framebuffer,
     now_ns: u64,
 }
 
@@ -39,7 +39,7 @@ impl Dorado {
         let image = eb::parse(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {e}", path.display())))?;
         let mb: usize = opt(cfg, "memory_mw", "1").parse().unwrap_or(1).clamp(1, 4);
         let cpu = Cpu::new(mb << 20);
-        let mut d = Dorado { cpu, image, blank: Framebuffer::new(1024, 808), now_ns: 0 };
+        let mut d = Dorado { cpu, image, fb: Framebuffer::new(656, 838), now_ns: 0 };
         super::devices::attach(&mut d.cpu, cfg)?;
         d.boot();
         Ok(d)
@@ -62,15 +62,16 @@ impl Machine for Dorado {
             self.cpu.step();
         }
         self.now_ns += n * CYCLE_NS;
+        super::devices::copy_framebuffer(&mut self.cpu, &mut self.fb);
     }
     fn now_ns(&self) -> u64 {
         self.now_ns
     }
     fn framebuffer(&self) -> &Framebuffer {
-        super::devices::framebuffer(&self.cpu).unwrap_or(&self.blank)
+        &self.fb
     }
     fn refresh_display(&mut self) {
-        super::devices::refresh(&mut self.cpu);
+        super::devices::copy_framebuffer(&mut self.cpu, &mut self.fb);
     }
     fn key(&mut self, key: Key, down: bool) {
         super::devices::key(&mut self.cpu, key, down);

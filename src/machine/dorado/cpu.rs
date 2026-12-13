@@ -364,12 +364,11 @@ impl Cpu {
 
         // ---- Hold evaluation (before any side effect) ----
         let mut stk_new = self.stkp;
-        let mut stk_err = false;
         if stack {
             let adj = (((rstk & 7) as i8) << 5) >> 5;
             let s = (self.stkp & 0x3F) as i32;
             let ns = s + adj as i32;
-            stk_err = ns < 0 || ns > 0o77 || (rstk & 8 != 0 && (s == 0 || ns == 0));
+            let stk_err = ns < 0 || ns > 0o77 || (rstk & 8 != 0 && (s == 0 || ns == 0));
             stk_new = (self.stkp & 0xC0) | (ns as u8 & 0x3F);
             if stk_err {
                 self.stk_ovf = ns > 0o77;
