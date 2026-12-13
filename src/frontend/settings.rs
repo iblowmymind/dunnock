@@ -298,6 +298,7 @@ impl Settings {
         let mut kw = get(opts, "storage_card_kwords", "96");
         let mut terminal = get(opts, "terminal", "csl");
         let mut files = get(opts, "file_server_dir", "");
+        let mut boot = get(opts, "boot", "default");
         widgets::card(ui, "Processor", |ui| {
             widgets::form(ui, "d0sys", |ui| {
                 widgets::row(ui, "Storage", |ui| {
@@ -342,6 +343,28 @@ impl Settings {
                 });
             });
         });
+        widgets::card(ui, "Boot", |ui| {
+            widgets::form(ui, "d0boot", |ui| {
+                widgets::row(ui, "Power-on boot", |ui| {
+                    let label = |b: &str| -> String {
+                        match crate::machine::dolphin::BOOT_SELECTIONS.iter().find(|s| s.0 == b) {
+                            Some((n, k, _)) => format!("{n} (keys {k})"),
+                            None => "Default (Initial's choice)".to_string(),
+                        }
+                    };
+                    egui::ComboBox::from_id_salt("d0bootsel").width(240.0).selected_text(label(&boot)).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut boot, "default".to_string(), label("default"));
+                        // alphamesa-ether needs boot files 43001-43003, which
+                        // the built-in boot server does not have.
+                        for (n, _, _) in crate::machine::dolphin::BOOT_SELECTIONS.iter().filter(|s| s.0 != "alphamesa-ether") {
+                            ui.selectable_value(&mut boot, n.to_string(), label(n));
+                        }
+                    });
+                });
+            });
+            widgets::hint(ui, "What Initial boots at power-on, as if the keys shown were held (D = Alto disk, P = Pilot disk, BS = Ethernet). Later boots can still be chosen by holding the keys, or with Pause. The built-in boot server has the Pilot (Othello) boot files; Alto Ethernet boots need the Alto NetExec added to roms/1100/boot.");
+        });
+        opts.insert("dolphin.boot".into(), boot);
         opts.insert("dolphin.storage_boards".into(), boards);
         opts.insert("dolphin.storage_card_kwords".into(), kw);
         opts.insert("dolphin.crystal_mhz".into(), crystal);
@@ -355,6 +378,9 @@ impl Settings {
         let mut mem = get(opts, "memory_mw", "1");
         let mut mc = get(opts, "microcode", "AltoMesaDorado.eb");
         let mut files = get(opts, "file_server_dir", "");
+        let mut dispm = get(opts, "dispm", "false");
+        let mut monitor = get(opts, "monitor", "alto");
+        let mut start = get(opts, "start", "");
         widgets::card(ui, "Processor", |ui| {
             widgets::form(ui, "d1sys", |ui| {
                 widgets::row(ui, "Storage", |ui| {
@@ -372,7 +398,29 @@ impl Settings {
                     });
                 });
             });
-            widgets::hint(ui, "The microcode loaded at power-on (in the real machine, by the baseboard from the Ethernet or disk). AltoMesaDorado emulates the Alto and runs Alto Mesa; CedarDorado runs Pilot/Cedar.");
+            widgets::form(ui, "d1start", |ui| {
+                widgets::row(ui, "Start address", |ui| {
+                    ui.add(widgets::text_edit(&mut start));
+                });
+            });
+            widgets::hint(ui, "The microcode loaded at power-on (in the real machine, by the baseboard from the Ethernet or disk). AltoMesaDorado emulates the Alto and runs Alto Mesa; CedarDorado runs Pilot/Cedar. Start address: octal microcode address to start at; leave empty for the file's own.");
+        });
+        widgets::card(ui, "Display", |ui| {
+            widgets::form(ui, "d1disp", |ui| {
+                widgets::row(ui, "Boards", |ui| {
+                    egui::ComboBox::from_id_salt("d1dispm").width(240.0).selected_text(if dispm == "true" { "DispY + DispM" } else { "DispY only" }).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut dispm, "false".to_string(), "DispY only");
+                        ui.selectable_value(&mut dispm, "true".to_string(), "DispY + DispM");
+                    });
+                });
+                widgets::row(ui, "Monitor", |ui| {
+                    egui::ComboBox::from_id_salt("d1mon").width(240.0).selected_text(if monitor == "lf" { "Large format" } else { "Alto format" }).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut monitor, "alto".to_string(), "Alto format");
+                        ui.selectable_value(&mut monitor, "lf".to_string(), "Large format");
+                    });
+                });
+            });
+            widgets::hint(ui, "Cedar needs the DispM board. Interlisp-D uses the large-format monitor.");
         });
         widgets::card(ui, "File server", |ui| {
             widgets::form(ui, "d1ftp", |ui| {
@@ -385,6 +433,9 @@ impl Settings {
         opts.insert("dorado.memory_mw".into(), mem);
         opts.insert("dorado.microcode".into(), mc);
         opts.insert("dorado.file_server_dir".into(), files);
+        opts.insert("dorado.dispm".into(), dispm);
+        opts.insert("dorado.monitor".into(), monitor);
+        opts.insert("dorado.start".into(), start.trim().to_string());
     }
 
     fn alto_system(&mut self, ui: &mut egui::Ui) {
