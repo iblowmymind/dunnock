@@ -10,7 +10,7 @@ use crate::input::{Key, MouseButton};
 use crate::machine::daybreak::sysconfig;
 use crate::machine::{self, Machine, Model};
 use eframe::egui;
-use egui_file_dialog::FileDialog;
+use super::file_dialog::FileDialog;
 use parking_lot::FairMutex;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -642,7 +642,7 @@ impl Session {
     }
 
     fn input(&mut self, ctx: &egui::Context) {
-        if self.confirm.is_some() || *self.dialog.state() == egui_file_dialog::DialogState::Open {
+        if self.confirm.is_some() || self.dialog.is_open() {
             return;
         }
         let (events, mods) = ctx.input(|i| (i.events.clone(), i.modifiers));
@@ -768,6 +768,9 @@ impl Session {
     }
 
     fn open(&mut self, pick: Pick) {
+        if self.dialog.is_open() {
+            return;
+        }
         self.pick = Some(pick);
         let folder = self.cfg.dir().unwrap_or_else(|| PathBuf::from("."));
         match pick {

@@ -7,7 +7,7 @@ use crate::machine::daybreak::sysconfig::{self, Kind};
 use crate::machine::{self, Model};
 use super::{style, widgets};
 use eframe::egui;
-use egui_file_dialog::FileDialog;
+use super::file_dialog::FileDialog;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -127,12 +127,16 @@ impl Settings {
                 self.picked(p, path);
             }
         }
-        // Return confirms and Escape cancels, as in a native dialog.
+        let choosing = self.pick.is_some();
+        if !self.dialog.is_open() {
+            self.pick = None;
+        }
+        // A key that dismissed the picker belongs to that picker.
         let typing = ctx.egui_wants_keyboard_input();
-        if self.pick.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if !choosing && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             out = Some(Outcome::Cancel);
         }
-        let confirm = self.pick.is_none() && !typing && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+        let confirm = !choosing && !typing && ctx.input(|i| i.key_pressed(egui::Key::Enter));
         egui::Panel::bottom("settings-buttons").frame(egui::Frame::side_top_panel(&ctx.global_style()).inner_margin(egui::Margin::symmetric(style::PAD as i8, 10))).show(root, |ui| {
             ui.horizontal(|ui| {
                 // The buttons at the right; what there is to say in the
@@ -260,6 +264,9 @@ impl Settings {
     }
 
     fn open(&mut self, pick: Pick) {
+        if self.dialog.is_open() {
+            return;
+        }
         self.pick = Some(pick);
         match pick {
             Pick::RigidNew(_) => {

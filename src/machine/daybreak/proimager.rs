@@ -463,7 +463,7 @@ mod tests {
             assert_eq!(answer(&mut s, &r), [ACK]);
         }
         // A record that does not add up gets no ACK.
-        assert_eq!(answer(&mut s, &[0x04, 0x01, 0x00, 0x01]), []);
+        assert!(answer(&mut s, &[0x04, 0x01, 0x00, 0x01]).is_empty());
         assert_eq!(s.unknown.len(), 1);
         // Packets carry on as before.
         assert_eq!(answer(&mut s, &pkt(0x22, &[])), [ACK, 0x32, 0x02, 0x00, STATE_READY, 0x33]);

@@ -15,7 +15,7 @@ use crate::frontend::console;
 use crate::library::{Library, Profile};
 use crate::machine::{self, Model};
 use eframe::egui;
-use egui_file_dialog::FileDialog;
+use super::file_dialog::FileDialog;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -583,6 +583,9 @@ impl App {
         match t {
             Tool::New => self.new_machine_dialog(),
             Tool::Import => {
+                if self.dialog.is_open() {
+                    return;
+                }
                 self.dialog = FileDialog::new().title("Import a Dunnock Configuration");
                 self.dialog.pick_file();
             }

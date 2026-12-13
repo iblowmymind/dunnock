@@ -3,6 +3,8 @@
 
 pub mod console;
 #[cfg(feature = "gui")]
+mod file_dialog;
+#[cfg(feature = "gui")]
 pub mod keyboard;
 #[cfg(all(feature = "gui", target_os = "macos"))]
 mod macmenu;

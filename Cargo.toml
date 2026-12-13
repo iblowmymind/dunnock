@@ -14,7 +14,7 @@ path = "src/main.rs"
 
 [features]
 default = ["gui"]
-gui = ["dep:parking_lot", "dep:eframe", "dep:egui-file-dialog", "dep:cpal", "dep:muda", "dep:objc2", "dep:objc2-foundation", "dep:objc2-app-kit", "dep:objc2-pdf-kit", "dep:windows-sys"]
+gui = ["dep:parking_lot", "dep:eframe", "dep:egui-file-dialog", "dep:native-dialog", "dep:cpal", "dep:muda", "dep:objc2", "dep:objc2-foundation", "dep:objc2-app-kit", "dep:objc2-pdf-kit", "dep:windows-sys"]
 
 [dependencies]
 parking_lot = { version = "0.12", optional = true }
@@ -22,6 +22,7 @@ eframe = { version = "0.37", optional = true, default-features = false, features
 egui-file-dialog = { version = "0.16", optional = true }
 cpal = { version = "0.18", optional = true }
 miniz_oxide = "0.8"
+native-dialog = { version = "0.9.4", optional = true }
 
 # macOS
 [target.'cfg(target_os = "macos")'.dependencies]
