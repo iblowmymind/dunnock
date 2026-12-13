@@ -44,7 +44,7 @@ fn open_drive(p: &Path) -> Result<DiskDrive, String> {
         return DiskDrive::load(p);
     }
     let img = p.with_extension("dorado");
-    let edits = ["D1ALTODEL", "D1ALTOADD", "D1ALTOVMEM", "D1ALTOLS", "D1ALTODISKS"].iter().any(|v| std::env::var_os(v).is_some());
+    let edits = ["D1ALTODEL", "D1ALTOADD", "D1ALTOVMEM", "D1ALTOLS", "D1ALTODISKS", "D1ALTOPART"].iter().any(|v| std::env::var_os(v).is_some());
     if img.exists() && !edits {
         return DiskDrive::load(&img);
     }
@@ -52,7 +52,23 @@ fn open_drive(p: &Path) -> Result<DiskDrive, String> {
     let mut pack = AltoPack::parse(&bytes)?;
     edit_pack(&mut pack)?;
     let mut d = DiskDrive::create(&img, DriveKind::T300)?;
-    d.import_diablo(DriveKind::T300.heads() as u16, 0, &pack)?;
+    // D1ALTOPART=all puts the pack in every partition (older Alto
+    // emulators, e.g. 1981 DSemu, boot a lower default partition), or
+    // D1ALTOPART=<n> in partition n only.
+    let top = DriveKind::T300.heads() as u16;
+    match std::env::var("D1ALTOPART").ok().as_deref() {
+        Some("all") => {
+            for part in 1..=top {
+                d.import_diablo(part, 0, &pack)?;
+            }
+        }
+        Some(n) => {
+            d.import_diablo(n.parse::<u16>().map_err(|e| e.to_string())?.clamp(1, top), 0, &pack)?;
+        }
+        None => {
+            d.import_diablo(top, 0, &pack)?;
+        }
+    }
     d.flush()?;
     Ok(d)
 }

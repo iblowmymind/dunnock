@@ -40,6 +40,7 @@ Diablo addresses to Trident sectors is AltoDiabloDisk.mc's.
 | Interlisp-D Harmony (20-Dec-84), DoradoLispMC | Boots to the top level; `(PLUS 3 4)` = 7. |
 | Interlisp-D Koto (7-Feb-86), DoradoLispMC | Boots to the Interlisp-D Executive; `(EXPT 2 40)` = 1099511627776. |
 | Interlisp-D Lyric (Xerox Lisp 27-Apr-87), DoradoLispMC with Koto's Lisp.run | Boots to the Exec (XCL); `(reduce (function +) (list 1 2 3 4 5))` = 15. |
+| Smalltalk-76 (XM Smalltalk, `xmsmall.boot`), DSemu microcode (`SmalltalkDorado.eb`, 1981) | The Alto Executive/12 boots under DSemu; `Bootfrom xmsmall.boot` brings up Top View, the Classes browser and a UserView workspace. Expressions typed in Top View and ended with DOIT (the Alto LF key, F4 on the host) evaluate: `3+4` = 7, `30 factorial` = 265252859812191058636308480000000. |
 
 Only Fugue.6, Harmony, Koto and Lyric have Dorado Lisp microcode
 (`DoradoLispMC.eb`) in the archives; Chorus, Carol, Fugue 4/5 and
@@ -94,6 +95,24 @@ $B --ignored dorado_session --nocapture
 ![Interlisp-D Koto on the Dorado](img/img-d1-lisp-koto.png)
 
 ![Xerox Lisp (Lyric) on the Dorado](img/img-d1-lisp-lyric.png)
+
+## Smalltalk-76
+
+`SmalltalkDorado.eb` is DSemu (January 1981): the Alto emulator plus the
+Dorado Smalltalk-76 microcode. Its Alto emulator predates the one in
+AltoMesaDorado and boots a lower default partition, so put the Alto pack in
+every partition (`D1ALTOPART=all`) and start at InitMap (`D1START=1076`):
+
+```
+D1CTL=<dir> D1DISK=xmsmall.dsk D1ALTOPART=all D1START=1076 \
+D1MC=SmalltalkDorado.eb $B --ignored dorado_session --nocapture
+# then: type Bootfrom xmsmall.boot|
+```
+
+`xmsmall.dsk` is PARC's XM Smalltalk pack, kept with the Contralto
+disk images. Keys go to the view under the cursor; DOIT is the Alto LF key.
+
+![Smalltalk-76 on the Dorado](img/img-d1-smalltalk76.png)
 
 ## Headless sessions
 
