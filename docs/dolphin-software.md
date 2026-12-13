@@ -47,7 +47,7 @@ choose what is mounted:
 | Pilot Tajo and CoPilot (Portola Klamath, Sep-84) | Boot to their displays, then stall: Pilot's cached label for the temporary-file list (file 12) is marked permanent while the disk label says temporary, so writes of its page 0 never pass the label check. The IOCB label is Pilot's own, so this is not an RDC fault; still under investigation. Every component must come from one release: labels written by the Apr-84 Othello have the file ID in a different word than the Sep-84 germ and Pilot expect (MP 915/921). |
 | Smalltalk-80, 1100 Customer Version 3 (15-Nov-82) | Under Alto emulation: loads its microcode, boots the image to the full-width desktop, browses classes and method source, and compiles and evaluates expressions (`30 factorial printIt` gives the right 33-digit answer). |
 | Cedar 5.2 (BasicCedar, Murray set), via CedarNetExec 6.0c | Boots and initializes the VM, storage, file and communication layers (MP 845 to 870), then looks for a `BasicLoadees` command file it cannot find: the 5.3 loadees and `.bcd` files are not set up (open). The Murray set's `CedarOthelloD0` stops with MP 823 because its boot file is version 101 and its germ wants 102; the files themselves don't match. |
-| Alto boot files from the NetExec | AstroRoids, Invaders, Galaxian, MazeWar, Reversi, PinBall, PPong (Polish Pong), MissileCommand, Calculator, Chat, CopyDisk, DiEx, DMT, CRTTest, KeyTest, EtherWatch, Messenger, Neptune, NewOs, Scavenger, ShowAIS and What all start. |
+| Alto boot files from the NetExec | AstroRoids, Invaders, Galaxian, MazeWar, Reversi, PinBall, PPong (Polish Pong), MissileCommand, Calculator, Chat, CopyDisk, DiEx, DMT, CRTTest, KeyTest, EtherWatch, Messenger, Neptune, NewOs, Scavenger, ShowAIS and What all start; FTP and Fly start with an Alto disk mounted. Clock, Kal, Pool, StarWars and Trek stop in TeleSwat with or without one (still open; they will be compared on the Alto). |
 | EDmicroDiagnostics (Rev 1.1) | EDALU, EDTimex, EDCym, EDRMex, EDTNF, EDTask, EDMemEx, EDMemAbort, EDField, EDCSex, EDSmallMem, EDBitBlt, EDPackets and EDTMP pass. (EDRDCD and EDUTVFC1 are in the archive only as source.) |
 
 ## Interlisp-D
@@ -111,8 +111,9 @@ With the Murray set of boot files in `D0ROMDIR` (Initial, the Alto NetExec
 and `BootDirectory`), the boot server lists all the boot files in its
 directory: the boot directory reply is split into packets of at most 532
 bytes. Type a boot file name at the NetExec to start it, for example
-`Invaders.boot`. Some programs (Clock, Kal, Pool, StarWars, Trek) need an
-Alto file system and stop in TeleSwat on a blank disk.
+`Invaders.boot`. FTP needs an Alto file system: mount one with
+`D0BOOTFILE=InitialAltoD0.eb D0ALTODISK=...` (with `InitialAltoD0.eb` in
+`D0ROMDIR/boot`) and keep `D0BOOT=alto-ether`.
 
 `CedarNetExec.boot` (6.0c) boots `BasicCedar` (Cedar 5.2); see the results
 table. The `dump <file>` session command writes the first 2 MiB of real
