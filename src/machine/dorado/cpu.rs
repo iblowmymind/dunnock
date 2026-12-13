@@ -1014,9 +1014,15 @@ impl Cpu {
     }
 
     /// The muffler bit at the current DMux address (read on Pd[0] by
-    /// Pd←ALUFMEM). Only the configuration signals the microcode reads
-    /// are modelled: MapIs64K (1511) is true, MapIs256K (1512) false.
+    /// Pd←ALUFMEM). Devices own their DMux ranges (e.g. disk mufflers
+    /// 2000..2177); the processor configuration bits modelled here are
+    /// MapIs64K (1511) true, MapIs256K (1512) false.
     fn dmux_bit(&self) -> bool {
+        for d in &self.io {
+            if let Some(bit) = d.dmux(self.dmux_addr, self.cycle) {
+                return bit;
+            }
+        }
         matches!(self.dmux_addr, 0o1511)
     }
 

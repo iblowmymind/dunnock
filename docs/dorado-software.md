@@ -68,7 +68,7 @@ an alternative to the bundled boot directory.
 | Contralto's archived Alto disks (`games`, `bcpl`, `nonprog`, `diag`) as `D1DISK` | Boot the Alto OS (version 20/16) to the Executive. `music` and `animation` start their own programs at boot, and `bravox54` stops in Swat with `BFSInit failed`; these three will be compared on the Alto emulator. |
 | Smalltalk-76 (XM Smalltalk, `xmsmall.boot`), DSemu microcode (`SmalltalkDorado.eb`, 1981) | The Alto Executive/12 boots under DSemu; `Bootfrom xmsmall.boot` brings up Top View, the Classes browser and a UserView workspace. Expressions typed in Top View and ended with DOIT (the Alto LF key, F4 on the host) evaluate: `3+4` = 7, `30 factorial` = 265252859812191058636308480000000. |
 | Cedar Net Executive 6.0c (from the Alto NetExec, `CedarNetExec`) | Runs; `?` lists its commands and the boot server's files. |
-| Cedar 6.1 BasicCedar (`BasicCedarDorado.boot`, germ 6.1.6, `CedarDorado.eb!6`), ether-booted by CedarNetExec's `Cedar` command | The germ loads the boot file (MP 812), Cedar initializes the Mesa runtime and file layers (845, 860) and gets its Pup network from the gateway information reply, then turns the display off with no Pilot volume on the disk (open). Needs the DispM board (`D1DISPM=true`) for the 60 Hz process tick. |
+| Cedar 6.1 BasicCedar, ether-booted by CedarNetExec's `Cedar` command | Reaches the Cedar 6.1.0 login prompt on a blank T-300. Needs the DispM board for the 60 Hz process tick. |
 | Murray set Cedar 5.2 (`BasicCedarDorado.pb`) and `CedarOthelloDorado.pb` | 5.2 drops into the germ's teledebug server (MP 815); Othello stops with MP 823 (boot file version 101, germ 102), as `CedarOthelloD0` does on the Dolphin. |
 
 Only Fugue.6, Harmony, Koto and Lyric have Dorado Lisp microcode
@@ -178,7 +178,8 @@ boot_file.4 = pup 3113 [Cyan]<Cedar6.1>Top>CedarDorado.eb
 At the BCPL Net Executive prompt enter `NetCedar`, then at Cedar Net
 Executive 6.0c enter `Cedar`. The .eg and .pb already have their Ethernet
 headers. The transfer reaches MP 812 and Cedar requests gateway information.
-On a blank T-300 the display then clears before Iago appears.
+On a blank T-300 the display clears briefly, then shows `No System Volume`
+and the login prompt.
 
 ## Headless sessions
 

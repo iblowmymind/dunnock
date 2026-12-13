@@ -780,7 +780,10 @@ impl DiskController {
 
     /// The muffler signal at controller address `m` (HM "Muffler Input").
     fn muffler(&self, m: u8) -> bool {
-        let now = self.now_ns;
+        self.muffler_at(m, self.now_ns)
+    }
+
+    fn muffler_at(&self, m: u8, now: u64) -> bool {
         let d = self.cur_drive();
         let selected = self.sel && d.is_some();
         match m {
@@ -810,8 +813,8 @@ impl DiskController {
             0o032 => selected && d.is_some_and(|d| d.read_only),
             0o033 => selected && d.is_some_and(|d| d.cyl_offset),
             0o034 | 0o035 => false,
-            0o036 => (0o20..=0o35).any(|i| self.muffler(i)),
-            0o037 => (0o20..=0o31).chain(0o34..=0o35).any(|i| self.muffler(i)),
+            0o036 => (0o20..=0o35).any(|i| self.muffler_at(i, now)),
+            0o037 => (0o20..=0o31).chain(0o34..=0o35).any(|i| self.muffler_at(i, now)),
             0o040..=0o043 => (self.ram_addr >> (3 - (m - 0o40))) & 1 != 0,
             0o044..=0o057 => (self.ram[self.ram_addr] >> (11 - (m - 0o44))) & 1 != 0,
             0o060..=0o077 => (self.tag >> (15 - (m - 0o60))) & 1 != 0,
@@ -1279,6 +1282,15 @@ impl Device for DiskController {
         self.tag_due = None;
     }
 
+    fn dmux(&self, addr: u16, now: u64) -> Option<bool> {
+        // Cedar DiskHeadDorado.mesa, DMuxFromMufAddr and ClassifyDrive.
+        if (0o2000..=0o2177).contains(&addr) {
+            Some(self.muffler_at((addr & 0o177) as u8, now.saturating_mul(CYCLE_NS).max(self.now_ns)))
+        } else {
+            None
+        }
+    }
+
     fn as_any(&mut self) -> &mut dyn std::any::Any {
         self
     }
@@ -1388,9 +1400,15 @@ mod tests {
         h.drive_tag(0o20);
         h.send_tag(0x2000 | 5);
         assert!(h.muff(0o21), "HeadOvfl after head 5 on a T-80");
+        assert_eq!(h.d.dmux(0o2021, h.now), Some(true));
         h.send_tag(0x1000 | 0o10);
         assert!(!h.muff(0o21));
         assert!(!h.muff(0o23) && !h.muff(0o24));
+        assert_eq!(h.d.dmux(0o2023, h.now), Some(false));
+        h.drive_tag(0o21);
+        assert_eq!(h.d.dmux(0o2023, h.now), Some(true));
+        assert_eq!(h.d.dmux(0o2024, h.now), Some(true));
+        assert_eq!(h.d.dmux(0o2200, h.now), None);
         // T-300: head 5 is fine.
         let mut d = DiskController::new();
         d.attach(0, DiskDrive::new(DriveKind::T300, Format::STANDARD));

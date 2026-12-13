@@ -43,5 +43,10 @@ pub trait Device: Send {
     }
     /// I/O reset (manifold IOReset').
     fn reset(&mut self) {}
+    /// Diagnostic multiplexer (DMux) muffler bit at `addr` (12-bit DMux
+    /// address), read on Pd[0] by Pd←ALUFMEM; None if not this device.
+    fn dmux(&self, _addr: u16, _now: u64) -> Option<bool> {
+        None
+    }
     fn as_any(&mut self) -> &mut dyn std::any::Any;
 }
