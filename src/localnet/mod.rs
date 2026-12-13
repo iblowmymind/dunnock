@@ -328,6 +328,17 @@ pub struct BootFile {
 }
 
 impl BootFile {
+    /// Resolve both direct host paths and versioned IFS names, even when
+    /// the volume is available only to the boot server.
+    pub(crate) fn path(&self, store: &store::FileStore) -> Option<PathBuf> {
+        if !self.file.starts_with(['[', '<']) {
+            return Some(PathBuf::from(&self.file));
+        }
+        let server = self.file.strip_prefix('[').and_then(|r| r.split_once(']')).map(|x| x.0);
+        let req = store::Request::parse(None, &self.file, None, None)?;
+        Some(store.lookup(server, &req).pop()?.path)
+    }
+
     /// `xns AA000001 FILE` (hexadecimal number) or `pup 5060 FILE` (octal).
     pub fn parse(s: &str) -> Option<BootFile> {
         let mut it = s.split_whitespace();
@@ -560,18 +571,7 @@ impl Boot {
     /// server is on.
     fn read(&self, xns: bool, number: u64) -> Option<(String, Vec<u8>)> {
         let bf = self.files.iter().find(|b| b.xns == xns && b.number == number)?;
-        let path = if bf.file.starts_with(['[', '<']) {
-            let server = bf.file.strip_prefix('[').and_then(|r| r.split_once(']')).map(|x| x.0.to_string());
-            let req = store::Request::parse(None, &bf.file, None, None)?;
-            let mut hits = self.store.lookup(server.as_deref(), &req);
-            if hits.is_empty() {
-                // File server off: look in the shares all the same.
-                hits = store::FileStore::new(self.shares.clone()).lookup(server.as_deref(), &req);
-            }
-            hits.pop()?.path
-        } else {
-            PathBuf::from(&bf.file)
-        };
+        let path = bf.path(&self.store).or_else(|| bf.path(&store::FileStore::new(self.shares.clone())))?;
         let data = std::fs::read(&path).ok()?;
         let germ = bf.file.to_ascii_lowercase().split('!').next().is_some_and(|n| n.ends_with(".germ"));
         Some((bf.file.clone(), if germ && xns { smash_checksum(&data) } else { data }))

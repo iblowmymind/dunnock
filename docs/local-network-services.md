@@ -26,7 +26,7 @@ whether the services are on or off.
 
 | Service | Machines | What it answers |
 |---|---|---|
-| Pup boot server | Alto, Dolphin, Dorado (3 Mb); 8010, 6085 (EFTP) | 3 Mb: microcode and boot file requests from the bundled boot files in `roms/`. 10 Mb: EFTP `bootFileSend` (244b) from the boot file table. |
+| Pup boot server | Alto, Dolphin, Dorado (3 Mb), 8010, 6085 (EFTP) | The 3 Mb machines serve microcode and boot files from the selected or bundled folder. Dorado also accepts individual overrides. The 10 Mb machines answer EFTP `bootFileSend` (244b) from the boot file table. |
 | XNS boot server | 8010, 6085 | The Ethernet ("6") boot: Boot protocol SimpleRequest/SimpleData, a boot file by its 48-bit number in 512-byte pages, germs with their checksum set as BootSmash did. |
 | Pup File server | all | Pup FTP (socket 3: Retrieve, Store, Enumerate, New-Enumerate, Delete) and LookupFile (61b) over the shared folders. |
 | Grapevine | 8010, 6085 | RSPoll and the registration server enquiries: authenticates the one user given, and answers which host holds each file server's registry. |
@@ -53,6 +53,20 @@ Dunnock's own name. Names match without regard to case, as on an IFS.
   the original dates, authors and types, and the title-case names from
   `dircase/<folder>.tsv` (or `dircase.tsv` inside the folder), so
   `top/dlion.germ!9` is `[Cyan]<Cedar6.1>Top>DLion.germ!9`.
+
+## The Dorado Pup boot file table
+
+In Connectivity, select Local network services and enable the Pup boot
+server. Each `pup NUMBER FILE` row replaces one octal boot file number
+in the selected folder. The first row for a number wins. The rest of
+the folder, including Breath of Life and NetExec, stays available.
+Choose a file on this computer or type a shared name. An enabled share
+can supply boot files even when Pup FTP is off.
+
+NetExec lists each file by its leaf name without the `!version`.
+An EFTP request sends the file intact. An Initial microcode request
+uses the number plus 3000 octal and skips the .eb overhead page.
+For an example see [Cedar on the Dorado](dorado-software.md#cedar).
 
 ## The boot file table (8010, 6085)
 

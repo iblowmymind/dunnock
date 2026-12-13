@@ -29,7 +29,7 @@
 //! packet has gone; IOAttn on output signals an error.
 
 use super::Controller;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 
 /// Word time on a 2.94 Mb/s Experimental Ethernet.
@@ -521,6 +521,8 @@ pub fn env_shares() -> Option<Vec<super::pupftp::Share>> {
 pub struct BootServer {
     pub host: u8,
     pub dir: PathBuf,
+    overrides: BTreeMap<u16, crate::localnet::BootFile>,
+    boot_store: Option<crate::localnet::store::FileStore>,
     /// Frames to send: time due, frame, and whether it is an EFTP packet
     /// to resend until acknowledged.
     pending: VecDeque<(u64, Frame, bool)>,
@@ -631,7 +633,31 @@ const CHUNK: usize = 3 * 84;
 impl BootServer {
     pub fn new(host: u8, dir: PathBuf) -> BootServer {
         let bol = std::fs::read(dir.join("BreathOfLife")).ok().map(|b| b.chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect());
-        BootServer { host, dir, pending: VecDeque::new(), log: Vec::new(), eftp: None, ftp: None, name: "Dunnock".into(), bol, bol_next: BOL_PERIOD_NS, boot: true }
+        BootServer {
+            host, dir, overrides: BTreeMap::new(), boot_store: None,
+            pending: VecDeque::new(), log: Vec::new(), eftp: None, ftp: None,
+            name: "Dunnock".into(), bol, bol_next: BOL_PERIOD_NS, boot: true,
+        }
+    }
+
+    pub fn configure_boot_files(&mut self, cfg: &crate::config::Config) {
+        use crate::localnet::{services, store::FileStore, BootFile};
+        for row in services::custom_boot_rows(&cfg.options) {
+            let Some(file) = BootFile::parse(&row) else { continue };
+            if !file.xns {
+                if let Ok(number) = u16::try_from(file.number) {
+                    self.overrides.entry(number).or_insert(file);
+                }
+            }
+        }
+        if !self.overrides.is_empty() {
+            let shares = if self.overrides.values().any(|f| f.file.starts_with(['[', '<'])) {
+                services::Services::for_machine(cfg).shares
+            } else {
+                Vec::new()
+            };
+            self.boot_store = Some(FileStore::new(shares));
+        }
     }
 
     /// The built-in Pup host as configured: the boot service if `boot`,
@@ -759,11 +785,22 @@ impl BootServer {
         let mut packets = Vec::new();
         let mut out = Vec::new();
         let text = std::fs::read_to_string(self.dir.join("BootDirectory")).unwrap_or_default();
+        let mut entries = Vec::new();
         for line in text.lines() {
             let line = line.split(';').next().unwrap_or("").split("--").next().unwrap_or("");
             let mut it = line.split_whitespace();
             let (Some(n), Some(name)) = (it.next(), it.next()) else { continue };
             let Ok(bfn) = u16::from_str_radix(n, 8) else { continue };
+            if !self.overrides.contains_key(&bfn) {
+                entries.push((bfn, name));
+            }
+        }
+        for (&bfn, file) in &self.overrides {
+            let leaf = file.file.rsplit(['>', '/', '\\']).next().unwrap_or_default();
+            let name = leaf.split('!').next().unwrap_or_default();
+            entries.push((bfn, name));
+        }
+        for (bfn, name) in entries {
             let Some(meta) = self.path(bfn).and_then(|p| std::fs::metadata(p).ok()) else { continue };
             let name = name.as_bytes();
             let record = 3 + 1 + name.len() / 2;
@@ -790,6 +827,9 @@ impl BootServer {
     /// Boot file `bfn` (octal): `<bfn>.eb` (microcode and Pilot boot files
     /// in Ethernet format) or `<bfn>.boot` (an Alto boot file, sent as is).
     fn path(&self, bfn: u16) -> Option<std::path::PathBuf> {
+        if let Some(file) = self.overrides.get(&bfn) {
+            return file.path(self.boot_store.as_ref()?);
+        }
         ["eb", "boot"].iter().map(|x| self.dir.join(format!("{bfn:o}.{x}"))).find(|p| p.is_file())
     }
 
@@ -1038,5 +1078,41 @@ impl Ether3Node for BootServer {
     fn next_event(&self) -> u64 {
         let bol = if self.bol.is_some() { self.bol_next } else { u64::MAX };
         self.pending.front().map_or(u64::MAX, |p| p.0).min(self.ftp.as_ref().map_or(u64::MAX, |s| s.next_event())).min(bol)
+    }
+}
+
+#[cfg(test)]
+mod boot_tests {
+    use super::*;
+    use crate::config::{Config, NetInterface};
+
+    #[test]
+    fn pup_overrides_coexist_with_bundled_files_and_resolve_versions() {
+        let dir = std::env::temp_dir().join(format!("dunnock-boot-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("BootDirectory"), "10 NetExec.boot\n200 Old.boot\n").unwrap();
+        std::fs::write(dir.join("10.boot"), [1, 2]).unwrap();
+        std::fs::write(dir.join("200.boot"), [3, 4]).unwrap();
+        std::fs::write(dir.join("New.boot!1"), [5, 6]).unwrap();
+        std::fs::write(dir.join("New.boot!2"), [7, 8]).unwrap();
+        let mut cfg = Config { net_interface: NetInterface::Local, ..Config::default() };
+        cfg.options.insert("localnet.file_share.1.name".into(), "TEST".into());
+        cfg.options.insert("localnet.file_share.1.dir".into(), dir.display().to_string());
+        crate::localnet::services::set_boot_rows(&mut cfg.options, &[
+            "pup 200 [Cyan]<TEST>New.boot".into(),
+            "xns 10 missing".into(),
+            format!("pup 201 {}", dir.join("New.boot!1").display()),
+        ]);
+        let mut server = BootServer::new(1, dir.clone());
+        server.configure_boot_files(&cfg);
+        assert_eq!(server.file(0o10), Some(vec![0x0102]));
+        assert_eq!(server.file(0o200), Some(vec![0x0708]));
+        assert_eq!(server.file(0o201), Some(vec![0x0506]));
+        let names: Vec<_> = server.boot_directory().into_iter().flatten().flat_map(u16::to_be_bytes).collect();
+        let names = String::from_utf8_lossy(&names);
+        assert!(names.contains("NetExec.boot"));
+        assert!(names.contains("New.boot"));
+        assert!(!names.contains("Old.boot") && !names.contains("!1"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

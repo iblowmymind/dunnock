@@ -53,11 +53,12 @@ const PUSH_WAIT_NS: u64 = 1_500_000_000;
 /// has handed over to the loaded microcode before then (it reads the keys
 /// about 100 ms after it starts the terminal).
 const KEY_HOLD_NS: u64 = 3_000_000_000;
-/// A partition key (1-9) stays down this long after the handover: the
-/// Alto emulator reads the keyboard for it at least 100 ms into its own
-/// boot (AEm0.mc ABoot, 158-166), as on a machine whose user keeps the
-/// digit held until the disk starts.
-const PARTITION_HOLD_NS: u64 = 1_000_000_000;
+/// AltoMesaDorado samples the keyboard after initializing memory
+/// (AEm0.mc ABoot, 158-166). With 4 MW this takes over a second.
+const ALTO_KEY_HOLD_NS: u64 = 2_000_000_000;
+/// EtherBoot reads the boot file number from the keys when it receives
+/// the first Breath of Life, broadcast every five seconds.
+const ETHER_KEY_HOLD_NS: u64 = 6_000_000_000;
 
 /// The Alto emulator's partition keys (AEm0.mc 180-193): 1-5 select
 /// partitions 1-5, 6-9 partitions 16-19.  (key, partition)
@@ -71,6 +72,8 @@ fn boot_key(k: &str) -> Option<Key> {
         "L" => Key::L,
         "C" => Key::C,
         "T" => Key::T,
+        "BS" => Key::Backspace,
+        "QUOTE" => Key::Quote,
         "1" => Key::Num1,
         "2" => Key::Num2,
         "3" => Key::Num3,
@@ -213,11 +216,13 @@ impl Dorado {
         }
     }
 
-    /// Let go of the held keys; at the handover (`all` false) only the
-    /// letters, leaving a partition digit down a little longer.
+    /// Initial reads letters. AltoMesaDorado reads the partition digit or
+    /// Ethernet boot chord after the handover.
     fn release_keys(&mut self, all: bool) {
         let held = std::mem::take(&mut self.held);
-        let (go, keep): (Vec<Key>, Vec<Key>) = held.into_iter().partition(|k| all || !is_digit(*k));
+        let (go, keep): (Vec<Key>, Vec<Key>) = held.into_iter().partition(|k| {
+            all || !(is_digit(*k) || matches!(k, Key::Backspace | Key::Quote))
+        });
         if std::env::var_os("D1DISKLOG").is_some() {
             eprintln!("keys up at {} ms: {go:?} (pc {:o})", self.now_ns / 1_000_000, self.cpu.pc);
         }
@@ -227,7 +232,8 @@ impl Dorado {
             }
         }
         if !keep.is_empty() {
-            self.release_at = self.now_ns + PARTITION_HOLD_NS;
+            let hold = if keep.contains(&Key::Backspace) { ETHER_KEY_HOLD_NS } else { ALTO_KEY_HOLD_NS };
+            self.release_at = self.now_ns + hold;
         }
         self.held = keep;
     }

@@ -150,19 +150,35 @@ Ethernet; that microcode then boots the installed germ from the disk, and
 with no Cedar volume on the disk it stops at GermBootFailed (IM 6702 in
 Cedar 6.1's Cedar.mb), as the real microcode does.
 
-Cedar is booted the way the Dorado booting memo (DoradoBooting, Jan-84)
-describes for Ethernet booting: the Alto NetExec (Backspace and `'` held
-with the boot button), then `CedarNetExec`, then `Cedar`. The boot server
-serves the germ as boot file 45102 and the Cedar boot file as 45103, each
-behind a 512-byte header; for Cedar 6.1 put germ 6.1.6 and
-`BasicCedarDorado.boot` there, and `CedarDorado.eb!6` as 3113. The boot
-server answers Pup gateway information requests (socket 2), which is how
-Cedar learns its network number (MP 861).
+For a Cedar 6.1 Ethernet boot, use 4 MW, DispY + DispM, Large format,
+a new T-300 and Power-on keys **NetExec (Backspace + quote)**. Enable
+Local network services and Pup boot, leaving the bundled folder selected.
+Share the unpacked kit's `parcnet/fs/archive/cedar6.1` as
+`[Cyan]<Cedar6.1>`. Press **Cedar 6.1**, select row 200 and use **Choose
+file** to supply a copy of [CedarNetExec.boot!1](https://xeroxparcarchive.computerhistory.org/io/murray/CedarNetExec.boot!1)
+named `NetCedar.boot` so its name won't collide with the Cedar command.
 
+```ini
+[dorado]
+memory_mw = 4
+dispm = true
+monitor = lf
+boot_keys = BS QUOTE
+[localnet]
+pup_boot = true
+file_share.1.server = Cyan
+file_share.1.name = Cedar6.1
+file_share.1.dir = /path/to/parcnet/fs/archive/cedar6.1
+boot_file.1 = pup 200 /path/to/NetCedar.boot
+boot_file.2 = pup 45102 [Cyan]<Cedar6.1>Germ>CedarDorado.eg
+boot_file.3 = pup 45103 [Cyan]<Cedar6.1>Top>BasicCedarDorado.pb
+boot_file.4 = pup 3113 [Cyan]<Cedar6.1>Top>CedarDorado.eb
 ```
-D1BOOTDIR=<boot dir> D1CTL=<dir> D1DISK=Mesa6.bfs D1MW=4 D1MONITOR=lf D1DISPM=true \
-$B --ignored dorado_session --nocapture
-```
+
+At the BCPL Net Executive prompt enter `NetCedar`, then at Cedar Net
+Executive 6.0c enter `Cedar`. The .eg and .pb already have their Ethernet
+headers. The transfer reaches MP 812 and Cedar requests gateway information.
+On a blank T-300 the display then clears before Iago appears.
 
 ## Headless sessions
 

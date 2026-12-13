@@ -18,7 +18,11 @@ pub fn attach(cpu: &mut Cpu, cfg: &Config) -> std::io::Result<()> {
         .unwrap_or_else(|| crate::config::rom_dir().join("1132/boot"));
     let (boot, files) = crate::machine::dolphin::ether3::servers_from_config(cfg);
     let host = (cfg.host_id & 0o377) as u8;
-    cpu.io.push(Box::new(super::ether::Ether::with_servers(host, dir, boot, files)));
+    let mut server = crate::machine::dolphin::ether3::BootServer::configured(1, dir, boot, files);
+    if boot {
+        server.configure_boot_files(cfg);
+    }
+    cpu.io.push(Box::new(super::ether::Ether::with_server(host, server)));
     let o = |k: &str, d: &str| cfg.options.get(&format!("dorado.{k}")).cloned().unwrap_or_else(|| d.to_string());
     let dc = DisplayConfig { dispm: o("dispm", "false") == "true", lf_monitor: o("monitor", "alto") == "lf" };
     cpu.io.push(Box::new(Display::with_config(dc)));

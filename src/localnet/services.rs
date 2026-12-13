@@ -90,15 +90,21 @@ pub fn set_share_rows(m: &mut Options, rows: &[ShareRow]) {
 
 /// The boot table as stored (`localnet.boot_file.<n>`), or Cedar 6.1's.
 pub fn boot_rows(m: &Options) -> Vec<String> {
+    let mut rows = custom_boot_rows(m);
+    if rows.is_empty() && !m.contains_key(&format!("{PREFIX}.boot_files_set")) {
+        rows = BootFile::cedar_defaults().iter().map(BootFile::spec).collect();
+    }
+    rows
+}
+
+/// The Dorado defaults to its own boot directory, without DLion entries.
+pub fn custom_boot_rows(m: &Options) -> Vec<String> {
     let mut rows = Vec::new();
     for n in 1.. {
         match m.get(&format!("{PREFIX}.boot_file.{n}")) {
             Some(v) => rows.push(v.clone()),
             None => break,
         }
-    }
-    if rows.is_empty() && !m.contains_key(&format!("{PREFIX}.boot_files_set")) {
-        rows = BootFile::cedar_defaults().iter().map(BootFile::spec).collect();
     }
     rows
 }

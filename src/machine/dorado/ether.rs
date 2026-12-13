@@ -258,6 +258,10 @@ impl Ether {
     /// As `with_boot_server`, with the boot service switched on or off.
     pub fn with_servers(host: u8, boot_dir: PathBuf, boot: bool, files: Vec<crate::machine::dolphin::pupftp::Share>) -> Ether {
         let s = BootServer::configured(0o1, boot_dir, boot, files);
+        Self::with_server(host, s)
+    }
+
+    pub(super) fn with_server(host: u8, s: BootServer) -> Ether {
         // Host numbers 0 (broadcast/promiscuous), 1 (the server) and 377
         // are not usable for the Dorado itself; use 100 as the Dolphin does.
         let host = if host == 0 || host == 0o1 || host == 0o377 { 0o100 } else { host };

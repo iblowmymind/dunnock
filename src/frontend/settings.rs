@@ -50,6 +50,7 @@ enum Pick {
     RigidNew(&'static str),
     Diablo1,
     BootFolder(&'static str),
+    PupFile(usize),
     AltoFile(&'static str),
     Floppy,
     Eeprom,
@@ -205,6 +206,14 @@ impl Settings {
             }
             Pick::BootFolder(key) => {
                 self.edit.options.insert(key.into(), path.display().to_string());
+            }
+            Pick::PupFile(index) => {
+                let mut rows = crate::localnet::services::custom_boot_rows(&self.edit.options);
+                if let Some(row) = rows.get_mut(index) {
+                    let number = row.split_whitespace().nth(1).unwrap_or("0");
+                    *row = format!("pup {number} {}", path.display());
+                    crate::localnet::services::set_boot_rows(&mut self.edit.options, &rows);
+                }
             }
             Pick::AltoFile(prefix) => {
                 let name = path.display().to_string();
@@ -446,6 +455,9 @@ impl Settings {
             widgets::form(ui, "d1boot", |ui| {
                 widgets::row(ui, "Power-on keys", |ui| {
                     let label = |k: &str| -> String {
+                        if k == "BS QUOTE" {
+                            return "NetExec (Backspace + quote)".into();
+                        }
                         match crate::machine::dorado::system::BOOT_KEYS.iter().find(|b| b.0 == k) {
                             Some((k, what, bfn)) => format!("{what} (key {k}, boot file {bfn:o})"),
                             None => "None (disk, then Ethernet 110)".to_string(),
@@ -453,6 +465,7 @@ impl Settings {
                     };
                     egui::ComboBox::from_id_salt("d1keys").width(240.0).selected_text(label(&keys)).show_ui(ui, |ui| {
                         ui.selectable_value(&mut keys, String::new(), label(""));
+                        ui.selectable_value(&mut keys, "BS QUOTE".into(), label("BS QUOTE"));
                         for (k, _, _) in crate::machine::dorado::system::BOOT_KEYS {
                             ui.selectable_value(&mut keys, k.to_string(), label(k));
                         }
@@ -767,8 +780,12 @@ impl Settings {
             if ten {
                 flag(&mut self.edit.options, ui, "xns_boot", "XNS boot server");
             }
-            if ten {
-                let mut rows = services::boot_rows(&self.edit.options);
+            if ten || self.edit.model == Model::Dorado {
+                let mut rows = if ten {
+                    services::boot_rows(&self.edit.options)
+                } else {
+                    services::custom_boot_rows(&self.edit.options)
+                };
                 let before = rows.clone();
                 let mut sel = self.boot_sel.filter(|&k| k < rows.len());
                 style::group_frame(ui.visuals()).show(ui, |ui| {
@@ -786,7 +803,9 @@ impl Settings {
                             if t.gained_focus() {
                                 sel = Some(k);
                             }
-                            if crate::localnet::BootFile::parse(r).is_none() {
+                            let valid = crate::localnet::BootFile::parse(r)
+                                .is_some_and(|b| ten || (!b.xns && b.number <= u16::MAX as u64));
+                            if !valid {
                                 ui.colored_label(ui.visuals().error_fg_color, "Not understood");
                             } else {
                                 ui.label("");
@@ -798,7 +817,7 @@ impl Settings {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.;
                     if ui.button(" + ").on_hover_text("Add a boot file").clicked() {
-                        rows.push("xns 0 ".into());
+                        rows.push(if ten { "xns 0 " } else { "pup 0 " }.into());
                         sel = Some(rows.len() - 1);
                     }
                     if ui.add_enabled(sel.is_some(), egui::Button::new(" − ")).on_hover_text("Remove the selected boot file").clicked() {
@@ -806,18 +825,37 @@ impl Settings {
                             rows.remove(k);
                         }
                     }
+                    if !ten && ui.add_enabled(sel.is_some(), egui::Button::new("Choose file…")).clicked() {
+                        if let Some(index) = sel {
+                            self.open(Pick::PupFile(index));
+                        }
+                    }
                     if ui.button("Cedar 6.1").on_hover_text("Put back Cedar 6.1's boot files").clicked() {
-                        rows = crate::localnet::BootFile::cedar_defaults().iter().map(crate::localnet::BootFile::spec).collect();
+                        rows = if ten {
+                            crate::localnet::BootFile::cedar_defaults().iter().map(crate::localnet::BootFile::spec).collect()
+                        } else {
+                            vec![
+                                "pup 200 NetCedar.boot".into(),
+                                "pup 45102 [Cyan]<Cedar6.1>Germ>CedarDorado.eg".into(),
+                                "pup 45103 [Cyan]<Cedar6.1>Top>BasicCedarDorado.pb".into(),
+                                "pup 3113 [Cyan]<Cedar6.1>Top>CedarDorado.eb".into(),
+                            ]
+                        };
+                        sel = if ten { None } else { Some(0) };
                     }
                 });
                 if rows != before {
                     services::set_boot_rows(&mut self.edit.options, &rows);
                 }
                 self.boot_sel = sel;
-                widgets::hint(
-                    ui,
-                    "xns NUMBER FILE answers an Ethernet boot for the 48-bit boot file number (hexadecimal); pup NUMBER FILE answers an EFTP boot file request (octal). FILE is a shared file such as [Cyan]<Cedar6.1>Top>DLion.germ (highest version) or a path on this computer. Germs are sent with their checksum set, as BootSmash did.",
-                );
+                if ten {
+                    widgets::hint(
+                        ui,
+                        "xns NUMBER FILE answers an Ethernet boot for the 48-bit boot file number (hexadecimal); pup NUMBER FILE answers an EFTP boot file request (octal). FILE is a shared file such as [Cyan]<Cedar6.1>Top>DLion.germ (highest version) or a path on this computer. Germs are sent with their checksum set, as BootSmash did.",
+                    );
+                } else {
+                    widgets::hint(ui, "pup NUMBER FILE overrides one octal number in the boot folder. The first row for each number wins. For Cedar 6.1 choose NetCedar.boot for 200 and share the kit’s cedar6.1 folder as [Cyan]<Cedar6.1>.");
+                }
             } else {
                 widgets::hint(ui, "Answers the machine's microcode and boot file requests from the bundled boot files.");
             }
