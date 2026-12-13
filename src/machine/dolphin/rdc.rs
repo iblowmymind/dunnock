@@ -643,7 +643,13 @@ impl Rdc {
                     }
                 }
             }
-            Ev::SectorWake => self.wake(),
+            // D0Mods 4/1/80, RDC item 4 (b4.1 to a15.10, IRun): sector
+            // wakeups are off while the disk is not delivering clocks.
+            Ev::SectorWake => {
+                if self.selected() && self.now >= self.ready_at {
+                    self.wake();
+                }
+            }
         }
     }
 
