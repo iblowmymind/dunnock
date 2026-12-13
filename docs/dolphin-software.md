@@ -213,9 +213,52 @@ In Othello:
 6. Cold boot with `pilot-disk` and Pup boot enabled. In Tajo, choose **Exec Ops → CoPilot → GO**.
    When CoPilot asks `You called?`, type `P` and Return to resume Tajo.
 
-In Sep-84 Othello, Backspace aborts the command being typed.
+In Sep-84 Othello, Backspace aborts the command being typed. Ctrl-W
+removes a suggested word. On a blank SA4000, allow about 40 emulated
+seconds at MP 0048 before Initial loads over Ethernet.
 
-### Pilot 8.0 to 10.0 (Trinity to Sierra): through the Alto NetExec
+### Other Pilot 11 media
+
+For Calaveras Tajo 11.1, add the December image to the same mirror.
+
+```sh
+python3 scripts/parc-mirror.py -o archive --preset 1100-klamath --shallow --match 'TajoD0.boot!1' _cd8_/portola/calaveras
+```
+
+On a fresh disk repeat steps 1–4 above, substituting
+`<portola>Calaveras>TajoD0.boot` for the Tajo boot file only. Boot Tajo
+with empty switches and cold-start with `pilot-disk` and Pup boot enabled.
+Executive 11.1 came up with the install shares removed. Switching to the
+September CoPilot from this build is untested.
+
+| Set | Installation and disk boot |
+| --- | --- |
+| Cyan, December 1983 | April Othello 11.0i installed both worlds. Tajo entered teledebug at MP 0915 after MP 0960. CoPilot with `D0.germ!1` stopped at MP 0923 (label check). |
+| Portola Klamath ENX, July 1984 | Othello 11.0l reached MP 0990, then trapped on Open at MP 0020. September Othello installed CoPilot ENX. Disk boot stopped at MP 0937. |
+| Calaveras ENX, February 1985 | Both Portola and PupGateway Tajo images installed and stopped at MP 0937. ENX expects 10 Mb Ethernet. Dunnock's Dolphin has 3 Mb EthernetOne. |
+
+MP 0937 means time unavailable. On the working September release check
+that **Pup boot server** is still enabled, even when booting from disk.
+The standalone XDE sets found on Bitsavers target the 8010 and 6085.
+
+### Pilot 8.0 to 10.0 through the Alto NetExec
+
+For Sierra in the regular emulator start with the **Pilot / Othello 11**
+preset, four 128K boards and a blank SA4000. Mirror the additional files.
+
+```sh
+python3 scripts/parc-mirror.py -o archive --preset 1100-pilot --shallow --match 'Initial.eb!*' --match 'InitialPilot.eb!*' --match '*D0.*' cyan/d0/trinity _cd8_/portola/sierra
+```
+
+Use the four preset volumes. Set Pup 3400 to `[Cyan]<D0>Trinity>Initial.eb`,
+3421 to `[_CD8_]<portola>Sierra>PilotD0.eb` and 4010 and 4011 to copies
+of Sierra's germ and Othello with Ethernet headers. Choose `alto-ether`,
+enter `MesaNetExec.boot`, then `Othello`. Othello 10.0 fetched both boot
+files from `<portola>Sierra>`. Choosing the CoPilot germ for the physical
+volume stopped at MP 0915. Declining let the first transfer finish and
+the second germ stopped at the same code.
+
+#### Separate harness procedure
 
 Pilot 8 to 10 need a germ that the 11.0 Initial microcode cannot start
 (MP 905), and their own Initial (`InitialPilot.eb`) boots only from the disk.
@@ -224,7 +267,7 @@ in `D0ROMDIR/boot`:
 
 | File | Contents |
 | --- | --- |
-| `3400.eb` | `Initial.eb` from [Indigo]<D0>Trinity (the 3 Mb boot-server Initial). |
+| `3400.eb` | `Initial.eb` from `[Cyan]<D0>Trinity>` (the 3 Mb boot-server Initial). |
 | `3411.eb` | `AltoD0.eb`. |
 | `3421.eb` | The release's `PilotD0.eb`. |
 | `4010.eb`, `4011.eb` | The release's germ and `OthelloD0.boot`, each behind a 512-byte header. |

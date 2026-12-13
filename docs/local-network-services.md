@@ -241,9 +241,11 @@ Single settings can also be given for one run, such as
   user World` in Iago (not formatted before, no password, VM 16000 pages)
   formats and verifies the disk, writes the microcode, germ and boot files
   from Cyan, and boots the new Cedar volume, which then brings over the
-  release (`BringOver`) from Cyan by FTP. The blank Q2040 test used
-  the original kit. The new mirror has been checked through login and
-  the 463 additional font paths have been checked against the kit.
+  release (`BringOver`) from Cyan by FTP. The original kit completed
+  BringOver. With the PARC mirror a fresh Q2040 passed both verification
+  passes and booted the new volume. If Ivy is empty, decline the personal
+  profile. BringOver completed BootEssentials, TiogaFonts and PressFonts,
+  then fetched `[Fonts]<CedarFonts>Top>FontMetrics.df`.
 
   ![The new Cedar volume bringing over its fonts from Cyan](img/8010-cedar61-netboot-install.png)
 

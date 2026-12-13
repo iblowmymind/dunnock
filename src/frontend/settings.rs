@@ -11,6 +11,8 @@ use super::file_dialog::FileDialog;
 use std::path::PathBuf;
 use std::time::Duration;
 
+mod instructions;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     General,
@@ -19,6 +21,7 @@ pub enum Page {
     Storage,
     Network,
     Time,
+    Instructions,
 }
 
 impl Page {
@@ -30,6 +33,7 @@ impl Page {
             Page::Storage => "Storage",
             Page::Network => "Connectivity",
             Page::Time => "Time",
+            Page::Instructions => "Instructions",
         }
     }
 
@@ -39,6 +43,7 @@ impl Page {
         if model == Model::Dandelion {
             v.push(Page::Time);
         }
+        v.push(Page::Instructions);
         v
     }
 }
@@ -181,6 +186,7 @@ impl Settings {
                 Page::Storage => self.storage(ui),
                 Page::Network => self.network(ui),
                 Page::Time => self.time(ui),
+                Page::Instructions => instructions::show(ui, self.edit.model),
             });
         });
         out
@@ -803,10 +809,7 @@ impl Settings {
             egui::CollapsingHeader::new(preset.label).id_salt(preset.id).show(ui, |ui| {
                 if let Some(command) = preset.mirror_command() {
                     widgets::hint(ui, "Run in the folder containing parc-mirror.py and boot-presets.txt.");
-                    ui.add(egui::Label::new(egui::RichText::new(&command).monospace()).wrap().selectable(true));
-                    if ui.button("Copy command").clicked() {
-                        ui.ctx().copy_text(command);
-                    }
+                    widgets::command(ui, &command);
                 } else {
                     widgets::hint(ui, "Supply the boot files from your own media.");
                 }

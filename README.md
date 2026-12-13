@@ -72,9 +72,11 @@ brings it back.
 - **New** makes a machine: give it a name, a type and, if you like, a new
   rigid disk, which is created in the machine's own folder.
 - **Start/Show**, **Pause/Resume**, **Reset** and **Power Off** act on the
-  selected machine; **Settings** opens its settings window (pages for General,
-  System, Display, Storage, Network and Time). Settings that need a restart say
-  so, and are applied at the next power-on.
+  selected machine. **Settings → Instructions** lists operating systems for
+  that machine. Expand a release for its installation steps, media and boot
+  settings. For network installs, use the named preset under **Connectivity**
+  to add the boot files and shared volumes. Settings that need a restart say
+  so and take effect at the next power-on.
 - **Import** adds an existing configuration file (its disks stay where they
   are); right-click a machine to move it in the list, show its folder or
   remove it. Removing a machine deletes its folder, the disks made for it

@@ -147,6 +147,11 @@ disk images. Keys go to the view under the cursor; DOIT is the Alto LF key.
 
 ## Cedar
 
+The PARC catalogue and Bitsavers searches found no Dorado Tajo, CoPilot
+or XDE installation set. The June 1983 `OthelloDorado.pb!8` is a Cedar
+4.x installer. With `Dorado.eg!3`, both `DoradoCedar.eb!6` and
+`DoradoMesa.eb!4` stopped in the germ's teledebug server at MP 0915.
+
 Holding C at power-on boots `CedarDorado.eb` (boot file 113) from the
 Ethernet; that microcode then boots the installed germ from the disk, and
 with no Cedar volume on the disk it stops at GermBootFailed (IM 6702 in
@@ -212,6 +217,8 @@ Volumes with `MANIFEST.tsv` are read-only.
 
 On the T-300, formatting and both verification passes completed without
 errors. Iago created the Cedar volume and started creating the VM file.
+On a separate T-80, the new volume booted and BringOver started. The
+display later showed 815. A full desktop remains unverified.
 On a separate T-80 the new volume booted, fetched the basic packages
 from Cyan and prompted for a personal profile. Return at the filename
 and declining another profile started BringOver. The run later displayed

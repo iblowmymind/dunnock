@@ -22,6 +22,19 @@ pub fn hint(ui: &mut egui::Ui, text: &str) {
     let color = style::secondary(ui.visuals());
     ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
 }
+
+/// Keep long commands readable and copy the original text without line wraps.
+pub fn command(ui: &mut egui::Ui, command: &str) {
+    ui.add(
+        egui::Label::new(RichText::new(command).monospace())
+            .wrap()
+            .selectable(true),
+    );
+    if ui.button("Copy command").clicked() {
+        ui.ctx().copy_text(command.to_owned());
+    }
+}
+
 /// A problem with what was entered, in the destructive colour.
 pub fn warning(ui: &mut egui::Ui, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).color(style::DESTRUCTIVE)).wrap());
