@@ -144,7 +144,38 @@ fn dorado_session() {
     let mut d = super::system::Dorado::new(&cfg).unwrap();
     let dir: std::path::PathBuf = std::env::var_os("D1CTL").map(Into::into).unwrap_or("/tmp/d1ctl".into());
     let secs: u64 = std::env::var("D1SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(3600);
-    crate::machine::ctl::run(&mut d, &dir, secs * 1_000_000_000, |d: &mut super::system::Dorado, cmd, arg| {
+    type Watch = Option<(u16, usize, std::collections::VecDeque<String>)>;
+    let watch: std::rc::Rc<std::cell::RefCell<Watch>> = Default::default();
+    let watch2 = watch.clone();
+    let runner = move |d: &mut super::system::Dorado, ns: u64| {
+        use crate::machine::Machine;
+        let mut w = watch.borrow_mut();
+        if w.is_none() {
+            d.run_for(ns);
+            return;
+        }
+        for _ in 0..ns / super::cpu::CYCLE_NS {
+            let c = &d.cpu;
+            let t = c.ctask as usize;
+            let (pc, ring, q) = w.as_mut().unwrap();
+            if t == 0 && c.pc == *pc {
+                let out: Vec<String> = q.drain(..).collect();
+                let _ = std::fs::write("/tmp/claude-0/s/972004144638/scratchpad/d1until.txt", out.join("\n"));
+                *w = None;
+                break;
+            }
+            let iw = c.im[c.pc as usize];
+            q.push_back(format!(" t{:<2} {:04o}: r{:o} f{:o} b{} lc{} a{} k{} ff{:03o} j{:03o} | T={:06o} Q={:06o} RB={:o} MB={:o} stkp={:o} r={:06o}",
+                t, c.pc, iw.rstk(), iw.aluf(), iw.bsel(), iw.lc(), iw.asel(), iw.block() as u8, iw.ff(), iw.jcn(), c.t[t], c.q, c.rbase[t], c.membase[t], c.stkp,
+                c.rm[((c.rbase[t] as usize) << 4) | iw.rstk() as usize]));
+            if q.len() > *ring {
+                q.pop_front();
+            }
+            d.cpu.step();
+        }
+        d.sync_time();
+    };
+    crate::machine::ctl::run_with(&mut d, &dir, secs * 1_000_000_000, |d: &mut super::system::Dorado, cmd, arg| {
         match cmd {
             "pc" => Some(format!("task {} pc {:04o} ready {:o} recent {:?}", d.cpu.ctask, d.cpu.pc, d.cpu.ready, d.cpu.recent().iter().rev().take(12).map(|(t, p)| format!("{t}:{p:o}")).collect::<Vec<_>>())),
             "dev" => {
@@ -166,6 +197,50 @@ fn dorado_session() {
                 let a = u32::from_str_radix(arg.trim(), 8).ok()?;
                 Some((0..8u32).map(|i| { let v = a + i; let e = d.cpu.mem.map[(v >> 8) as usize & 0xFFFF]; format!("{:06o}", d.cpu.mem.storage.get(((e.rp as usize) << 8) | (v as usize & 255)).copied().unwrap_or(0)) }).collect::<Vec<_>>().join(" "))
             }
+            "hist" => {
+                let n: u64 = arg.trim().parse().unwrap_or(100000);
+                let mut h = std::collections::HashMap::new();
+                for _ in 0..n {
+                    d.cpu.step();
+                    *h.entry((d.cpu.ctask, d.cpu.pc)).or_insert(0u64) += 1;
+                }
+                let mut v: Vec<_> = h.into_iter().collect();
+                v.sort_by_key(|x| std::cmp::Reverse(x.1));
+                Some(v.iter().take(40).map(|((t, p), n)| format!("{t}:{p:04o}={n}")).collect::<Vec<_>>().join(" "))
+            }
+            "trace" => {
+                let n: u64 = arg.trim().parse().unwrap_or(200);
+                let mut out = String::new();
+                for _ in 0..n {
+                    let c = &d.cpu;
+                    let t = c.ctask as usize;
+                    let w = c.im[c.pc as usize];
+                    out += &format!("\n t{:<2} {:04o}: r{:o} f{:o} b{} lc{} a{} k{} ff{:03o} j{:03o} | T={:06o} Q={:06o} RB={:o} MB={:o} cnt={}",
+                        t, c.pc, w.rstk(), w.aluf(), w.bsel(), w.lc(), w.asel(), w.block() as u8, w.ff(), w.jcn(), c.t[t], c.q, c.rbase[t], c.membase[t], c.cnt);
+                    d.cpu.step();
+                }
+                let _ = std::fs::write("/tmp/claude-0/s/972004144638/scratchpad/d1trace.txt", &out);
+                Some("written d1trace.txt".into())
+            }
+            "br" => {
+                let mut it = arg.split_whitespace();
+                let n: usize = it.next()?.parse().ok()?;
+                let off = u32::from_str_radix(it.next().unwrap_or("0"), 8).ok()?;
+                let base = d.cpu.mem.br[n];
+                let va = base.wrapping_add(off) & 0xFF_FFFF;
+                let e = d.cpu.mem.map[(va >> 8) as usize & 0xFFFF];
+                let w: Vec<String> = (0..8u32).map(|i| { let v = va + i; let e = d.cpu.mem.map[(v >> 8) as usize & 0xFFFF]; format!("{:06o}", d.cpu.mem.storage.get(((e.rp as usize) << 8) | (v as usize & 255)).copied().unwrap_or(0)) }).collect();
+                Some(format!("br{n}={base:o} va={va:o} rp={:o}: {}", e.rp, w.join(" ")))
+            }
+            "until" => {
+                // until PC RING: arm a watch; the runner records a ring of RING
+                // lines and stops recording when task 0 reaches PC.
+                let mut it = arg.split_whitespace();
+                let pc = u16::from_str_radix(it.next()?, 8).ok()?;
+                let ring: usize = it.next().and_then(|x| x.parse().ok()).unwrap_or(3000);
+                *watch2.borrow_mut() = Some((pc, ring, std::collections::VecDeque::new()));
+                Some("armed".into())
+            }
             "boot" => {
                 if let Some(x) = super::devices::display(&mut d.cpu) {
                     x.push_boot_button();
@@ -177,5 +252,5 @@ fn dorado_session() {
                 None
             }
         }
-    });
+    }, runner);
 }

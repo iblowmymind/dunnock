@@ -58,7 +58,19 @@ fn button(a: &str) -> Option<MouseButton> {
 
 /// Run `m` until `quit` (or `max_ns` of emulated time), serving `dir`.
 /// `extra` handles machine-specific commands (returns None if unknown).
-pub fn run<M: Machine>(m: &mut M, dir: &Path, max_ns: u64, mut extra: impl FnMut(&mut M, &str, &str) -> Option<String>) {
+pub fn run<M: Machine>(m: &mut M, dir: &Path, max_ns: u64, extra: impl FnMut(&mut M, &str, &str) -> Option<String>) {
+    run_with(m, dir, max_ns, extra, |m: &mut M, ns| m.run_for(ns))
+}
+
+/// As `run`, with `runner` advancing the machine by each slice (so a
+/// machine-specific debugging hook can watch every step).
+pub fn run_with<M: Machine>(
+    m: &mut M,
+    dir: &Path,
+    max_ns: u64,
+    mut extra: impl FnMut(&mut M, &str, &str) -> Option<String>,
+    mut runner: impl FnMut(&mut M, u64),
+) {
     let _ = std::fs::create_dir_all(dir);
     let mut typing: VecDeque<(u64, Key, bool)> = VecDeque::new();
     let mut clicks: VecDeque<(u64, MouseButton)> = VecDeque::new();
@@ -66,7 +78,7 @@ pub fn run<M: Machine>(m: &mut M, dir: &Path, max_ns: u64, mut extra: impl FnMut
     let mut k = 0u64;
     let started = std::time::Instant::now();
     while m.now_ns() < max_ns {
-        m.run_for(slice);
+        runner(m, slice);
         k += 1;
         let now = m.now_ns();
         while typing.front().is_some_and(|e| e.0 <= now) {

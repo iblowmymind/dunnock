@@ -52,6 +52,14 @@ impl Dorado {
     }
 }
 
+impl Dorado {
+    /// Bring the clock and picture up to date after stepping the CPU directly.
+    pub fn sync_time(&mut self) {
+        self.now_ns = self.cpu.cycle * CYCLE_NS;
+        super::devices::copy_framebuffer(&mut self.cpu, &mut self.fb);
+    }
+}
+
 impl Machine for Dorado {
     fn name(&self) -> &'static str {
         "Xerox 1132 (Dorado)"
