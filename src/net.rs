@@ -97,6 +97,15 @@ pub fn open_link(spec: &str, local: [u8; 6]) -> Box<dyn PacketLink> {
     Box::new(NullLink)
 }
 
+/// The machine's Ethernet as its configuration sets it: none, a NetHub,
+/// or the local network services it selected.
+pub fn link_for(cfg: &crate::config::Config, local: [u8; 6]) -> Box<dyn PacketLink> {
+    match cfg.net_interface {
+        crate::config::NetInterface::Local => Box::new(crate::localnet::LocalLink::for_machine(cfg, local)),
+        _ => open_link(&cfg.network_spec(), local),
+    }
+}
+
 /// Ethernet CRC-32 (IEEE 802.3, reflected).
 #[derive(Clone, Copy)]
 pub struct Crc32(u32);

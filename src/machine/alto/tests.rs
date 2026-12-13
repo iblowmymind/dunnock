@@ -10,10 +10,14 @@ use crate::machine::Machine;
 fn alto_session() {
     let mut cfg = crate::config::Config::default();
     cfg.model = crate::machine::Model::Alto;
-    for (env, key) in [("ALRAM", "alto.ram"), ("ALBANKS", "alto.memory_banks"), ("ALBOOTDIR", "alto.boot_dir"), ("ALBOOTSERVER", "alto.boot_server"), ("ALKEYS", "alto.boot_keys")] {
+    for (env, key) in [("ALRAM", "alto.ram"), ("ALBANKS", "alto.memory_banks"), ("ALBOOTDIR", "alto.boot_dir"), ("ALKEYS", "alto.boot_keys")] {
         if let Ok(v) = std::env::var(env) {
             cfg.options.insert(key.into(), v);
         }
+    }
+    if std::env::var_os("ALBOOTSERVER").is_some() {
+        cfg.net_interface = crate::config::NetInterface::Local;
+        cfg.localnet.insert("localnet.pup_boot".into(), "true".into());
     }
     cfg.hard_disk = std::env::var_os("ALDISK").map(Into::into);
     let mut a = super::system::Alto::new(&cfg).unwrap();

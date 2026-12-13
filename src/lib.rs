@@ -9,6 +9,7 @@ pub mod input;
 pub mod library;
 pub mod machine;
 pub mod media;
+pub mod localnet;
 pub mod net;
 pub mod print;
 pub mod scan;

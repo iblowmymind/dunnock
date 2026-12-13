@@ -139,7 +139,8 @@ fn dorado_session() {
     cfg.model = crate::machine::Model::Dorado;
     // D1NOBOOTSERVER: no built-in boot server on the wire.
     if std::env::var_os("D1NOBOOTSERVER").is_none() {
-        cfg.options.insert("dorado.boot_server".into(), "true".into());
+        cfg.net_interface = crate::config::NetInterface::Local;
+        cfg.localnet.insert("localnet.pup_boot".into(), "true".into());
     }
     if let Ok(k) = std::env::var("D1KEYS") {
         cfg.options.insert("dorado.boot_keys".into(), k);

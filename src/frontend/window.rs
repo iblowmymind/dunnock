@@ -926,6 +926,7 @@ fn network_rows(c: &Config) -> Rows {
         match c.net_interface {
             NetInterface::None => "Not attached".into(),
             NetInterface::NetHub => format!("NetHub at {}:{}", c.nethub_host, c.nethub_port),
+            NetInterface::Local => "Local network services".into(),
         },
     )];
     if !c.model.has_serial() {

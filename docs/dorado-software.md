@@ -25,15 +25,15 @@ Initial region, and if the disk has none, asks the Ethernet for 110.
 Choose the keys held at power-on in the machine settings (Boot ▸ Power-on
 keys, `dorado.boot_keys`).
 
-Ethernet boots need a boot server on the wire. Dunnock has one built in
-(the Pup boot server on the Connectivity page, `dorado.boot_server`); it is
-off unless switched on, and serves `roms/1132/boot` (110-114, the Alto boot
-files DMT (0) and NetExec (10), and `BootDirectory`). The Pup FTP file
-server (`dorado.file_server`) is off unless switched on too. It publishes
-the folders in its table (`dorado.file_share.N.name` and
-`dorado.file_share.N.dir`), each as a directory of the name given:
-`{Dunnock}<NAME>sub>file` is `folder/sub/file`, with names compared
-without regard to case as on an IFS, and nothing else is looked up.
+Ethernet boots need a boot server on the wire. Dunnock has one built in,
+among the shared [local network services](local-network-services.md): set
+the Ethernet to Local network services, turn on the Pup boot server and
+leave it selected for the machine. It serves `roms/1132/boot` (110-114, the
+Alto boot files DMT (0) and NetExec (10), and `BootDirectory`). The Pup File
+server publishes the shared folders the machine selected, each as a volume
+of the name given: `{Dunnock}<NAME>sub>file` is `folder/sub/file`, with
+names compared without regard to case as on an IFS, and nothing else is
+looked up. With any other Ethernet setting the wire is silent.
 
 An Alto pack (`.dsk` or `.bfs` CopyDisk dump) mounted as the hard disk is
 copied once into a T-300 image beside it (`<name>.dorado`), into the Alto

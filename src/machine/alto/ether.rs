@@ -14,9 +14,9 @@
 //! Every frame on the simulated wire reaches the receiver while it is
 //! listening, with one extra word for the CRC; the microcode filters by
 //! destination as on the real machine.  The other end of the wire is the
-//! built-in Pup host (boot server and FTP server), each part switched by
-//! `alto.boot_server` and `alto.file_server`; with both off the wire is
-//! silent.
+//! built-in Pup host (boot server and FTP server) of the shared local
+//! network services, when the machine's Ethernet is set to them; otherwise
+//! the wire is silent.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -67,7 +67,7 @@ pub struct Ether {
 
 impl Ether {
     pub fn new(cfg: &Config) -> Ether {
-        let (boot, files) = servers_from_config(cfg, "alto");
+        let (boot, files) = servers_from_config(cfg);
         let dir = cfg
             .options
             .get("alto.boot_dir")

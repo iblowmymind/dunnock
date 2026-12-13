@@ -53,7 +53,7 @@ enum Pick {
     /// A folder for a machine's Pup File server (the machine's option
     /// prefix, e.g. "dorado"): for the share in that row of its table, or
     /// a new share at the end (usize::MAX).
-    FtpDir(&'static str, usize),
+    FtpDir(usize),
 }
 
 /// How the window was left this frame.
@@ -79,6 +79,11 @@ pub struct Settings {
     error: Option<String>,
     /// The selected row of the Pup File server's table.
     share_sel: Option<usize>,
+    /// The selected row of the boot file table.
+    boot_sel: Option<usize>,
+    /// The local network services every machine shares
+    /// (`crate::localnet::pool`), saved with OK.
+    pool: crate::localnet::pool::Options,
 }
 
 impl Settings {
@@ -95,6 +100,8 @@ impl Settings {
             disk_dir,
             error: None,
             share_sel: None,
+            boot_sel: None,
+            pool: crate::localnet::pool::load(),
         }
     }
 
@@ -134,7 +141,10 @@ impl Settings {
                     let answer = widgets::dialog_buttons_here(ui, "OK", true, false).or(confirm.then_some(true));
                     match answer {
                         Some(true) => match self.checked() {
-                            Ok(c) => out = Some(Outcome::Apply(c)),
+                            Ok(c) => match crate::localnet::pool::save(&self.pool) {
+                                Ok(()) => out = Some(Outcome::Apply(c)),
+                                Err(e) => self.error = Some(format!("Cannot save the local network services: {e}")),
+                            },
                             Err(e) => self.error = Some(e),
                         },
                         Some(false) => out = Some(Outcome::Cancel),
@@ -203,23 +213,30 @@ impl Settings {
             },
             Pick::Floppy => self.edit.floppy = Some(path),
             Pick::Eeprom => self.edit.eeprom = Some(path),
-            Pick::FtpDir(m, row) => {
-                use crate::machine::dolphin::{ether3, pupftp::Share};
-                let mut rows = ether3::share_rows(&self.edit.options, m);
+            Pick::FtpDir(row) => {
+                use crate::localnet::pool;
+                use crate::machine::dolphin::pupftp::Share;
+                let mut rows = pool::share_rows(&self.pool);
                 let dir = path.display().to_string();
                 match rows.get_mut(row) {
                     Some(r) => {
-                        if r.0.trim().is_empty() {
-                            r.0 = Share::default_name(&path);
+                        if r.name.trim().is_empty() {
+                            r.name = Share::default_name(&path);
                         }
-                        r.1 = dir;
+                        r.dir = dir;
                     }
                     None => {
-                        rows.push((Share::default_name(&path), dir));
+                        rows.push(pool::ShareRow { on: true, server: String::new(), name: Share::default_name(&path), dir });
                         self.share_sel = Some(rows.len() - 1);
+                        // A machine that picks its shares gets the new one.
+                        let key = rows.last().unwrap().key().to_ascii_lowercase();
+                        if let Some(mut picked) = pool::selected_shares(&self.edit.options) {
+                            picked.push(key);
+                            pool::set_selected_shares(&mut self.edit.options, Some(&picked));
+                        }
                     }
                 }
-                ether3::set_share_rows(&mut self.edit.options, m, &rows);
+                pool::set_share_rows(&mut self.pool, &rows);
             }
         }
     }
@@ -232,9 +249,9 @@ impl Settings {
                 self.dialog = FileDialog::new().initial_directory(self.disk_dir.clone()).default_file_name("disk.rd");
                 self.dialog.save_file();
             }
-            Pick::FtpDir(m, row) => {
-                let rows = crate::machine::dolphin::ether3::share_rows(&self.edit.options, m);
-                let cur = rows.get(row).or(rows.last()).map(|r| PathBuf::from(&r.1)).filter(|p| p.is_dir());
+            Pick::FtpDir(row) => {
+                let rows = crate::localnet::pool::share_rows(&self.pool);
+                let cur = rows.get(row).or(rows.last()).map(|r| PathBuf::from(&r.dir)).filter(|p| p.is_dir());
                 let mut d = FileDialog::new().title("Folder to share on the Pup File server");
                 if let Some(c) = cur {
                     d = d.initial_directory(c);
@@ -618,15 +635,11 @@ impl Settings {
                     });
                 });
             });
+            ui.radio_value(&mut self.edit.net_interface, NetInterface::Local, "Local network services");
+            widgets::hint(ui, "The emulator's own boot, file and name servers, set up once and shared by every machine. Each machine uses the ones selected below.");
         });
-        let prefix = match self.edit.model {
-            Model::Dolphin => Some("dolphin"),
-            Model::Dorado => Some("dorado"),
-            Model::Alto => Some("alto"),
-            _ => None,
-        };
-        if let Some(m) = prefix {
-            self.pup_servers(ui, m);
+        if self.edit.net_interface == NetInterface::Local {
+            self.local_services(ui);
         }
         if !self.edit.model.has_serial() {
             return;
@@ -647,59 +660,57 @@ impl Settings {
         });
     }
 
-    /// The built-in Pup host on the Ethernet: a boot server and a Pup FTP
-    /// file server, each off until switched on. A real machine boots the
-    /// same way with or without them; they stand in for the boot and file
-    /// servers that were on the PARC networks.
-    fn pup_servers(&mut self, ui: &mut egui::Ui, m: &'static str) {
-        let opts = &mut self.edit.options;
-        let flag = |o: &std::collections::BTreeMap<String, String>, k: &str| matches!(o.get(&format!("{m}.{k}")).map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("true" | "on" | "yes" | "1"));
-        let mut boot = flag(opts, "boot_server");
-        let dir = opts.get(&format!("{m}.file_server_dir")).cloned().unwrap_or_default();
-        // An older settings file has only the directory: on when one is set.
-        let mut ftp = match opts.get(&format!("{m}.file_server")) {
-            Some(_) => flag(opts, "file_server"),
-            None => !dir.trim().is_empty(),
+    /// The local network services: the shared settings (`localnet.cfg`,
+    /// saved with OK) and this machine's choice of them, shown when its
+    /// Ethernet is set to Local network services.  A real machine boots
+    /// the same way with or without them; they stand in for the boot, file
+    /// and name servers that were on the PARC and Xerox networks.
+    fn local_services(&mut self, ui: &mut egui::Ui) {
+        use crate::localnet::pool;
+        let ten = !matches!(self.edit.model, Model::Dolphin | Model::Dorado | Model::Alto);
+        let key = |k: &str| format!("localnet.{k}");
+        let flag = |p: &mut pool::Options, ui: &mut egui::Ui, k: &str, label: &str| {
+            let mut v = pool::flag(p, k);
+            if ui.checkbox(&mut v, label).changed() {
+                p.insert(key(k), v.to_string());
+            }
         };
-        let mut rows = crate::machine::dolphin::ether3::share_rows(opts, m);
-        let mut sel = self.share_sel.filter(|&k| k < rows.len());
-        let mut pick: Option<usize> = None;
-        widgets::card(ui, "Pup boot server", |ui| {
-            ui.checkbox(&mut boot, "Answer Pup boot requests");
-            widgets::hint(ui, "A built-in Pup host that answers microcode and boot-file requests from bundled boot files.");
-        });
-        widgets::card(ui, "Pup File server", |ui| {
-            ui.checkbox(&mut ftp, "Share folders over Pup FTP");
-            ui.add_enabled_ui(ftp, |ui| {
+        let uses = |o: &mut std::collections::BTreeMap<String, String>, ui: &mut egui::Ui, k: &str| {
+            let mut v = pool::uses(o, k);
+            if ui.checkbox(&mut v, "Use on this machine").changed() {
+                o.insert(key(&format!("use_{k}")), v.to_string());
+            }
+        };
+
+        widgets::card(ui, "Boot server", |ui| {
+            flag(&mut self.pool, ui, "pup_boot", "Pup boot server");
+            if ten {
+                flag(&mut self.pool, ui, "xns_boot", "XNS boot server");
+            }
+            uses(&mut self.edit.options, ui, "boot");
+            if ten {
+                let mut rows = pool::boot_rows(&self.pool);
+                let before = rows.clone();
+                let mut sel = self.boot_sel.filter(|&k| k < rows.len());
                 style::group_frame(ui.visuals()).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     if rows.is_empty() {
-                        widgets::quiet(ui, "No folders shared. Press + to add one.");
+                        widgets::quiet(ui, "No boot files. Press + to add one.");
                         return;
                     }
-                    egui::Grid::new(format!("{m}shares")).num_columns(4).spacing([6., 4.]).show(ui, |ui| {
-                        ui.label("");
-                        widgets::quiet(ui, "Directory");
-                        widgets::quiet(ui, "Folder");
-                        ui.end_row();
-                        for (k, (name, dir)) in rows.iter_mut().enumerate() {
+                    egui::Grid::new("bootfiles").num_columns(3).spacing([6., 4.]).show(ui, |ui| {
+                        for (k, r) in rows.iter_mut().enumerate() {
                             if ui.selectable_label(sel == Some(k), format!("{}", k + 1)).clicked() {
                                 sel = Some(k);
                             }
-                            let n = ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 2.;
-                                ui.label("<");
-                                let r = ui.add_sized([96., style::CONTROL], widgets::text_edit(name));
-                                ui.label(">");
-                                r
-                            });
-                            let d = ui.add_sized([230., style::CONTROL], widgets::text_edit(dir));
-                            let c = ui.button("Choose…");
-                            if c.clicked() {
-                                pick = Some(k);
-                            }
-                            if n.inner.gained_focus() || d.gained_focus() || c.clicked() {
+                            let t = ui.add_sized([420., style::CONTROL], widgets::text_edit(r));
+                            if t.gained_focus() {
                                 sel = Some(k);
+                            }
+                            if crate::localnet::BootFile::parse(r).is_none() {
+                                ui.colored_label(ui.visuals().error_fg_color, "Not understood");
+                            } else {
+                                ui.label("");
                             }
                             ui.end_row();
                         }
@@ -707,39 +718,176 @@ impl Settings {
                 });
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.;
-                    if ui.button(" + ").on_hover_text("Share a folder").clicked() {
-                        pick = Some(usize::MAX);
+                    if ui.button(" + ").on_hover_text("Add a boot file").clicked() {
+                        rows.push("xns 0 ".into());
+                        sel = Some(rows.len() - 1);
                     }
-                    let minus = ui.add_enabled(sel.is_some(), egui::Button::new(" − ")).on_hover_text("Stop sharing the selected folder");
-                    if minus.clicked() {
+                    if ui.add_enabled(sel.is_some(), egui::Button::new(" − ")).on_hover_text("Remove the selected boot file").clicked() {
                         if let Some(k) = sel.take() {
                             rows.remove(k);
                         }
                     }
+                    if ui.button("Cedar 6.1").on_hover_text("Put back Cedar 6.1's boot files").clicked() {
+                        rows = crate::localnet::BootFile::cedar_defaults().iter().map(crate::localnet::BootFile::spec).collect();
+                    }
+                });
+                if rows != before {
+                    pool::set_boot_rows(&mut self.pool, &rows);
+                }
+                self.boot_sel = sel;
+                widgets::hint(
+                    ui,
+                    "xns NUMBER FILE answers an Ethernet boot for the 48-bit boot file number (hexadecimal); pup NUMBER FILE answers an EFTP boot file request (octal). FILE is a shared file such as [Cyan]<Cedar6.1>Top>DLion.germ (highest version) or a path on this computer. Germs are sent with their checksum set, as BootSmash did.",
+                );
+            } else {
+                widgets::hint(ui, "Answers the machine's microcode and boot file requests from the bundled boot files.");
+            }
+        });
+
+        let mut rows = pool::share_rows(&self.pool);
+        let before = rows.clone();
+        let mut picked = pool::selected_shares(&self.edit.options);
+        let picked_before = picked.clone();
+        let mut sel = self.share_sel.filter(|&k| k < rows.len());
+        let mut pick: Option<usize> = None;
+        widgets::card(ui, "Pup File server", |ui| {
+            flag(&mut self.pool, ui, "file_server", "Share folders over Pup FTP");
+            uses(&mut self.edit.options, ui, "file_server");
+            style::group_frame(ui.visuals()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if rows.is_empty() {
+                    widgets::quiet(ui, "No folders shared. Press + to add one.");
+                    return;
+                }
+                egui::Grid::new("shares").num_columns(7).spacing([6., 4.]).show(ui, |ui| {
+                    ui.label("");
+                    widgets::quiet(ui, "On").on_hover_text("Shared (for every machine)");
+                    widgets::quiet(ui, "Here").on_hover_text("This machine sees it");
+                    widgets::quiet(ui, "Server");
+                    widgets::quiet(ui, "Volume");
+                    widgets::quiet(ui, "Folder");
+                    ui.end_row();
+                    for (k, r) in rows.iter_mut().enumerate() {
+                        if ui.selectable_label(sel == Some(k), format!("{}", k + 1)).clicked() {
+                            sel = Some(k);
+                        }
+                        ui.checkbox(&mut r.on, "");
+                        let old_key = r.key().to_ascii_lowercase();
+                        let mut here = picked.as_ref().is_none_or(|p| p.contains(&old_key));
+                        if ui.checkbox(&mut here, "").changed() {
+                            let mut p = picked.take().unwrap_or_else(|| before.iter().map(|r| r.key().to_ascii_lowercase()).collect());
+                            p.retain(|x| *x != old_key);
+                            if here {
+                                p.push(old_key.clone());
+                            }
+                            picked = Some(p);
+                        }
+                        let sv = ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.;
+                            ui.label("[");
+                            let r = ui.add_sized([70., style::CONTROL], widgets::text_edit(&mut r.server).hint_text("Dunnock"));
+                            ui.label("]");
+                            r
+                        });
+                        let n = ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.;
+                            ui.label("<");
+                            let r = ui.add_sized([84., style::CONTROL], widgets::text_edit(&mut r.name));
+                            ui.label(">");
+                            r
+                        });
+                        let d = ui.add_sized([200., style::CONTROL], widgets::text_edit(&mut r.dir));
+                        let c = ui.button("Choose…");
+                        if c.clicked() {
+                            pick = Some(k);
+                        }
+                        // Renaming keeps the machine's choice.
+                        let new_key = r.key().to_ascii_lowercase();
+                        if new_key != old_key {
+                            if let Some(p) = picked.as_mut() {
+                                for x in p.iter_mut().filter(|x| **x == old_key) {
+                                    *x = new_key.clone();
+                                }
+                            }
+                        }
+                        if sv.inner.gained_focus() || n.inner.gained_focus() || d.gained_focus() || c.clicked() {
+                            sel = Some(k);
+                        }
+                        ui.end_row();
+                    }
                 });
             });
-            let names: Vec<String> = rows.iter().map(|r| r.0.trim().to_ascii_lowercase()).collect();
-            for (k, n) in names.iter().enumerate() {
-                if n.is_empty() {
-                    continue;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.;
+                if ui.button(" + ").on_hover_text("Share a folder").clicked() {
+                    pick = Some(usize::MAX);
                 }
-                if names[..k].contains(n) {
-                    widgets::warning(ui, &format!("Two folders are shared as <{}>: only the first is reachable.", rows[k].0.trim()));
-                } else if n.contains(['<', '>', '*', '!', ';', ' ']) {
-                    widgets::warning(ui, &format!("<{}>: a directory name cannot hold < > * ! ; or spaces.", rows[k].0.trim()));
+                if ui.add_enabled(sel.is_some(), egui::Button::new(" − ")).on_hover_text("Stop sharing the selected folder").clicked() {
+                    if let Some(k) = sel.take() {
+                        rows.remove(k);
+                    }
+                }
+            });
+            let keys: Vec<String> = rows.iter().map(|r| r.key().to_ascii_lowercase()).collect();
+            for (k, n) in keys.iter().enumerate() {
+                let r = &rows[k];
+                if keys[..k].contains(n) {
+                    widgets::warning(ui, &format!("Two folders are shared as [{}]<{}>: only the first is reachable.", r.server.trim(), r.name.trim()));
+                } else if r.name.contains(['<', '>', '*', '!', ';', ' ']) {
+                    widgets::warning(ui, &format!("<{}>: a volume name cannot hold < > * ! ; or spaces.", r.name.trim()));
+                } else if r.server.contains(['[', ']', '<', '>', ' ', '#']) {
+                    widgets::warning(ui, &format!("[{}]: a server name cannot hold [ ] < > # or spaces.", r.server.trim()));
                 }
             }
             widgets::hint(
                 ui,
-                "A built-in Pup host named Dunnock. Each folder is a directory of its own under the name given, and its subfolders keep their places: with /tmp/a shared as <TEST1>, /tmp/a/b/c.txt is {Dunnock}<TEST1>b>c.txt. Names match without regard to case, as on an IFS.",
+                if ten {
+                    "Each folder is a volume of the server named, and every server name is a Pup host of its own: /tmp/a shared as [Cyan]<TEST1> makes /tmp/a/b/c.txt [Cyan]<TEST1>b>c.txt. A folder with no server is on Dunnock. A folder exported from an IFS with a MANIFEST.tsv is served as the archive describes it, read-only, title-case names included; any other folder by its own file names, versions written name!N. Names match without regard to case."
+                } else {
+                    "Each folder is a volume of its own under the name given, and its subfolders keep their places: with /tmp/a shared as <TEST1>, /tmp/a/b/c.txt is {Dunnock}<TEST1>b>c.txt. Every server name reaches the one Pup host on this network, so volumes are told apart by name alone. Names match without regard to case, as on an IFS."
+                },
             );
         });
-        opts.insert(format!("{m}.boot_server"), boot.to_string());
-        opts.insert(format!("{m}.file_server"), ftp.to_string());
-        crate::machine::dolphin::ether3::set_share_rows(opts, m, &rows);
+        if rows != before {
+            pool::set_share_rows(&mut self.pool, &rows);
+        }
+        if picked != picked_before {
+            // Every share picked is the same as no choice made.
+            let all = picked.as_ref().is_some_and(|p| rows.iter().all(|r| p.contains(&r.key().to_ascii_lowercase())));
+            pool::set_selected_shares(&mut self.edit.options, if all { None } else { picked.as_deref() });
+        }
         self.share_sel = sel;
         if let Some(row) = pick {
-            self.open(Pick::FtpDir(m, row));
+            self.open(Pick::FtpDir(row));
+        }
+
+        if ten {
+            widgets::card(ui, "Grapevine", |ui| {
+                flag(&mut self.pool, ui, "grapevine", "Grapevine registration server");
+                uses(&mut self.edit.options, ui, "grapevine");
+                widgets::form(ui, "gv", |ui| {
+                    for (label, k, secret) in [("User", "user", false), ("Password", "password", true)] {
+                        widgets::row(ui, label, |ui| {
+                            let mut v = self.pool.get(&key(k)).cloned().unwrap_or_default();
+                            if ui.add(widgets::text_edit(&mut v).password(secret)).changed() {
+                                self.pool.insert(key(k), v);
+                            }
+                        });
+                    }
+                });
+                widgets::hint(ui, "Authenticates this one user (such as CedarUser.pa) for logins and answers which server holds each file server's registry. The password is kept in localnet.cfg as typed.");
+            });
+            widgets::card(ui, "Names and time", |ui| {
+                widgets::form(ui, "names", |ui| {
+                    widgets::row(ui, "Workstation name", |ui| {
+                        let mut v = self.pool.get(&key("client_name")).cloned().unwrap_or_default();
+                        if ui.add(widgets::text_edit(&mut v).hint_text("Workstation")).changed() {
+                            self.pool.insert(key("client_name"), v);
+                        }
+                    });
+                });
+                widgets::hint(ui, "Always answered: the time (from this machine's clock setting), name and address lookups for the servers above, and the workstation's Pup host number.");
+            });
         }
     }
 

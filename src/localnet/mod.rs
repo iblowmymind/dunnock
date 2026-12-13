@@ -1,0 +1,768 @@
+//! Local network services: the servers a 10 Mb Xerox workstation found on
+//! its Ethernet at PARC, built into the emulator.  Chosen as the Ethernet
+//! attachment ("Local network services"), they take the place of a network
+//! and answer the emulated machine directly:
+//!
+//! - **XNS boot** (Boot protocol SimpleRequest/SimpleData, packet type 9,
+//!   socket 10): the Ethernet ("6") boot, sending a boot file by its 48-bit
+//!   number in 512-byte pages, germs with their checksum word set as
+//!   BootSmash -c does;
+//! - **Pup on the 10 Mb Ethernet**: Pup host numbers for the workstation
+//!   (XNS socket 9, as MiniEthernetDriverDLion asks, and 10 Mb Pup address
+//!   translation, Ethernet type 1001b); the Pup misc services (socket 4:
+//!   time, name lookup, address lookup), gateway information (socket 2) and
+//!   the EFTP boot server (bootFileSend, 244b);
+//! - **Pup FTP** (socket 3) and **LookupFile** (socket 61b) over the shared
+//!   folders, each published as a volume of a named server (Cyan, Ivy, ...),
+//!   every server a Pup host of its own;
+//! - **Grapevine** (RSPoll 52b, RSEnquiry 50b), authenticating the one user
+//!   the settings give.
+//!
+//! The protocol behaviour follows the Cedar 6.1 sources these were written
+//! against (PupStreamImpl, STPImpl, GVLocateImpl, GVNamesImpl,
+//! MiniEthernetDriverDLion) and the IFS and Grapevine servers they talked to.
+
+pub mod bsp;
+pub mod ftp;
+pub mod gv;
+pub mod pool;
+pub mod store;
+
+use crate::config::Config;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// This server's 48-bit Ethernet address.
+pub const SERVER_MAC: [u8; 6] = [0x00, 0x00, 0xaa, 0x00, 0x00, 0x86];
+/// The Pup network number of the emulated Ethernet (5, as parcnet's).
+pub const PUP_NET: u8 = 0o5;
+/// First Pup host number given to workstations.
+const CLIENT_BASE: u8 = 0o100;
+
+const ET_PUP: [u8; 2] = [0x02, 0x00];
+const ET_PUP_TRANS: [u8; 2] = [0x02, 0x01];
+const ET_XNS: [u8; 2] = [0x06, 0x00];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PupAddr {
+    pub net: u8,
+    pub host: u8,
+    pub socket: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Pup {
+    pub ptype: u8,
+    pub id: u32,
+    pub dst: PupAddr,
+    pub src: PupAddr,
+    pub data: Vec<u8>,
+}
+
+pub type Handler = Arc<dyn Fn(&Pup) + Send + Sync>;
+
+fn ones_add(a: u16, b: u16) -> u16 {
+    let c = a as u32 + b as u32;
+    let c = if c > 0xffff { (c & 0xffff) + 1 } else { c };
+    if c == 0xffff { 0 } else { c as u16 }
+}
+
+/// The Pup checksum (ones-complement add and left cycle) of words.
+pub fn pup_checksum(words: impl Iterator<Item = u16>, mut cs: u16) -> u16 {
+    for w in words {
+        cs = ones_add(cs, w).rotate_left(1);
+    }
+    cs
+}
+
+fn words(b: &[u8]) -> impl Iterator<Item = u16> + '_ {
+    b.chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)]))
+}
+
+/// The XNS checksum: ones-complement add and left cycle, 177777 for none.
+pub fn xns_checksum(b: &[u8]) -> u16 {
+    let mut s: u32 = 0;
+    for w in words(b) {
+        s += w as u32;
+        s = (s & 0xffff) + (s >> 16);
+        s = ((s << 1) & 0xffff) | (s >> 15);
+    }
+    if s == 0xffff { 0 } else { s as u16 }
+}
+
+/// BootSmash -c: replace a germ's last word so that its Pup checksum is 0.
+pub fn smash_checksum(data: &[u8]) -> Vec<u8> {
+    let n = data.len() / 2;
+    if n < 2 {
+        return data.to_vec();
+    }
+    let mut w: Vec<u16> = words(&data[..2 * n]).collect();
+    let cs = pup_checksum(w.iter().copied(), 0);
+    let old = w[n - 1];
+    // NewValueToMakeChecksumZero[cs, old, n-1, n]: cycle right by one.
+    let new = ones_add(ones_add(0, !cs).rotate_right(1), old);
+    w[n - 1] = new;
+    debug_assert_eq!(pup_checksum(w.iter().copied(), 0), 0);
+    let mut out: Vec<u8> = w.iter().flat_map(|x| x.to_be_bytes()).collect();
+    out.extend_from_slice(&data[2 * n..]);
+    out
+}
+
+fn make_pup(p: &Pup) -> Vec<u8> {
+    let len = 22 + p.data.len();
+    let mut b = Vec::with_capacity(len + 1);
+    b.extend_from_slice(&(len as u16).to_be_bytes());
+    b.push(0);
+    b.push(p.ptype);
+    b.extend_from_slice(&p.id.to_be_bytes());
+    b.extend_from_slice(&[p.dst.net, p.dst.host]);
+    b.extend_from_slice(&p.dst.socket.to_be_bytes());
+    b.extend_from_slice(&[p.src.net, p.src.host]);
+    b.extend_from_slice(&p.src.socket.to_be_bytes());
+    b.extend_from_slice(&p.data);
+    if b.len() & 1 == 1 {
+        b.push(0);
+    }
+    let cs = pup_checksum(words(&b), 0);
+    b.extend_from_slice(&(if cs == 0xffff { 0 } else { cs }).to_be_bytes());
+    b
+}
+
+fn parse_pup(b: &[u8]) -> Option<Pup> {
+    if b.len() < 22 {
+        return None;
+    }
+    let len = u16::from_be_bytes([b[0], b[1]]) as usize;
+    if len < 22 || b.len() < len {
+        return None;
+    }
+    let nw = (len - 1) / 2;
+    if b.len() < 2 * nw + 2 {
+        return None;
+    }
+    let cs = u16::from_be_bytes([b[2 * nw], b[2 * nw + 1]]);
+    if cs != 0xffff && cs != pup_checksum(words(&b[..2 * nw]), 0) {
+        return None;
+    }
+    Some(Pup {
+        ptype: b[3],
+        id: u32::from_be_bytes([b[4], b[5], b[6], b[7]]),
+        dst: PupAddr { net: b[8], host: b[9], socket: u32::from_be_bytes([b[10], b[11], b[12], b[13]]) },
+        src: PupAddr { net: b[14], host: b[15], socket: u32::from_be_bytes([b[16], b[17], b[18], b[19]]) },
+        data: b[20..len - 2].to_vec(),
+    })
+}
+
+struct NetState {
+    hosts: HashMap<[u8; 6], u8>,
+    macs: HashMap<u8, [u8; 6]>,
+    handlers: HashMap<(u8, u32), Handler>,
+}
+
+/// Pup on the 10 Mb Ethernet: the server hosts' sockets and the frames to
+/// and from the workstation.
+pub struct PupNet {
+    out: Mutex<Sender<Vec<u8>>>,
+    pub pup_net: u8,
+    /// Host numbers answered here; the first answers broadcasts.
+    pub ours: Vec<u8>,
+    st: Mutex<NetState>,
+    logging: bool,
+    /// DUNNOCK_NETLOG=2: every frame.
+    trace: bool,
+}
+
+impl PupNet {
+    pub fn log(&self, s: String) {
+        if self.logging {
+            eprintln!("localnet: {s}");
+        }
+    }
+
+    pub fn listen(&self, host: u8, socket: u32, h: Handler) {
+        self.st.lock().unwrap().handlers.insert((host, socket), h);
+    }
+
+    pub fn unlisten(&self, host: u8, socket: u32) {
+        self.st.lock().unwrap().handlers.remove(&(host, socket));
+    }
+
+    fn frame(&self, dst: [u8; 6], ether_type: [u8; 2], body: &[u8]) {
+        let mut f = Vec::with_capacity(14 + body.len());
+        f.extend_from_slice(&dst);
+        f.extend_from_slice(&SERVER_MAC);
+        f.extend_from_slice(&ether_type);
+        f.extend_from_slice(body);
+        if f.len() < 60 {
+            f.resize(60, 0);
+        }
+        if self.trace {
+            self.log(format!("out {} > {} {:02x}{:02x} {} bytes {}", hex(&f[6..12]), hex(&f[0..6]), f[12], f[13], f.len(), hex(&f[14..f.len().min(40)])));
+        }
+        let _ = self.out.lock().unwrap().send(f);
+    }
+
+    pub fn send(&self, ptype: u8, id: u32, dst: PupAddr, src_host: u8, src_socket: u32, data: &[u8]) {
+        let mac = if dst.host == 0 { Some([0xff; 6]) } else { self.st.lock().unwrap().macs.get(&dst.host).copied() };
+        let Some(mac) = mac else {
+            self.log(format!("pup: no route to {:o}#{:o}#", dst.net, dst.host));
+            return;
+        };
+        let p = Pup { ptype, id, dst, src: PupAddr { net: self.pup_net, host: src_host, socket: src_socket }, data: data.to_vec() };
+        self.frame(mac, ET_PUP, &make_pup(&p));
+    }
+
+    fn host_for(&self, mac: [u8; 6]) -> u8 {
+        let mut st = self.st.lock().unwrap();
+        if let Some(&h) = st.hosts.get(&mac) {
+            return h;
+        }
+        let h = CLIENT_BASE.wrapping_add(st.hosts.len() as u8);
+        st.hosts.insert(mac, h);
+        st.macs.insert(h, mac);
+        drop(st);
+        self.log(format!("pup: {:o}#{h:o}# is {}", self.pup_net, hex(&mac)));
+        h
+    }
+
+    fn receive(&self, f: &[u8], xns: &dyn Fn(&[u8])) {
+        if f.len() < 14 {
+            return;
+        }
+        if self.trace {
+            self.log(format!("in  {} > {} {:02x}{:02x} {} bytes {}", hex(&f[6..12]), hex(&f[0..6]), f[12], f[13], f.len(), hex(&f[14..f.len().min(40)])));
+        }
+        let src_mac: [u8; 6] = f[6..12].try_into().unwrap();
+        match [f[12], f[13]] {
+            ET_XNS => {
+                if !self.xns_translation(f) {
+                    xns(f);
+                }
+            }
+            ET_PUP_TRANS => {
+                // [10101b, big(3 words), small host, filler]
+                if f.len() >= 24 && u16::from_be_bytes([f[14], f[15]]) == 0o10101 {
+                    let small = f[22];
+                    if self.ours.contains(&small) {
+                        let mut b = 0o7070u16.to_be_bytes().to_vec();
+                        b.extend_from_slice(&SERVER_MAC);
+                        b.extend_from_slice(&[small, 0]);
+                        self.frame(src_mac, ET_PUP_TRANS, &b);
+                    }
+                }
+            }
+            ET_PUP => {
+                let Some(p) = parse_pup(&f[14..]) else {
+                    self.log("pup: bad checksum".into());
+                    return;
+                };
+                if p.src.host != 0 {
+                    let mut st = self.st.lock().unwrap();
+                    st.macs.entry(p.src.host).or_insert(src_mac);
+                }
+                let host = if p.dst.host == 0 { self.ours[0] } else { p.dst.host };
+                if !self.ours.contains(&host) {
+                    return;
+                }
+                let h = self.st.lock().unwrap().handlers.get(&(host, p.dst.socket)).cloned();
+                match h {
+                    Some(h) => h(&p),
+                    None => self.log(format!(
+                        "pup: type {:o} to {:o}#{:o}#{:o} from {:o}#{:o}#{:o}: no listener",
+                        p.ptype, p.dst.net, p.dst.host, p.dst.socket, p.src.net, p.src.host, p.src.socket
+                    )),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Pup address translation over XNS (socket 9), as the germ's
+    /// MiniEthernetDriverDLion.GetEthernet1Address asks for its Pup host.
+    fn xns_translation(&self, f: &[u8]) -> bool {
+        let idp = &f[14..];
+        if idp.len() < 42 || u16::from_be_bytes([idp[16], idp[17]]) != 9 {
+            return false;
+        }
+        let ln = (u16::from_be_bytes([idp[2], idp[3]]) as usize).min(idp.len());
+        let payload = &idp[30..ln];
+        if payload.len() < 12 || u16::from_be_bytes([payload[4], payload[5]]) != 1 {
+            return true;
+        }
+        let who: [u8; 6] = payload[6..12].try_into().unwrap();
+        let host = self.host_for(who);
+        let mut body = payload[0..4].to_vec();
+        body.extend_from_slice(&2u16.to_be_bytes());
+        body.extend_from_slice(&[self.pup_net, host, 0, 0, 0, 0]);
+        let mut hdr = vec![0u8; 30];
+        hdr[2..4].copy_from_slice(&((30 + body.len()) as u16).to_be_bytes());
+        hdr[5] = idp[5];
+        hdr[6..18].copy_from_slice(&idp[18..30]);
+        hdr[22..28].copy_from_slice(&SERVER_MAC);
+        hdr[28..30].copy_from_slice(&9u16.to_be_bytes());
+        let mut pkt = hdr;
+        pkt.extend(body);
+        let cs = xns_checksum(&pkt[2..]);
+        pkt[0..2].copy_from_slice(&cs.to_be_bytes());
+        self.frame(f[6..12].try_into().unwrap(), ET_XNS, &pkt);
+        true
+    }
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Where a boot file comes from: a file of a shared folder
+/// (`[Cyan]<Cedar6.1>Top>DLion.germ`, highest version unless one is given)
+/// or a host path.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BootFile {
+    /// XNS (48-bit boot file number) or Pup (16-bit, EFTP).
+    pub xns: bool,
+    pub number: u64,
+    pub file: String,
+}
+
+impl BootFile {
+    /// `xns AA000001 FILE` (hexadecimal number) or `pup 5060 FILE` (octal).
+    pub fn parse(s: &str) -> Option<BootFile> {
+        let mut it = s.split_whitespace();
+        let kind = it.next()?.to_ascii_lowercase();
+        let num = it.next()?;
+        let file = it.collect::<Vec<_>>().join(" ");
+        if file.is_empty() {
+            return None;
+        }
+        match kind.as_str() {
+            "xns" => Some(BootFile { xns: true, number: u64::from_str_radix(num.trim_end_matches(['h', 'H']), 16).ok()?, file }),
+            "pup" => Some(BootFile { xns: false, number: u64::from_str_radix(num.trim_end_matches(['b', 'B']), 8).ok()?, file }),
+            _ => None,
+        }
+    }
+
+    pub fn spec(&self) -> String {
+        if self.xns {
+            format!("xns {:X} {}", self.number, self.file)
+        } else {
+            format!("pup {:o} {}", self.number, self.file)
+        }
+    }
+
+    /// Cedar 6.1's: the Initial microcode, the Cedar microcode and the germ
+    /// by XNS boot file number, and BasicCedar for the PARC sub-boot PROM's
+    /// and the standard IOP PROM's EFTP requests (5060b, 5200b-5207b).
+    pub fn cedar_defaults() -> Vec<BootFile> {
+        let top = "[Cyan]<Cedar6.1>Top>";
+        let mut v = vec![
+            BootFile { xns: true, number: 0xAA00_0001, file: format!("{top}CedarEtherInitialDLion.db") },
+            BootFile { xns: true, number: 0xAA00_0008, file: format!("{top}CedarDLion.db") },
+            BootFile { xns: true, number: 0xAA00_0010, file: format!("{top}DLion.germ") },
+        ];
+        for n in std::iter::once(0o5060).chain(0o5200..0o5210) {
+            v.push(BootFile { xns: false, number: n, file: format!("{top}BasicCedarDLion.pb") });
+        }
+        v
+    }
+}
+
+pub const PREFIX: &str = "localnet";
+
+/// The emulated network with the local services on it.
+pub struct LocalLink {
+    tx: Sender<Vec<u8>>,
+    rx: Receiver<Vec<u8>>,
+    local: [u8; 6],
+}
+
+impl crate::net::PacketLink for LocalLink {
+    fn send(&mut self, frame: &[u8]) {
+        let _ = self.tx.send(frame.to_vec());
+    }
+
+    fn poll(&mut self) -> Option<Vec<u8>> {
+        while let Ok(f) = self.rx.try_recv() {
+            let dst = &f[0..6];
+            if dst == self.local || dst[0] & 1 != 0 {
+                return Some(f);
+            }
+        }
+        None
+    }
+}
+
+/// Seconds since 1901 (the Alto and Pup time base).
+const SECONDS_1901_TO_1970: i64 = 2_177_452_800;
+
+impl LocalLink {
+    /// The services `cfg`'s machine sees, on its Ethernet address.
+    pub fn for_machine(cfg: &Config, local: [u8; 6]) -> LocalLink {
+        LocalLink::start(pool::Services::for_machine(cfg), cfg.tod_start_unix() - store::now_unix(), local)
+    }
+
+    pub fn start(s: pool::Services, clock_offset: i64, local: [u8; 6]) -> LocalLink {
+        let (tx_in, rx_in) = channel::<Vec<u8>>();
+        let (tx_out, rx_out) = channel::<Vec<u8>>();
+        let logging = std::env::var_os("DUNNOCK_NETLOG").is_some();
+        let store = Arc::new(store::FileStore::new(if s.file_server { s.shares.clone() } else { Vec::new() }));
+        if logging {
+            for l in &store.log {
+                eprintln!("localnet: {l}");
+            }
+        }
+        // One Pup host per server name; host 1 is the first (or "Dunnock").
+        let mut servers = store.servers();
+        if s.file_server && s.shares.iter().any(|sh| sh.server.is_empty()) && !servers.iter().any(|x| x.eq_ignore_ascii_case("Dunnock")) {
+            servers.push("Dunnock".into());
+        }
+        if servers.is_empty() {
+            servers.push("Dunnock".into());
+        }
+        let ours: Vec<u8> = (1..=servers.len() as u8).collect();
+        let net = Arc::new(PupNet {
+            out: Mutex::new(tx_out),
+            pup_net: PUP_NET,
+            ours: ours.clone(),
+            st: Mutex::new(NetState { hosts: HashMap::new(), macs: HashMap::new(), handlers: HashMap::new() }),
+            logging,
+            trace: std::env::var("DUNNOCK_NETLOG").is_ok_and(|v| v.trim() == "2"),
+        });
+        let primary = ours[0];
+        let mut names: Vec<(String, u8, u32)> = servers.iter().zip(&ours).map(|(n, &h)| (n.clone(), h, 0)).collect();
+        if s.grapevine {
+            names.push(("GrapevineRServer".into(), primary, 0o50));
+        }
+        let client_name = s.client_name.clone();
+
+        // FTP and LookupFile on every server host.
+        if s.file_server {
+            for (name, &h) in servers.iter().zip(&ours) {
+                let only_default = name == "Dunnock" && !s.shares.iter().any(|sh| sh.server.eq_ignore_ascii_case("Dunnock"));
+                let server = if only_default { Some(String::new()) } else { Some(name.clone()) };
+                let ftp = Arc::new(ftp::Ftp { store: store.clone(), server: server.clone(), herald: format!("{name} Pup FTP Server (Dunnock)"), clock_offset });
+                let net2 = net.clone();
+                bsp::listen(&net, h, 3, Arc::new(move |c| ftp.serve(c, &|l| net2.log(l))));
+                ftp::lookup_file(&net, h, store.clone(), server);
+            }
+        }
+
+        // Grapevine.
+        if s.grapevine {
+            let mut individuals = HashMap::new();
+            if !s.user.trim().is_empty() {
+                individuals.insert(s.user.trim().to_ascii_lowercase(), gv::make_key(&s.password));
+            }
+            let connects = servers.iter().zip(&ours).map(|(n, h)| (format!("{}.pa", n.to_ascii_lowercase()), format!("{:o}#{:o}#", PUP_NET, h))).collect();
+            let g = Arc::new(gv::Grapevine { individuals, groups: HashMap::new(), connects, stamp: [PUP_NET, primary, 0x7f, 0, 0, 0] });
+            let net2 = net.clone();
+            bsp::listen(&net, primary, 0o50, Arc::new(move |c| g.serve(c, &|l| net2.log(l))));
+            let net2 = net.clone();
+            net.listen(primary, 0o52, Arc::new(move |p: &Pup| {
+                if p.ptype == 1 {
+                    net2.send(2, p.id, p.src, primary, 0o52, &p.data);
+                }
+            }));
+        }
+
+        // Boot files.
+        let boot = Arc::new(Boot { files: s.boot_files.iter().filter(|b| if b.xns { s.xns_boot } else { s.pup_boot }).cloned().collect(), store: store.clone(), shares: s.shares.clone(), busy: Mutex::new(Vec::new()) });
+
+        // Gateway information and misc services on every host.
+        let clock = clock_offset;
+        for &h in &ours {
+            let net2 = net.clone();
+            net.listen(h, 2, Arc::new(move |p: &Pup| {
+                if p.ptype == 0o200 {
+                    net2.send(0o201, p.id, p.src, h, 2, &[PUP_NET, PUP_NET, h, 0]);
+                }
+            }));
+            let (net2, names, boot, client_name) = (net.clone(), names.clone(), boot.clone(), client_name.clone());
+            net.listen(h, 4, Arc::new(move |p: &Pup| misc(&net2, h, p, &names, &client_name, clock, &boot)));
+        }
+
+        let net2 = net.clone();
+        let boot2 = boot.clone();
+        std::thread::spawn(move || {
+            while let Ok(f) = rx_in.recv() {
+                net2.receive(&f, &|f| boot2.xns(&net2, f));
+            }
+        });
+        LocalLink { tx: tx_in, rx: rx_out, local }
+    }
+}
+
+fn misc(net: &Arc<PupNet>, h: u8, p: &Pup, names: &[(String, u8, u32)], client_name: &str, clock: i64, boot: &Arc<Boot>) {
+    match p.ptype {
+        0o206 => {
+            // Time: seconds since 1901 GMT, then the zone (west, 8 hours:
+            // Pacific) and the daylight-time days (121-305), as an IFS.
+            let t = (store::now_unix() + clock + SECONDS_1901_TO_1970) as u32;
+            let mut d = t.to_be_bytes().to_vec();
+            d.extend_from_slice(&[8, 0, 0, 121, 1, 49]);
+            net.send(0o207, p.id, p.src, h, 4, &d);
+            net.log(format!("time to {:o}#{:o}#", p.src.net, p.src.host));
+        }
+        0o220 => {
+            let name = String::from_utf8_lossy(&p.data).into_owned();
+            let (base, sock) = match name.split_once('+') {
+                Some((b, s)) => (b.to_string(), u32::from_str_radix(s, 8).ok()),
+                None => (name.clone(), None),
+            };
+            let hit = names.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(&base)).map(|&(_, hh, s)| (hh, s));
+            let hit = hit.or_else(|| {
+                let st = net.st.lock().unwrap();
+                client_name.eq_ignore_ascii_case(&base).then(|| st.macs.keys().copied().find(|&k| k >= CLIENT_BASE)).flatten().map(|hh| (hh, 0))
+            });
+            match hit {
+                Some((hh, s)) => {
+                    let s = sock.unwrap_or(s);
+                    let mut d = vec![PUP_NET, hh];
+                    d.extend_from_slice(&s.to_be_bytes());
+                    net.send(0o221, p.id, p.src, h, 4, &d);
+                    net.log(format!("name lookup {name} -> {PUP_NET:o}#{hh:o}#{s:o}"));
+                }
+                None => {
+                    net.send(0o222, p.id, p.src, h, 4, b"Name not found");
+                    net.log(format!("name lookup {name}: not found"));
+                }
+            }
+        }
+        0o223 if p.data.len() >= 2 => {
+            let host = p.data[1];
+            let name = if host >= CLIENT_BASE {
+                Some(client_name.to_string())
+            } else {
+                names.iter().find(|(_, hh, s)| *hh == host && *s == 0).map(|(n, _, _)| n.clone())
+            };
+            match name {
+                Some(n) => net.send(0o224, p.id, p.src, h, 4, n.as_bytes()),
+                None => net.send(0o222, p.id, p.src, h, 4, b"Address not found"),
+            }
+        }
+        0o244 => boot.eftp(net, h, p),
+        t => net.log(format!("misc: type {t:o} not answered")),
+    }
+}
+
+struct Boot {
+    files: Vec<BootFile>,
+    store: Arc<store::FileStore>,
+    shares: Vec<store::Share>,
+    busy: Mutex<Vec<([u8; 6], u64)>>,
+}
+
+impl Boot {
+    /// A boot file's bytes: a shared folder's file by its server name, or a
+    /// host file.  Archive folders serve here whether or not the file
+    /// server is on.
+    fn read(&self, xns: bool, number: u64) -> Option<(String, Vec<u8>)> {
+        let bf = self.files.iter().find(|b| b.xns == xns && b.number == number)?;
+        let path = if bf.file.starts_with(['[', '<']) {
+            let server = bf.file.strip_prefix('[').and_then(|r| r.split_once(']')).map(|x| x.0.to_string());
+            let req = store::Request::parse(None, &bf.file, None, None)?;
+            let mut hits = self.store.lookup(server.as_deref(), &req);
+            if hits.is_empty() {
+                // File server off: look in the shares all the same.
+                hits = store::FileStore::new(self.shares.clone()).lookup(server.as_deref(), &req);
+            }
+            hits.pop()?.path
+        } else {
+            PathBuf::from(&bf.file)
+        };
+        let data = std::fs::read(&path).ok()?;
+        let germ = bf.file.to_ascii_lowercase().split('!').next().is_some_and(|n| n.ends_with(".germ"));
+        Some((bf.file.clone(), if germ && xns { smash_checksum(&data) } else { data }))
+    }
+
+    /// XNS Boot SimpleRequest (packet type 9): send the file in SimpleData
+    /// packets of 512 bytes, numbered from 1, the last one short (possibly
+    /// empty), from the socket the request went to.
+    fn xns(self: &Arc<Self>, net: &Arc<PupNet>, f: &[u8]) {
+        let idp = &f[14..];
+        if idp.len() < 38 || idp[5] != 9 {
+            return;
+        }
+        let ln = (u16::from_be_bytes([idp[2], idp[3]]) as usize).min(idp.len());
+        let payload = &idp[30..ln];
+        if payload.len() < 8 || u16::from_be_bytes([payload[0], payload[1]]) != 1 {
+            return;
+        }
+        let bfn = payload[2..8].iter().fold(0u64, |a, &b| a << 8 | b as u64);
+        let src_mac: [u8; 6] = f[6..12].try_into().unwrap();
+        net.log(format!("xns boot: request for {bfn:012X} from {}", hex(&src_mac)));
+        let Some((name, data)) = self.read(true, bfn) else {
+            net.log("xns boot: no such boot file".into());
+            return;
+        };
+        {
+            let mut busy = self.busy.lock().unwrap();
+            if busy.contains(&(src_mac, bfn)) {
+                return;
+            }
+            busy.push((src_mac, bfn));
+        }
+        let (me, net, idp) = (self.clone(), net.clone(), idp.to_vec());
+        std::thread::spawn(move || {
+            net.log(format!("xns boot: sending {name} ({} bytes)", data.len()));
+            let mut offs: Vec<usize> = (0..data.len()).step_by(512).collect();
+            offs.push(data.len());
+            for (k, off) in offs.into_iter().enumerate() {
+                let chunk = &data[off..(off + 512).min(data.len())];
+                let mut body = 2u16.to_be_bytes().to_vec();
+                body.extend_from_slice(&((bfn >> 32) as u16).to_be_bytes());
+                body.extend_from_slice(&((bfn >> 16) as u16).to_be_bytes());
+                body.extend_from_slice(&(bfn as u16).to_be_bytes());
+                body.extend_from_slice(&((k + 1) as u16).to_be_bytes());
+                body.extend_from_slice(chunk);
+                let mut pkt = vec![0u8; 30];
+                pkt[2..4].copy_from_slice(&((30 + body.len()) as u16).to_be_bytes());
+                pkt[5] = 9;
+                pkt[6..18].copy_from_slice(&idp[18..30]);
+                pkt[18..22].copy_from_slice(&idp[6..10]);
+                pkt[22..28].copy_from_slice(&SERVER_MAC);
+                pkt[28..30].copy_from_slice(&idp[16..18]);
+                pkt.extend(body);
+                let cs = xns_checksum(&pkt[2..]);
+                pkt[0..2].copy_from_slice(&cs.to_be_bytes());
+                net.frame(src_mac, ET_XNS, &pkt);
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            net.log(format!("xns boot: sent {name}"));
+            std::thread::sleep(Duration::from_secs(2));
+            me.busy.lock().unwrap().retain(|x| *x != (src_mac, bfn));
+        });
+    }
+
+    /// Pup bootFileSend (244b, boot file number in the low half of the
+    /// ID): EFTP the file to the requester in 512-byte EFTPData packets
+    /// (30b), each acknowledged (31b), then EFTPEnd (32b).
+    fn eftp(self: &Arc<Self>, net: &Arc<PupNet>, h: u8, p: &Pup) {
+        let bfn = (p.id & 0xffff) as u64;
+        net.log(format!("eftp boot: bootFileSend {bfn:o} from {:o}#{:o}#", p.src.net, p.src.host));
+        let Some((name, data)) = self.read(false, bfn) else {
+            net.log("eftp boot: no such boot file".into());
+            return;
+        };
+        let key = ([0, 0, 0, 0, p.src.host, 0], bfn | (p.src.socket as u64) << 16);
+        {
+            let mut busy = self.busy.lock().unwrap();
+            if busy.contains(&key) {
+                return;
+            }
+            busy.push(key);
+        }
+        let (me, net, him) = (self.clone(), net.clone(), p.src);
+        std::thread::spawn(move || {
+            let mysock = 0o40000 + (him.socket & 0o7777);
+            let (tx, rx) = channel::<(u8, u32)>();
+            let tx = Mutex::new(tx);
+            let net3 = net.clone();
+            net.listen(h, mysock, Arc::new(move |p: &Pup| {
+                if net3.logging && p.ptype != 0o31 {
+                    net3.log(format!("eftp boot: type {:o} id {} from {:o}#{:o}#{:o}", p.ptype, p.id, p.src.net, p.src.host, p.src.socket));
+                }
+                if p.src.host == him.host && p.src.socket == him.socket {
+                    let _ = tx.lock().unwrap().send((p.ptype, p.id));
+                }
+            }));
+            // The next page goes a few milliseconds after the last one's
+            // acknowledgement, as across a real wire and gateway: the
+            // requester's Ethernet takes that long to be listening again,
+            // and a page sent sooner is lost and waits for its retry.
+            let xfer = |ptype: u8, seq: u32, chunk: &[u8]| -> bool {
+                std::thread::sleep(Duration::from_millis(3));
+                for _ in 0..80 {
+                    net.send(ptype, seq, him, h, mysock, chunk);
+                    let deadline = std::time::Instant::now() + Duration::from_millis(250);
+                    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+                        match rx.recv_timeout(left) {
+                            Ok((0o31, id)) if id == seq => return true,
+                            Ok((0o33, _)) => return false,
+                            Ok(_) => {}
+                            Err(_) => break,
+                        }
+                    }
+                }
+                net.log(format!("eftp boot: no acknowledgement for {seq}"));
+                false
+            };
+            net.log(format!("eftp boot: sending {name} ({} bytes)", data.len()));
+            let pages: Vec<&[u8]> = data.chunks(512).collect();
+            let mut ok = true;
+            for (seq, chunk) in pages.iter().enumerate() {
+                if !xfer(0o30, seq as u32, chunk) {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok {
+                xfer(0o32, pages.len() as u32, &[]);
+                net.send(0o32, pages.len() as u32, him, h, mysock, &[]);
+                net.log(format!("eftp boot: sent {name}"));
+            }
+            net.unlisten(h, mysock);
+            std::thread::sleep(Duration::from_secs(2));
+            me.busy.lock().unwrap().retain(|x| *x != key);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn germ_smash_zeroes_checksum() {
+        let data: Vec<u8> = (0..2048u32).map(|k| (k * 31 + 7) as u8).collect();
+        let s = smash_checksum(&data);
+        assert_eq!(pup_checksum(words(&s), 0), 0);
+        assert_eq!(&s[..2046], &data[..2046]);
+    }
+
+    #[test]
+    fn pup_round_trip() {
+        let p = Pup { ptype: 0o220, id: 7, dst: PupAddr { net: 5, host: 1, socket: 4 }, src: PupAddr { net: 5, host: 0o100, socket: 0o1234 }, data: b"Cyan".to_vec() };
+        let q = parse_pup(&make_pup(&p)).unwrap();
+        assert_eq!((q.ptype, q.id, q.dst, q.src, q.data), (p.ptype, p.id, p.dst, p.src, p.data));
+    }
+
+    #[test]
+    fn boot_specs() {
+        let b = BootFile::parse("xns AA000010 [Cyan]<Cedar6.1>Top>DLion.germ").unwrap();
+        assert_eq!((b.xns, b.number), (true, 0xAA00_0010));
+        assert_eq!(BootFile::parse(&b.spec()), Some(b));
+        let b = BootFile::parse("pup 5060 /tmp/x.pb").unwrap();
+        assert_eq!((b.xns, b.number, b.spec().as_str()), (false, 0o5060, "pup 5060 /tmp/x.pb"));
+    }
+
+    /// Name lookup and the time over the 10 Mb Ethernet, as Cedar asks.
+    #[test]
+    fn names_and_time() {
+        let s = pool::Services { grapevine: true, user: "CedarUser.pa".into(), password: "cedar".into(), client_name: "Workstation".into(), ..Default::default() };
+        let me = [0, 0, 0xaa, 1, 2, 3];
+        let mut l = LocalLink::start(s, 0, me);
+        use crate::net::PacketLink;
+        let p = Pup { ptype: 0o220, id: 9, dst: PupAddr { net: 0, host: 0, socket: 4 }, src: PupAddr { net: 0, host: 0o100, socket: 0o777 }, data: b"GrapevineRServer".to_vec() };
+        let mut f = vec![0xff; 6];
+        f.extend_from_slice(&me);
+        f.extend_from_slice(&ET_PUP);
+        f.extend(make_pup(&p));
+        l.send(&f);
+        let mut got = None;
+        for _ in 0..100 {
+            if let Some(r) = l.poll() {
+                got = Some(r);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let r = got.expect("an answer");
+        assert_eq!(&r[0..6], &me);
+        let q = parse_pup(&r[14..]).unwrap();
+        assert_eq!(q.ptype, 0o221);
+        assert_eq!(q.data, [PUP_NET, 1, 0, 0, 0, 0o50]);
+    }
+}

@@ -470,22 +470,10 @@ impl Controller for Ether3 {
     }
 }
 
-/// The folders a machine's Pup File server shares, from its options:
-/// `<prefix>.file_share.<n>.name` and `<prefix>.file_share.<n>.dir` for
-/// n = 1, 2, ... (a share with no folder is skipped; one with no name is
-/// published under the folder's own).  An older configuration's single
-/// `<prefix>.file_server_dir` is one share named after its folder.
-pub fn shares_from_options(opts: &std::collections::BTreeMap<String, String>, prefix: &str) -> Vec<super::pupftp::Share> {
-    share_rows(opts, prefix)
-        .into_iter()
-        .filter(|(_, d)| !d.trim().is_empty())
-        .map(|(n, d)| super::pupftp::Share::new(&n, PathBuf::from(d.trim())))
-        .collect()
-}
-
-/// The File server's table as stored, rows with empty fields included
-/// (the settings window keeps a row being filled in).
-pub fn share_rows(opts: &std::collections::BTreeMap<String, String>, prefix: &str) -> Vec<(String, String)> {
+/// A machine's own File server folders from before the shared local
+/// services (`<prefix>.file_share.<n>.name` and `.dir`, or the single
+/// `<prefix>.file_server_dir`), for moving them to the shared ones.
+pub fn legacy_share_rows(opts: &std::collections::BTreeMap<String, String>, prefix: &str) -> Vec<(String, String)> {
     let mut rows = Vec::new();
     for n in 1.. {
         let name = opts.get(&format!("{prefix}.file_share.{n}.name"));
@@ -500,41 +488,25 @@ pub fn share_rows(opts: &std::collections::BTreeMap<String, String>, prefix: &st
             rows.push((super::pupftp::Share::default_name(std::path::Path::new(d.trim())), d.clone()));
         }
     }
+    rows.retain(|(_, d)| !d.trim().is_empty());
     rows
 }
 
-/// Store the File server's table, replacing what was there (and an older
-/// configuration's single folder).
-pub fn set_share_rows(opts: &mut std::collections::BTreeMap<String, String>, prefix: &str, rows: &[(String, String)]) {
-    let head = format!("{prefix}.file_share.");
-    opts.retain(|k, _| !k.starts_with(&head) && *k != format!("{prefix}.file_server_dir"));
-    for (n, (name, dir)) in rows.iter().enumerate() {
-        opts.insert(format!("{head}{}.name", n + 1), name.clone());
-        opts.insert(format!("{head}{}.dir", n + 1), dir.clone());
-    }
-}
-
-/// The built-in Pup host's switches for a machine (`prefix` is "dolphin",
-/// "dorado" or "alto"): `<prefix>.boot_server` (true/false, default
-/// false), and `<prefix>.file_server` with the shares above (an older
-/// configuration with only a folder set has it on).  D0FTPDIR, a list of
+/// The built-in Pup host's services for a 3 Mb machine: the Pup boot server
+/// and the File server's folders, as the shared local network services
+/// give them to this machine (`crate::localnet::pool`): nothing unless its
+/// Ethernet is set to Local network services.  D0FTPDIR, a list of
 /// `NAME=folder` (or bare folder) entries separated as in PATH, shares
-/// those whatever the configuration says.
-pub fn servers_from_config(cfg: &crate::config::Config, prefix: &str) -> (bool, Vec<super::pupftp::Share>) {
-    let get = |k: &str| cfg.options.get(&format!("{prefix}.{k}")).map(|v| v.trim().to_string());
-    let yes = |v: Option<String>| v.is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "on" | "yes" | "1"));
-    let boot = yes(get("boot_server"));
-    let shares = shares_from_options(&cfg.options, prefix);
-    let ftp_on = match get("file_server") {
-        Some(v) => yes(Some(v)),
-        None => get("file_server_dir").is_some_and(|d| !d.is_empty()),
-    };
+/// those whatever the configuration says.  Every server name reaches this
+/// one host, so the folders are told apart by volume alone.
+pub fn servers_from_config(cfg: &crate::config::Config) -> (bool, Vec<super::pupftp::Share>) {
+    let s = crate::localnet::pool::Services::for_machine(cfg);
     let files = match env_shares() {
         Some(v) => v,
-        None if ftp_on => shares,
+        None if s.file_server => s.shares.iter().map(|sh| super::pupftp::Share { name: sh.volume.clone(), dir: sh.dir.clone() }).collect(),
         None => Vec::new(),
     };
-    (boot, files)
+    (s.pup_boot, files)
 }
 
 /// The shares D0FTPDIR names, if it is set.

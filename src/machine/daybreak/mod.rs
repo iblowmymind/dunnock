@@ -748,7 +748,7 @@ impl Daybreak {
         }
         host_prom[6] = ck;
         host_prom[7] = !ck;
-        let link = crate::net::open_link(&cfg.network_spec(), mac);
+        let link = crate::net::link_for(cfg, mac);
         let mut io = Io {
             mem,
             pce: pce::PceBoard::new(false),

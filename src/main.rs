@@ -28,7 +28,8 @@ runs without either use dunnock.cfg in the current directory or
   --floppy PATH        floppy image (.imd or .dmk)
   --memory KW          8010 memory in kilowords (128..1792; above 768 = XSIS 1108)
   --host-id ID         Ethernet host address, e.g. 00:00:aa:01:23:45
-  --net SPEC           none | nethub:HOST:PORT
+  --net SPEC           none | nethub:HOST:PORT | local (the shared local network
+                       services in localnet.cfg; --set localnet.KEY=VALUE overrides)
   --tod TIME           host | OFFSET (e.g. -28y, +1d-3h; y mo d h m s) |
                        YYYY-MM-DD[ HH:MM:SS] (fixed)
   --boot DEVICE        default | rigid | floppy | ethernet | rigid-diagnostics |
@@ -170,13 +171,15 @@ fn main() {
                 let v = need(&mut i);
                 if v == "none" {
                     cfg.net_interface = NetInterface::None;
+                } else if v == "local" {
+                    cfg.net_interface = NetInterface::Local;
                 } else if let Some(rest) = v.strip_prefix("nethub:") {
                     let (h, p) = rest.rsplit_once(':').unwrap_or((rest, "3333"));
                     cfg.net_interface = NetInterface::NetHub;
                     cfg.nethub_host = h.to_string();
                     cfg.nethub_port = p.parse().unwrap_or_else(|_| die(format!("bad port in {v}")));
                 } else {
-                    die(format!("--net: expected none or nethub:HOST:PORT, not {v}"));
+                    die(format!("--net: expected none, local or nethub:HOST:PORT, not {v}"));
                 }
             }
             "--tod" => {
