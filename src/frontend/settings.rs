@@ -81,9 +81,6 @@ pub struct Settings {
     share_sel: Option<usize>,
     /// The selected row of the boot file table.
     boot_sel: Option<usize>,
-    /// The local network services every machine shares
-    /// (`crate::localnet::pool`), saved with OK.
-    pool: crate::localnet::pool::Options,
 }
 
 impl Settings {
@@ -101,7 +98,6 @@ impl Settings {
             error: None,
             share_sel: None,
             boot_sel: None,
-            pool: crate::localnet::pool::load(),
         }
     }
 
@@ -141,10 +137,7 @@ impl Settings {
                     let answer = widgets::dialog_buttons_here(ui, "OK", true, false).or(confirm.then_some(true));
                     match answer {
                         Some(true) => match self.checked() {
-                            Ok(c) => match crate::localnet::pool::save(&self.pool) {
-                                Ok(()) => out = Some(Outcome::Apply(c)),
-                                Err(e) => self.error = Some(format!("Cannot save the local network services: {e}")),
-                            },
+                            Ok(c) => out = Some(Outcome::Apply(c)),
                             Err(e) => self.error = Some(e),
                         },
                         Some(false) => out = Some(Outcome::Cancel),
@@ -214,9 +207,9 @@ impl Settings {
             Pick::Floppy => self.edit.floppy = Some(path),
             Pick::Eeprom => self.edit.eeprom = Some(path),
             Pick::FtpDir(row) => {
-                use crate::localnet::pool;
+                use crate::localnet::services;
                 use crate::machine::dolphin::pupftp::Share;
-                let mut rows = pool::share_rows(&self.pool);
+                let mut rows = services::share_rows(&self.edit.options);
                 let dir = path.display().to_string();
                 match rows.get_mut(row) {
                     Some(r) => {
@@ -226,17 +219,11 @@ impl Settings {
                         r.dir = dir;
                     }
                     None => {
-                        rows.push(pool::ShareRow { on: true, server: String::new(), name: Share::default_name(&path), dir });
+                        rows.push(services::ShareRow { on: true, server: String::new(), name: Share::default_name(&path), dir });
                         self.share_sel = Some(rows.len() - 1);
-                        // A machine that picks its shares gets the new one.
-                        let key = rows.last().unwrap().key().to_ascii_lowercase();
-                        if let Some(mut picked) = pool::selected_shares(&self.edit.options) {
-                            picked.push(key);
-                            pool::set_selected_shares(&mut self.edit.options, Some(&picked));
-                        }
                     }
                 }
-                pool::set_share_rows(&mut self.pool, &rows);
+                services::set_share_rows(&mut self.edit.options, &rows);
             }
         }
     }
@@ -250,7 +237,7 @@ impl Settings {
                 self.dialog.save_file();
             }
             Pick::FtpDir(row) => {
-                let rows = crate::localnet::pool::share_rows(&self.pool);
+                let rows = crate::localnet::services::share_rows(&self.edit.options);
                 let cur = rows.get(row).or(rows.last()).map(|r| PathBuf::from(&r.dir)).filter(|p| p.is_dir());
                 let mut d = FileDialog::new().title("Folder to share on the Pup File server");
                 if let Some(c) = cur {
@@ -636,7 +623,7 @@ impl Settings {
                 });
             });
             ui.radio_value(&mut self.edit.net_interface, NetInterface::Local, "Local network services");
-            widgets::hint(ui, "The emulator's own boot, file and name servers, set up once and shared by every machine. Each machine uses the ones selected below.");
+            widgets::hint(ui, "The emulator's own boot, file and name servers for this machine. Each service below that is turned on answers on this machine's Ethernet.");
         });
         if self.edit.net_interface == NetInterface::Local {
             self.local_services(ui);
@@ -660,36 +647,28 @@ impl Settings {
         });
     }
 
-    /// The local network services: the shared settings (`localnet.cfg`,
-    /// saved with OK) and this machine's choice of them, shown when its
-    /// Ethernet is set to Local network services.  A real machine boots
+    /// The machine's local network services, shown when its Ethernet is
+    /// set to Local network services.  A real machine boots
     /// the same way with or without them; they stand in for the boot, file
     /// and name servers that were on the PARC and Xerox networks.
     fn local_services(&mut self, ui: &mut egui::Ui) {
-        use crate::localnet::pool;
+        use crate::localnet::services;
         let ten = !matches!(self.edit.model, Model::Dolphin | Model::Dorado | Model::Alto);
         let key = |k: &str| format!("localnet.{k}");
-        let flag = |p: &mut pool::Options, ui: &mut egui::Ui, k: &str, label: &str| {
-            let mut v = pool::flag(p, k);
+        let flag = |o: &mut services::Options, ui: &mut egui::Ui, k: &str, label: &str| {
+            let mut v = services::flag(o, k);
             if ui.checkbox(&mut v, label).changed() {
-                p.insert(key(k), v.to_string());
-            }
-        };
-        let uses = |o: &mut std::collections::BTreeMap<String, String>, ui: &mut egui::Ui, k: &str| {
-            let mut v = pool::uses(o, k);
-            if ui.checkbox(&mut v, "Use on this machine").changed() {
-                o.insert(key(&format!("use_{k}")), v.to_string());
+                o.insert(key(k), v.to_string());
             }
         };
 
         widgets::card(ui, "Boot server", |ui| {
-            flag(&mut self.pool, ui, "pup_boot", "Pup boot server");
+            flag(&mut self.edit.options, ui, "pup_boot", "Pup boot server");
             if ten {
-                flag(&mut self.pool, ui, "xns_boot", "XNS boot server");
+                flag(&mut self.edit.options, ui, "xns_boot", "XNS boot server");
             }
-            uses(&mut self.edit.options, ui, "boot");
             if ten {
-                let mut rows = pool::boot_rows(&self.pool);
+                let mut rows = services::boot_rows(&self.edit.options);
                 let before = rows.clone();
                 let mut sel = self.boot_sel.filter(|&k| k < rows.len());
                 style::group_frame(ui.visuals()).show(ui, |ui| {
@@ -732,7 +711,7 @@ impl Settings {
                     }
                 });
                 if rows != before {
-                    pool::set_boot_rows(&mut self.pool, &rows);
+                    services::set_boot_rows(&mut self.edit.options, &rows);
                 }
                 self.boot_sel = sel;
                 widgets::hint(
@@ -744,25 +723,21 @@ impl Settings {
             }
         });
 
-        let mut rows = pool::share_rows(&self.pool);
+        let mut rows = services::share_rows(&self.edit.options);
         let before = rows.clone();
-        let mut picked = pool::selected_shares(&self.edit.options);
-        let picked_before = picked.clone();
         let mut sel = self.share_sel.filter(|&k| k < rows.len());
         let mut pick: Option<usize> = None;
         widgets::card(ui, "Pup File server", |ui| {
-            flag(&mut self.pool, ui, "file_server", "Share folders over Pup FTP");
-            uses(&mut self.edit.options, ui, "file_server");
+            flag(&mut self.edit.options, ui, "file_server", "Share folders over Pup FTP");
             style::group_frame(ui.visuals()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if rows.is_empty() {
                     widgets::quiet(ui, "No folders shared. Press + to add one.");
                     return;
                 }
-                egui::Grid::new("shares").num_columns(7).spacing([6., 4.]).show(ui, |ui| {
+                egui::Grid::new("shares").num_columns(6).spacing([6., 4.]).show(ui, |ui| {
                     ui.label("");
-                    widgets::quiet(ui, "On").on_hover_text("Shared (for every machine)");
-                    widgets::quiet(ui, "Here").on_hover_text("This machine sees it");
+                    widgets::quiet(ui, "On").on_hover_text("Shared");
                     widgets::quiet(ui, "Server");
                     widgets::quiet(ui, "Volume");
                     widgets::quiet(ui, "Folder");
@@ -772,16 +747,6 @@ impl Settings {
                             sel = Some(k);
                         }
                         ui.checkbox(&mut r.on, "");
-                        let old_key = r.key().to_ascii_lowercase();
-                        let mut here = picked.as_ref().is_none_or(|p| p.contains(&old_key));
-                        if ui.checkbox(&mut here, "").changed() {
-                            let mut p = picked.take().unwrap_or_else(|| before.iter().map(|r| r.key().to_ascii_lowercase()).collect());
-                            p.retain(|x| *x != old_key);
-                            if here {
-                                p.push(old_key.clone());
-                            }
-                            picked = Some(p);
-                        }
                         let sv = ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.;
                             ui.label("[");
@@ -800,15 +765,6 @@ impl Settings {
                         let c = ui.button("Choose…");
                         if c.clicked() {
                             pick = Some(k);
-                        }
-                        // Renaming keeps the machine's choice.
-                        let new_key = r.key().to_ascii_lowercase();
-                        if new_key != old_key {
-                            if let Some(p) = picked.as_mut() {
-                                for x in p.iter_mut().filter(|x| **x == old_key) {
-                                    *x = new_key.clone();
-                                }
-                            }
                         }
                         if sv.inner.gained_focus() || n.inner.gained_focus() || d.gained_focus() || c.clicked() {
                             sel = Some(k);
@@ -849,12 +805,7 @@ impl Settings {
             );
         });
         if rows != before {
-            pool::set_share_rows(&mut self.pool, &rows);
-        }
-        if picked != picked_before {
-            // Every share picked is the same as no choice made.
-            let all = picked.as_ref().is_some_and(|p| rows.iter().all(|r| p.contains(&r.key().to_ascii_lowercase())));
-            pool::set_selected_shares(&mut self.edit.options, if all { None } else { picked.as_deref() });
+            services::set_share_rows(&mut self.edit.options, &rows);
         }
         self.share_sel = sel;
         if let Some(row) = pick {
@@ -863,26 +814,25 @@ impl Settings {
 
         if ten {
             widgets::card(ui, "Grapevine", |ui| {
-                flag(&mut self.pool, ui, "grapevine", "Grapevine registration server");
-                uses(&mut self.edit.options, ui, "grapevine");
+                flag(&mut self.edit.options, ui, "grapevine", "Grapevine registration server");
                 widgets::form(ui, "gv", |ui| {
                     for (label, k, secret) in [("User", "user", false), ("Password", "password", true)] {
                         widgets::row(ui, label, |ui| {
-                            let mut v = self.pool.get(&key(k)).cloned().unwrap_or_default();
+                            let mut v = self.edit.options.get(&key(k)).cloned().unwrap_or_default();
                             if ui.add(widgets::text_edit(&mut v).password(secret)).changed() {
-                                self.pool.insert(key(k), v);
+                                self.edit.options.insert(key(k), v);
                             }
                         });
                     }
                 });
-                widgets::hint(ui, "Authenticates this one user (such as CedarUser.pa) for logins and answers which server holds each file server's registry. The password is kept in localnet.cfg as typed.");
+                widgets::hint(ui, "Authenticates this one user (such as CedarUser.pa) for logins and answers which server holds each file server's registry. The password is kept in the machine's configuration as typed.");
             });
             widgets::card(ui, "Names and time", |ui| {
                 widgets::form(ui, "names", |ui| {
                     widgets::row(ui, "Workstation name", |ui| {
-                        let mut v = self.pool.get(&key("client_name")).cloned().unwrap_or_default();
+                        let mut v = self.edit.options.get(&key("client_name")).cloned().unwrap_or_default();
                         if ui.add(widgets::text_edit(&mut v).hint_text("Workstation")).changed() {
-                            self.pool.insert(key("client_name"), v);
+                            self.edit.options.insert(key("client_name"), v);
                         }
                     });
                 });

@@ -7,19 +7,15 @@ attachment; the cards for the services then appear under it. With "Not
 attached" or a Dodo NetHub the machine sees none of them, and the cards are
 hidden.
 
-The services are set up once and shared by every machine in the library.
-They live in `localnet.cfg` in the data folder (`DUNNOCK_LOCALNET` names
-another file) and are saved with OK in any machine's settings. Each machine
-then picks which of them it uses: a service reaches a machine only when
+Each machine has its own services, kept in its own configuration (the
+`[localnet]` section of its `.cfg`), so two machines can share different
+folders or answer different boot files. A service reaches the machine when
+its Ethernet is Local network services and the service is turned on in its
+cards; a shared folder also needs its own "On" box.
 
-1. the machine's Ethernet is Local network services,
-2. the service is turned on (shared, for every machine), and
-3. the machine has it selected ("Use on this machine", and for each shared
-   folder the "Here" column).
-
-Machines that had their own Pup boot and file servers before this have them
-moved into the shared services the first time the library is opened, with
-the Ethernet set to Local network services and the services selected.
+Machines that had their own Pup boot and file servers before this have
+them moved into their `[localnet]` section the first time the library is
+opened, with the Ethernet set to Local network services.
 
 None of this changes how the machine boots: the microcode, PROMs and boot
 paths are the real ones, and they ask the network exactly as they asked
@@ -82,25 +78,43 @@ pup 5060     [Cyan]<Cedar6.1>Top>BasicCedarDLion.pb   (and 5200-5207)
 With the Cedar 6.1 kit (`Cedar61.7z`) unpacked, share its archive folders
 and the user folder:
 
-| On | Here | Server | Volume | Folder |
-|---|---|---|---|---|
-| ✓ | ✓ | Cyan | Cedar6.1 | `parcnet/fs/archive/cedar6.1` |
-| ✓ | ✓ | Cyan | CedarChest6.1 | `parcnet/fs/archive/cedarchest6.1` |
-| ✓ | ✓ | Cyan | CedarFonts | `parcnet/fs/archive/cedarfonts` |
-| ✓ | ✓ | Cyan | Fonts | `parcnet/fs/archive/fonts-recon` |
-| ✓ | ✓ | Ivy | CedarUser | any writable folder |
+| On | Server | Volume | Folder |
+|---|---|---|---|
+| ✓ | Cyan | Cedar6.1 | `parcnet/fs/archive/cedar6.1` |
+| ✓ | Cyan | CedarChest6.1 | `parcnet/fs/archive/cedarchest6.1` |
+| ✓ | Cyan | CedarFonts | `parcnet/fs/archive/cedarfonts` |
+| ✓ | Cyan | Fonts | `parcnet/fs/archive/fonts-recon` |
+| ✓ | Ivy | CedarUser | any writable folder |
 
 Turn on the XNS and Pup boot servers, the Pup File server and Grapevine
 (user `CedarUser.pa`, password `cedar`). The machine: 8010, 1536 KW memory,
 16K control store, clock 40 years back, Ethernet Local network services.
 No parcnet or NetHub is needed.
 
-From the command line:
+From the command line, with the services in a configuration file of its
+own (`cedar.cfg`):
+
+```text
+[localnet]
+pup_boot = true
+xns_boot = true
+file_server = true
+file_share.1.server = Cyan
+file_share.1.name = Cedar6.1
+file_share.1.dir = parcnet/fs/archive/cedar6.1
+(file_share.2 to .5 the same way)
+grapevine = true
+user = CedarUser.pa
+password = cedar
+```
 
 ```sh
-DUNNOCK_LOCALNET=localnet.cfg dunnock --type 8010 --hd Cedar61-DLion-q2040.img \
+dunnock -config cedar.cfg --type 8010 --hd Cedar61-DLion-q2040.img \
   --memory 1536 --set system.control_store=16 --tod -40y --net local
 ```
+
+Single settings can also be given for one run, such as
+`--set localnet.grapevine=true`.
 
 - **From the disk:** log in as `CedarUser.pa` / `cedar`; answer the
   personal profile question with Return (twice); the CommandTool comes up,
@@ -115,6 +129,14 @@ DUNNOCK_LOCALNET=localnet.cfg dunnock --type 8010 --hd Cedar61-DLion-q2040.img \
   pseudo servers set as the kit's README says.
 
   ![Iago, net-booted from Dunnock alone](img/8010-cedar61-netboot-iago.png)
+
+- **A full install on a blank disk:** after the net boot above, `create
+  user World` in Iago (not formatted before, no password, VM 16000 pages)
+  formats and verifies the disk, writes the microcode, germ and boot files
+  from Cyan, and boots the new Cedar volume, which then brings over the
+  release (`BringOver`) from Cyan by FTP. Tested on a blank q2040 pack.
+
+  ![The new Cedar volume bringing over its fonts from Cyan](img/8010-cedar61-netboot-install.png)
 
 ## Logging
 

@@ -290,8 +290,8 @@ pub enum NetInterface {
     None,
     /// A Dodo NetHub server (`Config::nethub_host`, `Config::nethub_port`).
     NetHub,
-    /// The emulator's own network services (`crate::localnet`), shared by
-    /// every machine; the machine uses the ones it selected.
+    /// The emulator's own network services (`crate::localnet`), the ones
+    /// this machine has turned on in its `[localnet]` section.
     Local,
 }
 
@@ -483,12 +483,9 @@ pub struct Config {
     pub boot_rom: Option<PathBuf>,
 
     /// Settings of machines without a typed section of their own, as text
-    /// keyed `section.key` (the [dorado] and [dolphin] sections); the
+    /// keyed `section.key` (the [dorado], [dolphin], [alto] and [localnet] sections); the
     /// machine modules parse them.
     pub options: std::collections::BTreeMap<String, String>,
-    /// Not stored: shared local network service settings given for this
-    /// run (`--set localnet.key=value`), over the shared file's.
-    pub localnet: std::collections::BTreeMap<String, String>,
 
     /// Not stored: extra 6085 keys held down at power-on (scan codes).
     pub boot_keys: Vec<u8>,
@@ -528,7 +525,6 @@ impl Default for Config {
             eeprom: None,
             boot_rom: None,
             options: Default::default(),
-            localnet: Default::default(),
             boot_keys: Vec::new(),
             path: None,
         }
@@ -679,16 +675,8 @@ impl Config {
         match (section, key_l.as_str()) {
             ("system", "type") => self.model = Model::from_name(v).ok_or_else(bad)?,
             ("system", "name") => self.name = v.to_string(),
-            ("dorado" | "dolphin" | "alto", k) => {
+            ("dorado" | "dolphin" | "alto" | "localnet", k) => {
                 self.options.insert(format!("{section}.{k}"), v.to_string());
-            }
-            // The machine's choice of the shared local services is its own;
-            // other `localnet` settings override the shared file's.
-            ("localnet", k) if k.starts_with("use_") || k == "shares" => {
-                self.options.insert(format!("{section}.{k}"), v.to_string());
-            }
-            ("localnet", k) => {
-                self.localnet.insert(format!("{section}.{k}"), v.to_string());
             }
             ("system", "memory") => {
                 let kw: usize = v.trim_end_matches(|c: char| c.is_alphabetic()).trim().parse().map_err(|_| bad())?;

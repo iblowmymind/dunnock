@@ -28,8 +28,8 @@ runs without either use dunnock.cfg in the current directory or
   --floppy PATH        floppy image (.imd or .dmk)
   --memory KW          8010 memory in kilowords (128..1792; above 768 = XSIS 1108)
   --host-id ID         Ethernet host address, e.g. 00:00:aa:01:23:45
-  --net SPEC           none | nethub:HOST:PORT | local (the shared local network
-                       services in localnet.cfg; --set localnet.KEY=VALUE overrides)
+  --net SPEC           none | nethub:HOST:PORT | local (the machine's local network
+                       services, its [localnet] section; --set localnet.KEY=VALUE)
   --tod TIME           host | OFFSET (e.g. -28y, +1d-3h; y mo d h m s) |
                        YYYY-MM-DD[ HH:MM:SS] (fixed)
   --boot DEVICE        default | rigid | floppy | ethernet | rigid-diagnostics |

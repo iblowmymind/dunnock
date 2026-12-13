@@ -25,7 +25,7 @@
 pub mod bsp;
 pub mod ftp;
 pub mod gv;
-pub mod pool;
+pub mod services;
 pub mod store;
 
 use crate::config::Config;
@@ -400,10 +400,10 @@ const SECONDS_1901_TO_1970: i64 = 2_177_452_800;
 impl LocalLink {
     /// The services `cfg`'s machine sees, on its Ethernet address.
     pub fn for_machine(cfg: &Config, local: [u8; 6]) -> LocalLink {
-        LocalLink::start(pool::Services::for_machine(cfg), cfg.tod_start_unix() - store::now_unix(), local)
+        LocalLink::start(services::Services::for_machine(cfg), cfg.tod_start_unix() - store::now_unix(), local)
     }
 
-    pub fn start(s: pool::Services, clock_offset: i64, local: [u8; 6]) -> LocalLink {
+    pub fn start(s: services::Services, clock_offset: i64, local: [u8; 6]) -> LocalLink {
         let (tx_in, rx_in) = channel::<Vec<u8>>();
         let (tx_out, rx_out) = channel::<Vec<u8>>();
         let logging = std::env::var_os("DUNNOCK_NETLOG").is_some();
@@ -741,7 +741,7 @@ mod tests {
     /// Name lookup and the time over the 10 Mb Ethernet, as Cedar asks.
     #[test]
     fn names_and_time() {
-        let s = pool::Services { grapevine: true, user: "CedarUser.pa".into(), password: "cedar".into(), client_name: "Workstation".into(), ..Default::default() };
+        let s = services::Services { grapevine: true, user: "CedarUser.pa".into(), password: "cedar".into(), client_name: "Workstation".into(), ..Default::default() };
         let me = [0, 0, 0xaa, 1, 2, 3];
         let mut l = LocalLink::start(s, 0, me);
         use crate::net::PacketLink;

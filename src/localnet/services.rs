@@ -1,13 +1,8 @@
-//! The local network services every machine shares.
+//! A machine's local network services.
 //!
-//! The services are set up once, in `localnet.cfg` in the data folder
-//! (`DUNNOCK_LOCALNET` names another file), and each machine picks the
-//! ones it uses.  A machine sees a service only when its Ethernet is set to
-//! Local network services, the service is turned on here, and the machine
-//! has it selected (`localnet.use_boot`, `localnet.use_file_server`,
-//! `localnet.use_grapevine`, all on unless set off, and `localnet.shares`,
-//! the shared folders it sees as `Server:Volume` entries separated by
-//! commas, all of them when unset).
+//! Each machine sets up its own services, kept in its configuration's
+//! `[localnet]` section, and sees them when its Ethernet is set to Local
+//! network services.  Turning a service on gives it to that machine.
 //!
 //! ```text
 //! [localnet]
@@ -30,58 +25,8 @@ use crate::config::{Config, NetInterface};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+/// A configuration's `section.key` settings (`Config::options`).
 pub type Options = BTreeMap<String, String>;
-
-/// The shared file.
-pub fn path() -> PathBuf {
-    match std::env::var_os("DUNNOCK_LOCALNET") {
-        Some(p) => PathBuf::from(p),
-        None => crate::library::data_dir().join("localnet.cfg"),
-    }
-}
-
-/// The shared services as stored (`localnet.` keys), or none.
-pub fn load() -> Options {
-    let mut m = Options::new();
-    let Ok(t) = std::fs::read_to_string(path()) else { return m };
-    let mut section = String::new();
-    for line in t.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if let Some(s) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            section = s.trim().to_ascii_lowercase();
-            continue;
-        }
-        if section != PREFIX {
-            continue;
-        }
-        if let Some((k, v)) = line.split_once('=') {
-            let v = v.trim();
-            let v = v.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(v);
-            m.insert(format!("{PREFIX}.{}", k.trim().to_ascii_lowercase()), v.to_string());
-        }
-    }
-    m
-}
-
-pub fn save(m: &Options) -> std::io::Result<()> {
-    let p = path();
-    if let Some(d) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(d)?;
-    }
-    let mut s = String::from("# Dunnock local network services, shared by every machine\n[localnet]\n");
-    let head = format!("{PREFIX}.");
-    for (k, v) in m {
-        if let Some(k) = k.strip_prefix(&head) {
-            s.push_str(&format!("{k} = {v}\n"));
-        }
-    }
-    let tmp = p.with_extension("cfg.tmp");
-    std::fs::write(&tmp, s)?;
-    std::fs::rename(tmp, p)
-}
 
 fn yes(v: Option<&String>) -> bool {
     v.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "on" | "yes" | "1"))
@@ -89,11 +34,6 @@ fn yes(v: Option<&String>) -> bool {
 
 pub fn flag(m: &Options, k: &str) -> bool {
     yes(m.get(&format!("{PREFIX}.{k}")))
-}
-
-/// A machine's selection: on unless set off.
-pub fn uses(opts: &Options, k: &str) -> bool {
-    opts.get(&format!("{PREFIX}.use_{k}")).is_none_or(|v| yes(Some(v)))
 }
 
 /// One row of the shared folders table.
@@ -106,7 +46,7 @@ pub struct ShareRow {
 }
 
 impl ShareRow {
-    /// How a machine names the share in its selection.
+    /// `Server:Volume`, which two rows must not share.
     pub fn key(&self) -> String {
         let vol = if self.name.trim().is_empty() {
             crate::machine::dolphin::pupftp::Share::default_name(std::path::Path::new(self.dir.trim()))
@@ -145,23 +85,6 @@ pub fn set_share_rows(m: &mut Options, rows: &[ShareRow]) {
         m.insert(format!("{head}{n}.server"), r.server.clone());
         m.insert(format!("{head}{n}.name"), r.name.clone());
         m.insert(format!("{head}{n}.dir"), r.dir.clone());
-    }
-}
-
-/// The shares a machine selected (None: all of them).
-pub fn selected_shares(opts: &Options) -> Option<Vec<String>> {
-    opts.get(&format!("{PREFIX}.shares")).map(|v| v.split(',').map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).collect())
-}
-
-pub fn set_selected_shares(opts: &mut Options, keys: Option<&[String]>) {
-    let k = format!("{PREFIX}.shares");
-    match keys {
-        Some(keys) => {
-            opts.insert(k, keys.join(","));
-        }
-        None => {
-            opts.remove(&k);
-        }
     }
 }
 
@@ -205,39 +128,31 @@ pub struct Services {
 
 impl Services {
     /// What `cfg`'s machine sees: nothing unless its Ethernet is set to
-    /// Local network services; then the shared services that are on and
-    /// that it selected.  The shared file is overlaid with the
-    /// configuration's own `localnet.` settings (`--set localnet.x=y`).
+    /// Local network services; then the services it has turned on.
     pub fn for_machine(cfg: &Config) -> Services {
         if cfg.net_interface != NetInterface::Local {
             return Services::default();
         }
-        let mut pool = load();
-        pool.extend(cfg.localnet.iter().map(|(k, v)| (k.clone(), v.clone())));
-        Services::select(&pool, &cfg.options)
+        Services::from_options(&cfg.options)
     }
 
-    pub fn select(pool: &Options, opts: &Options) -> Services {
-        let boot = uses(opts, "boot");
-        let file_server = flag(pool, "file_server") && uses(opts, "file_server");
-        let picked = selected_shares(opts);
-        let shares = share_rows(pool)
+    pub fn from_options(o: &Options) -> Services {
+        let shares = share_rows(o)
             .into_iter()
             .filter(|r| r.on && !r.dir.trim().is_empty())
-            .filter(|r| picked.as_ref().is_none_or(|p| p.contains(&r.key().to_ascii_lowercase())))
             .map(|r| {
                 let volume = crate::machine::dolphin::pupftp::Share::new(&r.name, PathBuf::from(r.dir.trim())).name;
                 super::store::Share { server: r.server.trim().to_string(), volume, dir: PathBuf::from(r.dir.trim()) }
             })
             .collect();
-        let get = |k: &str| pool.get(&format!("{PREFIX}.{k}")).cloned().unwrap_or_default();
+        let get = |k: &str| o.get(&format!("{PREFIX}.{k}")).cloned().unwrap_or_default();
         Services {
-            pup_boot: flag(pool, "pup_boot") && boot,
-            xns_boot: flag(pool, "xns_boot") && boot,
-            boot_files: boot_rows(pool).iter().filter_map(|r| BootFile::parse(r)).collect(),
-            file_server,
+            pup_boot: flag(o, "pup_boot"),
+            xns_boot: flag(o, "xns_boot"),
+            boot_files: boot_rows(o).iter().filter_map(|r| BootFile::parse(r)).collect(),
+            file_server: flag(o, "file_server"),
             shares,
-            grapevine: flag(pool, "grapevine") && uses(opts, "grapevine"),
+            grapevine: flag(o, "grapevine"),
             user: get("user"),
             password: get("password"),
             client_name: Some(get("client_name")).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "Workstation".into()),
@@ -249,11 +164,10 @@ impl Services {
     }
 }
 
-/// Move a machine's own Pup services (configurations from before the
-/// shared services: `<machine>.boot_server`, `<machine>.file_server` and its
-/// folders) into the shared ones, and set the machine to use them.
-/// Returns whether anything moved.
-pub fn migrate(cfg: &mut Config, pool: &mut Options) -> bool {
+/// Move the Pup servers of a configuration from before the local network
+/// services (`<machine>.boot_server`, `<machine>.file_server` and its
+/// folders) to its `[localnet]` section.  Returns whether anything moved.
+pub fn migrate(cfg: &mut Config) -> bool {
     let mut moved = false;
     for m in ["dolphin", "dorado", "alto"] {
         let get = |k: &str| cfg.options.get(&format!("{m}.{k}")).cloned();
@@ -269,31 +183,30 @@ pub fn migrate(cfg: &mut Config, pool: &mut Options) -> bool {
             Some(v) => yes(Some(v)),
             None => !rows.is_empty(),
         };
+        let o = &mut cfg.options;
         if boot_on {
-            pool.insert(format!("{PREFIX}.pup_boot"), "true".into());
+            o.insert(format!("{PREFIX}.pup_boot"), "true".into());
         }
-        let mut have = share_rows(pool);
+        let mut have = share_rows(o);
         for (name, dir) in &rows {
             if !have.iter().any(|r| r.dir.trim() == dir.trim() && r.name.trim() == name.trim()) {
                 have.push(ShareRow { on: true, server: String::new(), name: name.clone(), dir: dir.clone() });
             }
         }
-        set_share_rows(pool, &have);
+        set_share_rows(o, &have);
         if ftp_on {
-            pool.insert(format!("{PREFIX}.file_server"), "true".into());
-        }
-        cfg.options.insert(format!("{PREFIX}.use_boot"), boot_on.to_string());
-        cfg.options.insert(format!("{PREFIX}.use_file_server"), ftp_on.to_string());
-        if (boot_on || ftp_on) && cfg.net_interface == NetInterface::None {
-            cfg.net_interface = NetInterface::Local;
+            o.insert(format!("{PREFIX}.file_server"), "true".into());
         }
         let head = format!("{m}.");
-        cfg.options.retain(|k, _| {
+        o.retain(|k, _| {
             !(k.starts_with(&head) && {
                 let r = &k[head.len()..];
                 r == "boot_server" || r == "file_server" || r == "file_server_dir" || r.starts_with("file_share.")
             })
         });
+        if (boot_on || ftp_on) && cfg.net_interface == NetInterface::None {
+            cfg.net_interface = NetInterface::Local;
+        }
     }
     moved
 }
@@ -303,28 +216,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn selection() {
-        let mut pool = Options::new();
-        pool.insert("localnet.file_server".into(), "true".into());
-        pool.insert("localnet.pup_boot".into(), "true".into());
+    fn services() {
+        let mut o = Options::new();
+        o.insert("localnet.file_server".into(), "true".into());
+        o.insert("localnet.pup_boot".into(), "true".into());
         set_share_rows(
-            &mut pool,
+            &mut o,
             &[
                 ShareRow { on: true, server: "Cyan".into(), name: "Cedar6.1".into(), dir: "/a".into() },
                 ShareRow { on: false, server: "Ivy".into(), name: "CedarUser".into(), dir: "/b".into() },
                 ShareRow { on: true, server: "".into(), name: "".into(), dir: "/c/Lisp".into() },
             ],
         );
-        let mut opts = Options::new();
-        let s = Services::select(&pool, &opts);
+        let s = Services::from_options(&o);
         assert!(s.pup_boot && !s.xns_boot && s.file_server && !s.grapevine);
         assert_eq!(s.shares.iter().map(|s| (s.server.as_str(), s.volume.as_str())).collect::<Vec<_>>(), [("Cyan", "Cedar6.1"), ("", "Lisp")]);
-        set_selected_shares(&mut opts, Some(&[":Lisp".to_string()]));
-        opts.insert("localnet.use_boot".into(), "false".into());
-        let s = Services::select(&pool, &opts);
-        assert!(!s.pup_boot);
-        assert_eq!(s.shares.len(), 1);
-        assert_eq!(s.shares[0].volume, "Lisp");
+        let mut cfg = Config::default();
+        cfg.options = o;
+        assert!(!Services::for_machine(&cfg).any());
+        cfg.net_interface = NetInterface::Local;
+        assert!(Services::for_machine(&cfg).pup_boot);
     }
 
     #[test]
@@ -333,13 +244,10 @@ mod tests {
         cfg.options.insert("dorado.boot_server".into(), "true".into());
         cfg.options.insert("dorado.file_share.1.name".into(), "LISP".into());
         cfg.options.insert("dorado.file_share.1.dir".into(), "/x".into());
-        let mut pool = Options::new();
-        assert!(migrate(&mut cfg, &mut pool));
+        assert!(migrate(&mut cfg));
         assert_eq!(cfg.net_interface, NetInterface::Local);
-        assert!(flag(&pool, "pup_boot") && flag(&pool, "file_server"));
-        assert_eq!(share_rows(&pool)[0].name, "LISP");
         assert!(!cfg.options.keys().any(|k| k.starts_with("dorado.")));
-        let s = Services::select(&pool, &cfg.options);
-        assert!(s.pup_boot && s.file_server && s.shares.len() == 1);
+        let s = Services::for_machine(&cfg);
+        assert!(s.pup_boot && s.file_server && s.shares.len() == 1 && s.shares[0].volume == "LISP");
     }
 }

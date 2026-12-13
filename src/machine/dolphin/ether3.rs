@@ -493,14 +493,14 @@ pub fn legacy_share_rows(opts: &std::collections::BTreeMap<String, String>, pref
 }
 
 /// The built-in Pup host's services for a 3 Mb machine: the Pup boot server
-/// and the File server's folders, as the shared local network services
-/// give them to this machine (`crate::localnet::pool`): nothing unless its
-/// Ethernet is set to Local network services.  D0FTPDIR, a list of
+/// and the File server's folders, as the machine's local network services
+/// give them (`crate::localnet::services`): nothing unless its Ethernet is
+/// set to Local network services.  D0FTPDIR, a list of
 /// `NAME=folder` (or bare folder) entries separated as in PATH, shares
 /// those whatever the configuration says.  Every server name reaches this
 /// one host, so the folders are told apart by volume alone.
 pub fn servers_from_config(cfg: &crate::config::Config) -> (bool, Vec<super::pupftp::Share>) {
-    let s = crate::localnet::pool::Services::for_machine(cfg);
+    let s = crate::localnet::services::Services::for_machine(cfg);
     let files = match env_shares() {
         Some(v) => v,
         None if s.file_server => s.shares.iter().map(|sh| super::pupftp::Share { name: sh.volume.clone(), dir: sh.dir.clone() }).collect(),

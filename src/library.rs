@@ -121,21 +121,12 @@ impl Library {
                 found.push(Profile { id, config });
             }
         }
-        // Machines with Pup servers of their own (before the shared local
-        // network services) move them to the shared ones.
-        let mut pool = crate::localnet::pool::load();
-        let mut moved = false;
+        // Pup servers set up before the local network services move to them.
         for p in &mut found {
-            if crate::localnet::pool::migrate(&mut p.config, &mut pool) {
-                moved = true;
+            if crate::localnet::services::migrate(&mut p.config) {
                 if let Err(e) = p.save() {
                     lib.warnings.push(format!("{}: {e}", p.id));
                 }
-            }
-        }
-        if moved {
-            if let Err(e) = crate::localnet::pool::save(&pool) {
-                lib.warnings.push(format!("local network services: {e}"));
             }
         }
         // The saved order first, then the rest by name.

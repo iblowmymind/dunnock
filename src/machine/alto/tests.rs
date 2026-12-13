@@ -17,7 +17,7 @@ fn alto_session() {
     }
     if std::env::var_os("ALBOOTSERVER").is_some() {
         cfg.net_interface = crate::config::NetInterface::Local;
-        cfg.localnet.insert("localnet.pup_boot".into(), "true".into());
+        cfg.options.insert("localnet.pup_boot".into(), "true".into());
     }
     cfg.hard_disk = std::env::var_os("ALDISK").map(Into::into);
     let mut a = super::system::Alto::new(&cfg).unwrap();
