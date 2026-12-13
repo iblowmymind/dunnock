@@ -7,7 +7,9 @@ sources (CHM `cyan/d0docs`, `cyan/d0logic`, `cyan/d0source`, `cyan/d0`), not
 from another emulator.
 
 For normal use, [mirror a network boot preset](local-network-services.md#network-boot-presets)
-and select the mirror root under System. Use `1100-alto` for Alto or Lisp
+and expand the matching entry under Connectivity → Pup File server.
+Enable the listed volumes, including `[Cyan]<D0>`, `[IO]<Murray>`
+and `[Indigo]<PupGateway>`. Pilot also needs `[_CD8_]<portola>`. Use `1100-alto` for Alto or Lisp
 (including the InitialAltoD0 file for disk imports), `1100-pilot` for
 Othello or `1100-cedar52` for BasicCedar. Select Local network services,
 enable Pup boot and add the matching preset under Boot server.

@@ -420,15 +420,18 @@ impl LocalLink {
         let (tx_in, rx_in) = channel::<Vec<u8>>();
         let (tx_out, rx_out) = channel::<Vec<u8>>();
         let logging = std::env::var_os("DUNNOCK_NETLOG").is_some();
-        let store = Arc::new(store::FileStore::new(if s.file_server { s.shares.clone() } else { Vec::new() }));
+        let files: Vec<_> = s.boot_files.into_iter().filter(|b| if b.xns { s.xns_boot } else { s.pup_boot }).collect();
+        let default_share = s.shares.iter().any(|sh| sh.server.is_empty());
+        let named_dunnock = s.shares.iter().any(|sh| sh.server.eq_ignore_ascii_case("Dunnock"));
+        let store = Arc::new(store::FileStore::new(if s.file_server || !files.is_empty() { s.shares } else { Vec::new() }));
         if logging {
             for l in &store.log {
                 eprintln!("localnet: {l}");
             }
         }
         // One Pup host per server name; host 1 is the first (or "Dunnock").
-        let mut servers = store.servers();
-        if s.file_server && s.shares.iter().any(|sh| sh.server.is_empty()) && !servers.iter().any(|x| x.eq_ignore_ascii_case("Dunnock")) {
+        let mut servers = if s.file_server { store.servers() } else { Vec::new() };
+        if s.file_server && default_share && !servers.iter().any(|x| x.eq_ignore_ascii_case("Dunnock")) {
             servers.push("Dunnock".into());
         }
         if servers.is_empty() {
@@ -453,7 +456,7 @@ impl LocalLink {
         // FTP and LookupFile on every server host.
         if s.file_server {
             for (name, &h) in servers.iter().zip(&ours) {
-                let only_default = name == "Dunnock" && !s.shares.iter().any(|sh| sh.server.eq_ignore_ascii_case("Dunnock"));
+                let only_default = name == "Dunnock" && !named_dunnock;
                 let server = if only_default { Some(String::new()) } else { Some(name.clone()) };
                 let ftp = Arc::new(ftp::Ftp { store: store.clone(), server: server.clone(), herald: format!("{name} Pup FTP Server (Dunnock)"), clock_offset });
                 let net2 = net.clone();
@@ -468,7 +471,7 @@ impl LocalLink {
         }
 
         // Boot files.
-        let boot = Arc::new(Boot { files: s.boot_files.iter().filter(|b| if b.xns { s.xns_boot } else { s.pup_boot }).cloned().collect(), store: store.clone(), shares: s.boot_shares.clone(), busy: Mutex::new(Vec::new()) });
+        let boot = Arc::new(Boot { files, store, busy: Mutex::new(Vec::new()) });
 
         // Gateway information and misc services on every host.
         let clock = clock_offset;
@@ -550,7 +553,6 @@ fn misc(net: &Arc<PupNet>, h: u8, p: &Pup, names: &[(String, u8, u32)], client_n
 struct Boot {
     files: Vec<BootFile>,
     store: Arc<store::FileStore>,
-    shares: Vec<store::Share>,
     busy: Mutex<Vec<([u8; 6], u64)>>,
 }
 
@@ -560,7 +562,7 @@ impl Boot {
     /// server is on.
     fn read(&self, xns: bool, number: u64) -> Option<(String, Vec<u8>)> {
         let bf = self.files.iter().find(|b| b.xns == xns && b.number == number)?;
-        let path = bf.path(&self.store).or_else(|| bf.path(&store::FileStore::new(self.shares.clone())))?;
+        let path = bf.path(&self.store)?;
         let data = std::fs::read(&path).ok()?;
         let germ = bf.file.to_ascii_lowercase().split('!').next().is_some_and(|n| n.ends_with(".germ"));
         Some((bf.file.clone(), if germ && xns { smash_checksum(&data) } else { data }))

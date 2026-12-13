@@ -40,8 +40,9 @@ Dunnock includes hardware ROM images. Use the [network boot presets](docs/local-
 to mirror loadable microcode, germs and boot files. **Every Dorado needs
 Bootstrap and Initial**, including for disk boot. For example, run
 `python3 scripts/parc-mirror.py -o archive --preset 1132-cedar61` and
-add `archive/Cyan/Cedar6.1` as an enabled volume under Connectivity.
-With no shares, select `archive` under System. [Dorado setup](docs/dorado-software.md#cedar)
+add the four boot volumes listed under **Connectivity → Local network
+services → Pup File server → Cedar 6.1**. Expand an OS there for the
+full install command and folder list. [Dorado setup](docs/dorado-software.md#cedar)
 
 ### Build from source
 

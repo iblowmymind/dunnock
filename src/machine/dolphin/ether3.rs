@@ -651,7 +651,7 @@ impl BootServer {
                 }
             }
         }
-        let store = FileStore::new(services.boot_shares);
+        let store = FileStore::new(services.shares);
         if self.boot && self.bol.is_none() {
             let source = "[Indigo]<PupGateway>Calaveras>Private>EtherBoot.mesa";
             self.bol = BootFile::resolve(source, &store)

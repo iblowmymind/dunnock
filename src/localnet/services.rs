@@ -166,7 +166,6 @@ pub struct Services {
     pub pup_boot: bool,
     pub xns_boot: bool,
     pub boot_files: Vec<BootFile>,
-    pub boot_shares: Vec<super::store::Share>,
     pub file_server: bool,
     pub shares: Vec<super::store::Share>,
     pub grapevine: bool,
@@ -199,7 +198,6 @@ impl Services {
         Services {
             pup_boot: flag(o, "pup_boot"),
             xns_boot: flag(o, "xns_boot"),
-            boot_shares: super::presets::boot_shares(o, &shares),
             boot_files: custom_boot_rows(o).iter().filter_map(|r| BootFile::parse(r)).collect(),
             file_server: flag(o, "file_server"),
             shares,

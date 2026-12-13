@@ -137,9 +137,10 @@ fn altomesa_initmap_runs() {
 fn dorado_session() {
     let mut cfg = crate::config::Config::default();
     cfg.model = crate::machine::Model::Dorado;
-    if let Ok(dir) = std::env::var("D1ARCHIVE") {
-        cfg.options.insert("localnet.archive_dir".into(), dir);
-        cfg.options.insert("localnet.boot_preset".into(), std::env::var("D1PRESET").unwrap_or_else(|_| "1132-alto".into()));
+    if let Some(path) = std::env::var_os("D1CONFIG") {
+        let (saved, warnings) = crate::config::Config::load(std::path::Path::new(&path));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        cfg.options = saved.options;
     }
     if let Ok(dir) = std::env::var("D1BOOTDIR") {
         cfg.options.insert("dorado.boot_dir".into(), dir);

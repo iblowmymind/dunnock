@@ -609,7 +609,7 @@ fn map_option_paths(key: &str, value: &str, map: impl Fn(&Path) -> PathBuf) -> S
     match key {
         "alto.trident0" | "alto.trident1" | "alto.trident2" | "alto.trident3" |
         "alto.trident4" | "alto.trident5" | "alto.trident6" | "alto.trident7" |
-        "localnet.archive_dir" | "alto.disk1" | "alto.boot_dir" | "dorado.boot_dir" | "dolphin.boot_dir" if !value.is_empty() => one(value),
+        "alto.disk1" | "alto.boot_dir" | "dorado.boot_dir" | "dolphin.boot_dir" if !value.is_empty() => one(value),
         "dorado.alto_add" | "dolphin.alto_add" => value.split(',').map(str::trim).filter(|s| !s.is_empty()).map(one).collect::<Vec<_>>().join(","),
         _ => value.to_owned(),
     }
@@ -691,6 +691,8 @@ impl Config {
             ("dolphin", "import_alto") => {
                 self.options.insert("dolphin.import_alto".into(), parse_bool(v).ok_or_else(bad)?.to_string());
             }
+            // Discard the obsolete mirror root when loading an older profile.
+            ("localnet", "archive_dir") => {}
             ("dorado" | "dolphin" | "alto" | "localnet", k) => {
                 self.options.insert(format!("{section}.{k}"), v.to_string());
             }

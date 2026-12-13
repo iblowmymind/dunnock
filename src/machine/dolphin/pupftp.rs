@@ -652,7 +652,8 @@ impl FtpServer {
             }
             M_RETRIEVE | M_DELETE => {
                 let pl = parse_plist(&cmd.data);
-                self.log.push(format!("ftp: {} {pl:?}", if cmd.mark == M_RETRIEVE { "retrieve" } else { "delete" }));
+                let operation = if cmd.mark == M_RETRIEVE { "retrieve" } else { "delete" };
+                self.log.push(format!("ftp: {operation} {}", prop(&pl, "name-body").unwrap_or_default()));
                 let found = self.lookup(&pl).into_iter().next();
                 match found {
                     Some((k, _, _)) if cmd.mark == M_DELETE && self.archives[k].is_some() => {
@@ -690,7 +691,7 @@ impl FtpServer {
             }
             M_STORE | M_NEW_STORE => {
                 let pl = parse_plist(&cmd.data);
-                self.log.push(format!("ftp: store {pl:?}"));
+                self.log.push(format!("ftp: store {}", prop(&pl, "name-body").unwrap_or_default()));
                 match self.store_path(&pl) {
                     Some((k, p)) => {
                         if cmd.mark == M_NEW_STORE {

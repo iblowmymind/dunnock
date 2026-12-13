@@ -290,8 +290,8 @@ impl Settings {
                 self.dialog = FileDialog::new().initial_directory(self.disk_dir.clone()).default_file_name("disk.rd");
                 self.dialog.save_file();
             }
-            Pick::BootFolder(key) => {
-                self.dialog = FileDialog::new().title(if key == "localnet.archive_dir" { "PARC mirror root" } else { "Pup boot files" });
+            Pick::BootFolder(_) => {
+                self.dialog = FileDialog::new().title("Pup boot files");
                 self.dialog.pick_directory();
             }
             Pick::FtpDir(row) => {
@@ -385,29 +385,7 @@ impl Settings {
         }
     }
 
-    fn archive_folder(&mut self, ui: &mut egui::Ui) {
-        const KEY: &str = "localnet.archive_dir";
-        widgets::card(ui, "PARC archive (optional)", |ui| {
-            ui.label(self.edit.option(KEY).unwrap_or("Automatic from Connectivity → Pup File server"));
-            ui.horizontal(|ui| {
-                if ui.button("Choose mirror root…").clicked() {
-                    self.open(Pick::BootFolder(KEY));
-                }
-                if self.edit.option(KEY).is_some() && ui.button("Clear").clicked() {
-                    self.edit.options.remove(KEY);
-                }
-            });
-            let hint = if self.edit.model == Model::Dorado {
-                "Leave this blank if you added a mirrored volume in Connectivity. Run the 1132 preset in the same mirror to supply Bootstrap.mb and Initial.mb. For a machine without shares, choose the mirror root here."
-            } else {
-                "Leave this blank if you added a mirrored volume in Connectivity. Importing an Alto disk needs InitialAltoD0.eb from the 1100-alto preset. For a machine without shares, choose the mirror root here."
-            };
-            widgets::hint(ui, hint);
-        });
-    }
-
     fn dolphin_system(&mut self, ui: &mut egui::Ui) {
-        self.archive_folder(ui);
         let opts = &mut self.edit.options;
         let get = |o: &std::collections::BTreeMap<String, String>, k: &str, d: &str| o.get(&format!("dolphin.{k}")).cloned().unwrap_or_else(|| d.to_string());
         let mut boards = get(opts, "storage_boards", "6");
@@ -478,7 +456,6 @@ impl Settings {
     }
 
     fn dorado_system(&mut self, ui: &mut egui::Ui) {
-        self.archive_folder(ui);
         let opts = &mut self.edit.options;
         let get = |o: &std::collections::BTreeMap<String, String>, k: &str, d: &str| o.get(&format!("dorado.{k}")).cloned().unwrap_or_else(|| d.to_string());
         let mut mem = get(opts, "memory_mw", "1");
@@ -820,6 +797,47 @@ impl Settings {
         });
     }
 
+    fn download_instructions(ui: &mut egui::Ui, model: Model, rows: &mut Vec<crate::localnet::services::ShareRow>) {
+        ui.label("Downloads and volumes by operating system");
+        for preset in crate::localnet::presets::for_model(model) {
+            egui::CollapsingHeader::new(preset.label).id_salt(preset.id).show(ui, |ui| {
+                if let Some(command) = preset.mirror_command() {
+                    widgets::hint(ui, "Run in the folder containing parc-mirror.py and boot-presets.txt.");
+                    ui.add(egui::Label::new(egui::RichText::new(&command).monospace()).wrap().selectable(true));
+                    if ui.button("Copy command").clicked() {
+                        ui.ctx().copy_text(command);
+                    }
+                } else {
+                    widgets::hint(ui, "Supply the boot files from your own media.");
+                }
+                let folders = preset.volume_folders();
+                let media = preset.own_media().collect::<Vec<_>>();
+                egui::Grid::new(("volumes", preset.id)).spacing([12., 3.]).show(ui, |ui| {
+                    for title in ["Server", "Volume", "Folder"] {
+                        widgets::quiet(ui, title);
+                    }
+                    ui.end_row();
+                    for (server, volume, folder) in &folders {
+                        ui.label(*server);
+                        ui.label(*volume);
+                        ui.label(folder);
+                        ui.end_row();
+                    }
+                });
+                if ui.button("Add missing rows").clicked() {
+                    preset.add_volume_rows(rows);
+                }
+                widgets::hint(ui, "Choose a folder for each row below and check On.");
+                if !media.is_empty() {
+                    widgets::hint(ui, &format!("Put {} in Boot, or select each <Boot> row under Boot server and click Choose file.", media.join(", ")));
+                }
+                if preset.cedar_install() {
+                    widgets::hint(ui, "Enable Share folders over Pup FTP for installation. The Cedar kit supplies Fonts separately.");
+                }
+            });
+        }
+    }
+
     /// The machine's local network services, shown when its Ethernet is
     /// set to Local network services.  A real machine boots
     /// the same way with or without them; they stand in for the boot, file
@@ -863,10 +881,9 @@ impl Settings {
                     .selected_text("Network boot presets…")
                     .show_ui(ui, |ui| {
                         for preset in crate::localnet::presets::for_model(self.edit.model) {
-                            let help = if preset.requires_own_media_only() {
-                                "Add boot numbers and keep custom rows. Select each <Boot> row and use Choose file to provide your own media.".to_owned()
-                            } else {
-                                format!("Add boot files and keep custom rows. Mirror with python3 scripts/parc-mirror.py -o archive --preset {}", preset.id)
+                            let help = match preset.mirror_command() {
+                                Some(command) => format!("Add boot files and keep custom rows. See Pup File server for volumes.\n{command}"),
+                                None => "Supply your own files. See Pup File server for the list.".to_owned(),
                             };
                             if ui.selectable_label(false, preset.label).on_hover_text(help).clicked() {
                                 preset.add_to(self.edit.model, &mut rows);
@@ -930,7 +947,7 @@ impl Settings {
                         "xns NUMBER FILE answers an Ethernet boot for the 48-bit boot file number (hexadecimal); pup NUMBER FILE answers an EFTP boot file request (octal). FILE is a shared file such as [Cyan]<Cedar6.1>Top>DLion.germ (highest version) or a path on this computer. Germs are sent with their checksum set, as BootSmash did.",
                     );
                 } else {
-                    widgets::hint(ui, "pup NUMBER FILE uses an octal number and a shared IFS name or local file. The first row wins. Mirror the preset and add a volume from that mirror below.");
+                    widgets::hint(ui, "pup NUMBER FILE uses an octal number and a shared IFS name or local file. The first row wins. Expand the matching preset under Pup File server for downloads and volumes.");
                 }
             }
         });
@@ -941,6 +958,7 @@ impl Settings {
         let mut pick: Option<usize> = None;
         widgets::card(ui, "Pup File server", |ui| {
             flag(&mut self.edit.options, ui, "file_server", "Share folders over Pup FTP");
+            Self::download_instructions(ui, self.edit.model, &mut rows);
             style::group_frame(ui.visuals()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if rows.is_empty() {

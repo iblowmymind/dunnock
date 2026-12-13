@@ -72,35 +72,50 @@ under **Pup File server**.
 
 ## Network boot presets
 
-1. In **Connectivity → Local network services → Boot server** open
-   **Network boot presets**. Hover over a choice to see its mirror command
-   or the instructions for supplying your own files.
-   The [catalogue](../scripts/boot-presets.txt) contains the same paths and
-   numbers used by the GUI, CLI and [mirror tool](../scripts/parc-mirror.py).
-2. Run the command from the source tree with Python 3.9 or later. For
-   example, `python3 scripts/parc-mirror.py -o archive --preset 1132-cedar61`
-   fetches Dorado Bootstrap, Initial, the EtherBoot loader and the files
-   requested by both Net Executives. To mirror full trees run
-   `python3 scripts/parc-mirror.py -o archive --preset 1132-cedar61 cyan/cedar6.1 cyan/cedarchest6.1 cyan/cedarfonts`.
-   Selections include subdirectories from the museum's file catalogue.
-   Use `--shallow` for one level or `--match '*.germ!*'` for a filename filter.
-   Rerunning verifies existing downloads. Files retain original names,
-   versions and dates. The museum omits IFS access lists, so the mirror sets
-   files read-only and records the author, type, size, date and SHA-256.
-3. Add an enabled volume in **Pup File server**, e.g. server `Cyan`, volume
-   `Cedar6.1`, folder `archive/Cyan/Cedar6.1`. A volume also identifies
-   its mirror root for local boot dependencies. Only explicitly shared
-   volumes reach FTP. Dolphin and Dorado also accept the root directly
-   under **System** (`localnet.archive_dir`) for offline startup.
-4. Choose the preset to add its editable rows. Stock mappings with the
+1. In **Connectivity → Local network services → Pup File server**,
+   expand the operating system under **Downloads and volumes by
+   operating system**. The choices match the machine's **Network boot
+   presets**. The [catalogue](../scripts/boot-presets.txt) and
+   [mirror tool](../scripts/parc-mirror.py) belong in the same folder.
+2. Click **Copy command** and run it in that folder with Python 3.9 or
+   later. For example, the Dorado Cedar 6.1 command is
+
+   ```sh
+   python3 parc-mirror.py -o archive --preset 1132-cedar61 cyan/cedar6.1 cyan/cedarchest6.1 cyan/cedarfonts
+   ```
+
+   For an existing mirror, use its path after `-o`. Omit the three Cyan
+   arguments if you already mirrored those directories. The preset
+   fetches Bootstrap, Initial, EtherBoot and the numbered files.
+   Directory arguments include subdirectories. Use `--shallow` for one
+   level or `--match '*.germ!*'` to filter by name. Rerunning verifies
+   existing files. Downloads retain the original names, versions and
+   dates. The archive omits IFS access lists, so the mirror makes files
+   read-only and records author, type, size, date and SHA-256.
+3. Click **Add missing rows** to fill in the server and volume names.
+   Use **Choose…** for each folder and check **On**. Existing rows keep
+   their folders and settings. The four Dorado Cedar boot volumes are
+
+   | Server | Volume | Folder |
+   | --- | --- | --- |
+   | Cyan | Cedar6.1 | `archive/Cyan/Cedar6.1` |
+   | IO | Murray | `archive/IO/Murray` |
+   | `_CD8_` | dorado | `archive/_CD8_/dorado` |
+   | Indigo | PupGateway | `archive/Indigo/PupGateway` |
+
+   The boot server and disk startup use enabled rows even with **Share
+   folders over Pup FTP** off. For a [Cedar installation](dorado-software.md#cedar)
+   also enable FTP and add CedarChest6.1, CedarFonts, Fonts and CedarUser
+   as shown in the dropdown. For a disk-only Dorado the power-on files
+   come from the `[_CD8_]<dorado>` row.
+4. Under **Boot server**, enable Pup boot or XNS boot as needed and
+   choose the matching **Network boot preset**. Stock mappings with the
    same protocol and number switch to the selected OS. Custom rows take
-   precedence. Enable Pup boot or XNS boot as needed. Enable FTP separately
-   for guest file transfers. The CLI equivalent is
-   `--net local --set localnet.pup_boot=true --set localnet.boot_preset=1132-cedar61`
-   with the same share or mirror root. Explicit boot rows take priority.
-   A `<Boot>` entry requires your own file in a volume named Boot or a
-   replacement via **Choose file**. The 6085 and 6085-II presets use
-   Xerox's XNS number ranges and require additional media.
+   precedence. With the volumes above configured, the CLI equivalent is
+   `--net local --set localnet.pup_boot=true --set localnet.boot_preset=1132-cedar61`.
+   A `<Boot>` entry needs a file from your own media in a volume named
+   Boot or a replacement via **Choose file**. Presets entirely supplied
+   from local media list the filenames in place of a download command.
 
 ### Pup boot on Alto, Dolphin and Dorado
 

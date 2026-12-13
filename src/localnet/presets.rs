@@ -1,8 +1,10 @@
 //! Boot files numbered as in Portola's BootDirectory and BootFileNumbers.
-//! The mirror tool reads the same catalogue. Only explicit file shares
-//! reach FTP. Other volumes of a mirror supply boot media locally.
-use super::services::{Options, Services};
-use super::store::{FileStore, Share};
+//! The mirror tool reads the same catalogue. Boot and FTP both use the
+//! enabled volumes in the machine's Pup File server table.
+use super::services::Services;
+#[cfg(any(feature = "gui", test))]
+use super::services::ShareRow;
+use super::store::FileStore;
 use super::BootFile;
 use crate::config::Config;
 use crate::machine::Model;
@@ -18,9 +20,81 @@ pub struct Preset {
 }
 
 impl Preset {
-    #[cfg(feature = "gui")]
-    pub fn requires_own_media_only(&self) -> bool {
-        self.rows.lines().all(|row| row.contains(" <Boot>"))
+    #[cfg(any(feature = "gui", test))]
+    pub fn cedar_install(&self) -> bool {
+        matches!(self.id, "1132-cedar61" | "8010-cedar61")
+    }
+
+    #[cfg(any(feature = "gui", test))]
+    pub fn mirror_command(&self) -> Option<String> {
+        if self.rows.lines().all(|row| row.contains(" <Boot>")) {
+            return None;
+        }
+        let trees = if self.cedar_install() {
+            " cyan/cedar6.1 cyan/cedarchest6.1 cyan/cedarfonts"
+        } else if self.id == "1132-lisp" {
+            " eris/lisp/harmony/basics"
+        } else {
+            ""
+        };
+        Some(format!("python3 parc-mirror.py -o archive --preset {}{trees}", self.id))
+    }
+
+    /// The numbered rows plus the startup files fetched by preset_files
+    /// in parc-mirror.py. Preserve the case of the published volume names.
+    #[cfg(any(feature = "gui", test))]
+    fn mirror_volumes(&self) -> Vec<(&'static str, &'static str)> {
+        let mut volumes = Vec::new();
+        for row in self.rows.lines() {
+            if let Some((_, path)) = row.split_once(" [") {
+                let (server, rest) = path.split_once("]<").unwrap();
+                let (volume, _) = rest.split_once('>').unwrap();
+                if !volumes.contains(&(server, volume)) {
+                    volumes.push((server, volume));
+                }
+            }
+        }
+        if self.id.starts_with("1132-") {
+            volumes.push(("_CD8_", "dorado"));
+        }
+        if self.id.starts_with("alto-") || self.id.starts_with("1100-") || self.id.starts_with("1132-") {
+            volumes.push(("Indigo", "PupGateway"));
+        }
+        if self.cedar_install() {
+            volumes.extend([("Cyan", "CedarChest6.1"), ("Cyan", "CedarFonts")]);
+        }
+        volumes
+    }
+
+    #[cfg(any(feature = "gui", test))]
+    pub fn own_media(&self) -> impl Iterator<Item = &'static str> {
+        self.rows.lines().filter_map(|row| row.split_once(" <Boot>").map(|(_, file)| file))
+    }
+
+    #[cfg(any(feature = "gui", test))]
+    pub fn volume_folders(&self) -> Vec<(&'static str, &'static str, String)> {
+        let mut folders: Vec<_> = self.mirror_volumes().into_iter()
+            .map(|(server, name)| (server, name, format!("archive/{server}/{name}")))
+            .collect();
+        if self.cedar_install() {
+            folders.push(("Cyan", "Fonts", "parcnet/fs/archive/fonts-recon".into()));
+            folders.push(("Ivy", "CedarUser", "An empty writable folder".into()));
+        }
+        if self.own_media().next().is_some() {
+            folders.push(("Dunnock", "Boot", "Your boot files folder".into()));
+        }
+        folders
+    }
+
+    /// Leave paths blank until the user chooses each local folder.
+    #[cfg(any(feature = "gui", test))]
+    pub fn add_volume_rows(&self, rows: &mut Vec<ShareRow>) {
+        for (server, name, _) in self.volume_folders() {
+            let key = format!("{server}:{name}");
+            if !rows.iter().any(|r| r.key().eq_ignore_ascii_case(&key)) {
+                rows.push(ShareRow { on: true, server: server.into(), name: name.into(), dir: String::new() });
+            }
+        }
     }
 
     pub fn rows(&self) -> Vec<String> {
@@ -73,35 +147,6 @@ pub fn boot_rows(cfg: &Config) -> Vec<String> {
     for_model(cfg.model).find(|p| p.id == id).map(|p| p.rows()).unwrap_or_default()
 }
 
-fn mirror_roots<'a>(o: &Options, shares: &'a [Share]) -> impl Iterator<Item = PathBuf> + 'a {
-    let explicit = o.get("localnet.archive_dir").filter(|s| !s.is_empty()).map(PathBuf::from);
-    // A volume selected under <mirror>/<server>/<volume> also identifies
-    // the mirror. Only look for known dependencies with a manifest.
-    explicit.into_iter().chain(shares.iter().filter_map(|sh| {
-        sh.dir.join("MANIFEST.tsv").is_file().then_some(sh.dir.parent()?.parent()?.to_owned())
-    }))
-}
-
-pub(super) fn boot_shares(o: &Options, shares: &[Share]) -> Vec<Share> {
-    let mut volumes = shares.to_vec();
-    for root in mirror_roots(o, shares) {
-        for (server, volume) in [
-            ("_CD8_", "dorado"), ("_CD8_", "portola"), ("Indigo", "PupGateway"),
-            ("Indigo", "daybreak"), ("IO", "Murray"), ("Cyan", "D0"),
-            ("Cyan", "Cedar6.1"), ("eris", "Lisp"),
-        ] {
-            if volumes.iter().any(|v| v.server.eq_ignore_ascii_case(server) && v.volume.eq_ignore_ascii_case(volume)) {
-                continue;
-            }
-            let dir = root.join(server).join(volume);
-            if dir.join("MANIFEST.tsv").is_file() {
-                volumes.push(Share { server: server.into(), volume: volume.into(), dir });
-            }
-        }
-    }
-    volumes
-}
-
 /// Power-on images and the SA4000 preparation file are needed even with
 /// Ethernet disconnected. A manually selected boot folder can supply them.
 pub(crate) fn startup_file(cfg: &Config, name: &str) -> io::Result<PathBuf> {
@@ -116,7 +161,7 @@ pub(crate) fn startup_file(cfg: &Config, name: &str) -> io::Result<PathBuf> {
         }
     }
     let services = Services::from_options(&cfg.options);
-    let store = FileStore::new(services.boot_shares);
+    let store = FileStore::new(services.shares);
     let file = format!("{folder}{name}");
     BootFile::resolve(&file, &store).ok_or_else(|| {
         // Previously the GUI saved only the rows, without a preset id.
@@ -132,20 +177,9 @@ pub(crate) fn startup_file(cfg: &Config, name: &str) -> io::Result<PathBuf> {
         } else {
             preset
         };
-        let root = mirror_roots(&cfg.options, &services.shares).next();
-        let (output, hint) = match root {
-            Some(path) => {
-                let escaped = if cfg!(windows) {
-                    path.to_string_lossy().replace('\'', "''")
-                } else {
-                    path.to_string_lossy().replace('\'', "'\\''")
-                };
-                (format!("'{escaped}'"), "Then start the machine again.")
-            }
-            None => ("archive".into(), "Then choose the archive folder under System → PARC archive."),
-        };
+        let volume = if cfg.model == Model::Dolphin { "Cyan/D0" } else { "_CD8_/dorado" };
         io::Error::new(io::ErrorKind::NotFound, format!(
-            "Missing {file}. Run this from the Dunnock source folder.\npython3 scripts/parc-mirror.py -o {output} --preset {preset}\n{hint}"
+            "Missing {file}. Run this from the Dunnock source folder.\npython3 scripts/parc-mirror.py -o archive --preset {preset}\nUnder Connectivity → Pup File server, expand the download instructions for the volume list. Add archive/{volume} and check On."
         ))
     })
 }
@@ -155,7 +189,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dorado_power_on_finds_sibling_volume_without_system_root_or_ftp() {
+    fn dorado_power_on_uses_the_explicit_volume_even_when_ftp_is_off() {
         let root = std::env::temp_dir().join(format!("dunnock-mirror-{}", std::process::id()));
         let cedar = root.join("Cyan/Cedar6.1");
         let dorado = root.join("_CD8_/dorado");
@@ -170,13 +204,19 @@ mod tests {
         crate::localnet::services::set_share_rows(&mut cfg.options, &[crate::localnet::services::ShareRow {
             on: true, server: "Cyan".into(), name: "Cedar6.1".into(), dir: cedar.display().to_string(),
         }]);
+        assert!(startup_file(&cfg, "Bootstrap.mb").is_err());
+        crate::localnet::services::set_share_rows(&mut cfg.options, &[crate::localnet::services::ShareRow {
+            on: true, server: "_CD8_".into(), name: "dorado".into(), dir: dorado.display().to_string(),
+        }]);
         assert_eq!(startup_file(&cfg, "Bootstrap.mb").unwrap(), path);
-        assert_eq!(Services::from_options(&cfg.options).shares.len(), 1);
         let cedar_rows = for_model(Model::Dorado).find(|p| p.id == "1132-cedar61").unwrap().rows();
         crate::localnet::services::set_boot_rows(&mut cfg.options, &cedar_rows);
         let message = startup_file(&cfg, "Initial.mb").unwrap_err().to_string();
         assert!(message.contains("--preset 1132-cedar61"));
-        assert!(message.contains(root.to_str().unwrap()));
+        assert!(message.contains("archive/_CD8_/dorado"));
+        cfg.options.insert("localnet.file_share.1.on".into(), "false".into());
+        let error = startup_file(&cfg, "Bootstrap.mb").unwrap_err();
+        assert!(error.to_string().contains("Pup File server"));
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -193,6 +233,53 @@ mod tests {
         assert_eq!(&rows[..2], ["pup 10 my.boot", "pup 777 extra.boot"]);
         assert_eq!(rows.iter().filter(|r| r.starts_with("pup 10 ")).count(), 1);
         assert!(rows.iter().any(|r| r.starts_with("pup 3110 [Cyan]")));
+    }
+
+    #[test]
+    fn adding_volumes_preserves_existing_folders_and_disabled_rows() {
+        let mut rows = vec![
+            ShareRow { on: false, server: "cyan".into(), name: "cedar6.1".into(), dir: "/existing".into() },
+            ShareRow { on: true, server: "Ivy".into(), name: "Notes".into(), dir: "/notes".into() },
+        ];
+        let before = rows.clone();
+        let cedar = for_model(Model::Dorado).find(|p| p.id == "1132-cedar61").unwrap();
+        cedar.add_volume_rows(&mut rows);
+        cedar.add_volume_rows(&mut rows);
+        assert_eq!(&rows[..2], &before);
+        assert_eq!(rows.len(), 9);
+        assert!(rows[2..].iter().all(|r| r.on && r.dir.is_empty()));
+        let mut opts = super::super::services::Options::new();
+        super::super::services::set_share_rows(&mut opts, &rows);
+        assert_eq!(Services::from_options(&opts).shares.len(), 1);
+    }
+
+    #[test]
+    fn download_instructions_cover_each_machines_boot_and_install_volumes() {
+        for model in Model::ALL {
+            for preset in for_model(model) {
+                let volumes = preset.mirror_volumes();
+                assert_eq!(volumes.is_empty(), preset.mirror_command().is_none());
+                let folders = preset.volume_folders();
+                assert!(!folders.is_empty());
+                assert_eq!(folders.iter().any(|(_, name, _)| *name == "Boot"), preset.own_media().next().is_some());
+                for (server, volume) in &volumes {
+                    assert_eq!(volumes.iter().filter(|v| **v == (*server, *volume)).count(), 1);
+                }
+                if matches!(model, Model::Dorado | Model::Alto | Model::Dolphin) {
+                    assert!(volumes.contains(&("Indigo", "PupGateway")));
+                }
+                if model == Model::Dorado {
+                    assert!(volumes.contains(&("_CD8_", "dorado")));
+                }
+            }
+        }
+        let cedar = for_model(Model::Dorado).find(|p| p.id == "1132-cedar61").unwrap();
+        assert_eq!(cedar.mirror_command().unwrap(),
+            "python3 parc-mirror.py -o archive --preset 1132-cedar61 cyan/cedar6.1 cyan/cedarchest6.1 cyan/cedarfonts");
+        assert_eq!(cedar.mirror_volumes(), [
+            ("Cyan", "Cedar6.1"), ("IO", "Murray"), ("_CD8_", "dorado"),
+            ("Indigo", "PupGateway"), ("Cyan", "CedarChest6.1"), ("Cyan", "CedarFonts"),
+        ]);
     }
 
     #[test]
