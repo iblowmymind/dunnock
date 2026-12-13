@@ -400,6 +400,7 @@ impl Settings {
         let mut dispm = get(opts, "dispm", "false");
         let mut monitor = get(opts, "monitor", "alto");
         let mut keys = get(opts, "boot_keys", "").trim().to_ascii_uppercase();
+        let mut pkey = get(opts, "partition_key", "").trim().to_string();
         widgets::card(ui, "Processor", |ui| {
             widgets::form(ui, "d1sys", |ui| {
                 widgets::row(ui, "Memory", |ui| {
@@ -428,7 +429,23 @@ impl Settings {
                     });
                 });
             });
-            widgets::hint(ui, "Keys held down when the machine is switched on or reset; Initial reads them and boots that microcode from the Ethernet. With none held it boots the microcode in the disk's Initial region, if the disk has one, else Alto/Mesa from the Ethernet. Ethernet boots need a boot server on the wire (Connectivity).");
+            widgets::form(ui, "d1partkey", |ui| {
+                widgets::row(ui, "Partition key", |ui| {
+                    let label = |k: &str| -> String {
+                        match crate::machine::dorado::system::PARTITION_KEYS.iter().find(|p| p.0 == k) {
+                            Some((k, n)) => format!("{k} (partition {n})"),
+                            None => "None (the emulator's default)".to_string(),
+                        }
+                    };
+                    egui::ComboBox::from_id_salt("d1pkey").width(240.0).selected_text(label(&pkey)).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut pkey, String::new(), label(""));
+                        for (k, _) in crate::machine::dorado::system::PARTITION_KEYS {
+                            ui.selectable_value(&mut pkey, k.to_string(), label(k));
+                        }
+                    });
+                });
+            });
+            widgets::hint(ui, "Keys held down when the machine is switched on or reset; Initial reads them and boots that microcode from the Ethernet. With none held it boots the microcode in the disk's Initial region, if the disk has one, else Alto/Mesa from the Ethernet. Ethernet boots need a boot server on the wire (Connectivity). A partition key is held a moment longer, for the Alto emulator's disk boot: AltoMesaDorado and DoradoLispMC take 1 to 9, the 1981 Smalltalk microcode only 1 to 5.");
         });
         widgets::card(ui, "Display", |ui| {
             widgets::form(ui, "d1disp", |ui| {
@@ -451,6 +468,7 @@ impl Settings {
         opts.insert("dorado.dispm".into(), dispm);
         opts.insert("dorado.monitor".into(), monitor);
         opts.insert("dorado.boot_keys".into(), keys);
+        opts.insert("dorado.partition_key".into(), pkey);
         opts.remove("dorado.microcode");
         opts.remove("dorado.start");
         opts.remove("dorado.boot");
@@ -462,6 +480,7 @@ impl Settings {
         let mut banks = get(opts, "memory_banks", "4");
         let mut ram = get(opts, "ram", "3k");
         let mut keys = get(opts, "boot_keys", "").trim().to_ascii_uppercase();
+        let mut pkey = get(opts, "partition_key", "").trim().to_string();
         widgets::card(ui, "Processor", |ui| {
             widgets::form(ui, "altosys", |ui| {
                 widgets::row(ui, "Memory", |ui| {
@@ -547,6 +566,22 @@ impl Settings {
             if matches!(model, Model::Daybreak | Model::Duke) {
                 widgets::divider(ui, style::GAP);
                 self.section_disk(ui, model == Model::Duke);
+            }
+            if model == Model::Dorado {
+                widgets::divider(ui, style::GAP);
+                let opts = &mut self.edit.options;
+                let mut part = opts.get("dorado.alto_partition").cloned().unwrap_or_else(|| "19".into());
+                widgets::form(ui, "d1part", |ui| {
+                    widgets::row(ui, "Alto pack goes in", |ui| {
+                        egui::ComboBox::from_id_salt("d1altopart").width(200.0).selected_text(format!("Partition {part}")).show_ui(ui, |ui| {
+                            for n in 1..=19 {
+                                ui.selectable_value(&mut part, n.to_string(), format!("Partition {n}"));
+                            }
+                        });
+                    });
+                });
+                widgets::hint(ui, "An Alto pack (.dsk or .bfs) chosen as the rigid disk is copied onto this Alto partition of a T-300 image beside it (.dorado). AltoMesaDorado and DoradoLispMC boot partition 19 unless a partition key is held; the 1981 Smalltalk microcode knows only partitions 1 to 5 and boots 5. Choosing another partition later copies the pack there too, if that partition is still empty.");
+                opts.insert("dorado.alto_partition".into(), part);
             }
         });
         if model.has_floppy() {

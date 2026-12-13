@@ -36,8 +36,9 @@ the folders in its table (`dorado.file_share.N.name` and
 without regard to case as on an IFS, and nothing else is looked up.
 
 An Alto pack (`.dsk` or `.bfs` CopyDisk dump) mounted as the hard disk is
-copied once into a T-300 image beside it (`<name>.dorado`), into Alto
-partition 19, the partition AEmu boots from by default. The mapping from
+copied once into a T-300 image beside it (`<name>.dorado`), into the Alto
+partition chosen in Storage (`dorado.alto_partition`, default 19, the
+partition AltoMesaDorado boots from by default). The mapping from
 Diablo addresses to Trident sectors is AltoDiabloDisk.mc's.
 
 ## Results
@@ -118,12 +119,16 @@ $B --ignored dorado_session --nocapture
 
 `SmalltalkDorado.eb` is DSemu (January 1981): the Alto emulator plus the
 Dorado Smalltalk-76 microcode, boot file 111. Hold S at power-on
-(`D1KEYS=S`) with the boot server on. Its Alto emulator predates the one in
-AltoMesaDorado and boots a lower default partition, so put the Alto pack in
-every partition (`D1ALTOPART=all`):
+(`D1KEYS=S`) with the boot server on. Its Alto emulator dates from the
+T-80 Dorados: it knows only Alto partitions 1 to 5 (digit keys 1-5 pick
+one) and boots partition 5 with no digit held, where AltoMesaDorado's
+later emulator boots 19 and also takes 6-9 for 16-19 (AEm0.mc 154-193).
+So copy the pack onto partition 5 (Settings > Storage, "Alto pack goes
+in", or `D1PART=5`), or hold a digit for the partition it is on
+(Settings > System, "Partition key", or `D1KEYS="S 3"`):
 
 ```
-D1CTL=<dir> D1DISK=xmsmall.dsk D1ALTOPART=all D1KEYS=S \
+D1CTL=<dir> D1DISK=xmsmall.dsk D1PART=5 D1KEYS=S \
 $B --ignored dorado_session --nocapture
 # then: type Bootfrom xmsmall.boot|
 ```

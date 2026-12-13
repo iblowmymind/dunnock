@@ -144,6 +144,9 @@ fn dorado_session() {
     if let Ok(k) = std::env::var("D1KEYS") {
         cfg.options.insert("dorado.boot_keys".into(), k);
     }
+    if let Ok(n) = std::env::var("D1PART") {
+        cfg.options.insert("dorado.alto_partition".into(), n);
+    }
     if let Ok(mw) = std::env::var("D1MW") {
         cfg.options.insert("dorado.memory_mw".into(), mw);
     }

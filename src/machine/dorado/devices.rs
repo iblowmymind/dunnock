@@ -21,7 +21,7 @@ pub fn attach(cpu: &mut Cpu, cfg: &Config) -> std::io::Result<()> {
     let dc = DisplayConfig { dispm: o("dispm", "false") == "true", lf_monitor: o("monitor", "alto") == "lf" };
     cpu.io.push(Box::new(Display::with_config(dc)));
     let drive = match &cfg.hard_disk {
-        Some(p) => Some(open_drive(p).map_err(|e| std::io::Error::other(format!("{}: {e}", p.display())))?),
+        Some(p) => Some(open_drive(p, o("alto_partition", "19").trim().parse().unwrap_or(19)).map_err(|e| std::io::Error::other(format!("{}: {e}", p.display())))?),
         None => None,
     };
     let mut dc = DiskController::new();
@@ -32,28 +32,41 @@ pub fn attach(cpu: &mut Cpu, cfg: &Config) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Open a Trident image; an Alto Diablo pack (.dsk/.bfs) is imported into a
-/// T-300 image beside it (`<name>.dorado`, created on first use), as the
-/// highest Alto partition (19), which AEmu boots from by default (AEm0.mc
-/// 155-156, AltoDiabloDisk.mc 96), mapped the way AltoDiabloDisk.mc does.
-fn open_drive(p: &Path) -> Result<DiskDrive, String> {
+/// Open a Trident image; an Alto Diablo pack (.dsk/.bfs) is copied into a
+/// T-300 image beside it (`<name>.dorado`, created on first use) as Alto
+/// partition `partition` (dorado.alto_partition, default 19), mapped the
+/// way AltoDiabloDisk.mc does, as CopyDisk onto that partition would.
+/// AltoMesaDorado boots partition 19 by default (AEm0.mc 155-156,
+/// AltoDiabloDisk.mc 96); the 1981 DSemu in SmalltalkDorado.eb knows only
+/// partitions 1-5 and boots 5 unless a digit key picks another.  An image
+/// made earlier gets the pack copied into a newly chosen partition if that
+/// partition is still empty; nothing already on the disk is overwritten.
+fn open_drive(p: &Path, partition: u16) -> Result<DiskDrive, String> {
     let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     if ext != "dsk" && ext != "bfs" && ext != "diablo" {
         return DiskDrive::load(p);
     }
     let img = p.with_extension("dorado");
+    let top = DriveKind::T300.heads() as u16;
+    let partition = partition.clamp(1, top);
     let edits = ["D1ALTODEL", "D1ALTOADD", "D1ALTOVMEM", "D1ALTOLS", "D1ALTODISKS", "D1ALTOPART"].iter().any(|v| std::env::var_os(v).is_some());
+    let read_pack = || -> Result<AltoPack, String> {
+        let bytes = std::fs::read(p).map_err(|e| e.to_string())?;
+        AltoPack::parse(&bytes)
+    };
     if img.exists() && !edits {
-        return DiskDrive::load(&img);
+        let mut d = DiskDrive::load(&img)?;
+        if d.get_diablo_page(partition, 0, (0, 0, 0)).iter().all(|&w| w == 0) {
+            d.import_diablo(partition, 0, &read_pack()?)?;
+            d.flush()?;
+        }
+        return Ok(d);
     }
-    let bytes = std::fs::read(p).map_err(|e| e.to_string())?;
-    let mut pack = AltoPack::parse(&bytes)?;
+    let mut pack = read_pack()?;
     edit_pack(&mut pack)?;
     let mut d = DiskDrive::create(&img, DriveKind::T300)?;
-    // D1ALTOPART=all puts the pack in every partition (older Alto
-    // emulators, e.g. 1981 DSemu, boot a lower default partition), or
-    // D1ALTOPART=<n> in partition n only.
-    let top = DriveKind::T300.heads() as u16;
+    // Debugging aid: D1ALTOPART=all puts the pack in every partition,
+    // D1ALTOPART=<n> in partition n.
     match std::env::var("D1ALTOPART").ok().as_deref() {
         Some("all") => {
             for part in 1..=top {
@@ -64,7 +77,7 @@ fn open_drive(p: &Path) -> Result<DiskDrive, String> {
             d.import_diablo(n.parse::<u16>().map_err(|e| e.to_string())?.clamp(1, top), 0, &pack)?;
         }
         None => {
-            d.import_diablo(top, 0, &pack)?;
+            d.import_diablo(partition, 0, &pack)?;
         }
     }
     d.flush()?;

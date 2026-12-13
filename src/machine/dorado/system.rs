@@ -53,6 +53,16 @@ const PUSH_WAIT_NS: u64 = 1_500_000_000;
 /// has handed over to the loaded microcode before then (it reads the keys
 /// about 100 ms after it starts the terminal).
 const KEY_HOLD_NS: u64 = 3_000_000_000;
+/// A partition key (1-9) stays down this long after the handover: the
+/// Alto emulator reads the keyboard for it at least 100 ms into its own
+/// boot (AEm0.mc ABoot, 158-166), as on a machine whose user keeps the
+/// digit held until the disk starts.
+const PARTITION_HOLD_NS: u64 = 1_000_000_000;
+
+/// The Alto emulator's partition keys (AEm0.mc 180-193): 1-5 select
+/// partitions 1-5, 6-9 partitions 16-19.  (key, partition)
+pub const PARTITION_KEYS: [(&str, u16); 9] =
+    [("1", 1), ("2", 2), ("3", 3), ("4", 4), ("5", 5), ("6", 16), ("7", 17), ("8", 18), ("9", 19)];
 
 fn boot_key(k: &str) -> Option<Key> {
     Some(match k {
@@ -61,8 +71,21 @@ fn boot_key(k: &str) -> Option<Key> {
         "L" => Key::L,
         "C" => Key::C,
         "T" => Key::T,
+        "1" => Key::Num1,
+        "2" => Key::Num2,
+        "3" => Key::Num3,
+        "4" => Key::Num4,
+        "5" => Key::Num5,
+        "6" => Key::Num6,
+        "7" => Key::Num7,
+        "8" => Key::Num8,
+        "9" => Key::Num9,
         _ => return None,
     })
+}
+
+fn is_digit(k: Key) -> bool {
+    matches!(k, Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 | Key::Num5 | Key::Num6 | Key::Num7 | Key::Num8 | Key::Num9)
 }
 
 /// What the baseboard loads at a CoolBoot: Bootstrap and Initial, and the
@@ -81,6 +104,8 @@ pub struct Dorado {
     /// Keys held for Initial, and when to let them go.
     held: Vec<Key>,
     release_at: u64,
+    /// Initial has handed over since the keys went down.
+    handed_over: bool,
     manifold_seen: u64,
     /// Boot button: pushes counted, whether it is down, last release.
     pushes: u32,
@@ -110,8 +135,10 @@ impl Dorado {
             mb::parse(&read(&p)?).map_err(|e| bad(&p, e))
         };
         // dorado.boot_keys: keys held down at power-on ("M", "S", ...;
-        // empty for none).
-        let keys = opt(cfg, "boot_keys", "").split([' ', ',']).filter_map(boot_key).collect();
+        // empty for none); dorado.partition_key: a digit held with them
+        // for the Alto emulator's disk boot.
+        let mut keys: Vec<Key> = opt(cfg, "boot_keys", "").split([' ', ',']).filter_map(boot_key).collect();
+        keys.extend(boot_key(opt(cfg, "partition_key", "").trim()).filter(|k| is_digit(*k)));
         let boot = Boot { bootstrap: load("Bootstrap.mb")?, initial: load("Initial.mb")?, keys };
         let mw: usize = opt(cfg, "memory_mw", "1").parse().unwrap_or(1).clamp(1, 4);
         let cpu = Cpu::new(mw << 20);
@@ -122,6 +149,7 @@ impl Dorado {
             now_ns: 0,
             held: Vec::new(),
             release_at: 0,
+            handed_over: false,
             manifold_seen: 0,
             pushes: 0,
             button_down: false,
@@ -171,24 +199,40 @@ impl Dorado {
                 self.release_at = self.now_ns + KEY_HOLD_NS;
                 self.last_boot = if k.is_empty() { "Initial".into() } else { format!("Initial, keys held: {k:?}") };
                 self.held = k;
+                self.handed_over = false;
                 self.cpu.start(INITIAL_DEBUG);
             }
         }
     }
 
-    fn release_keys(&mut self) {
+    /// Let go of the held keys; at the handover (`all` false) only the
+    /// letters, leaving a partition digit down a little longer.
+    fn release_keys(&mut self, all: bool) {
         let held = std::mem::take(&mut self.held);
+        let (go, keep): (Vec<Key>, Vec<Key>) = held.into_iter().partition(|k| all || !is_digit(*k));
+        if std::env::var_os("D1DISKLOG").is_some() {
+            eprintln!("keys up at {} ms: {go:?} (pc {:o})", self.now_ns / 1_000_000, self.cpu.pc);
+        }
         if let Some(disp) = super::devices::display(&mut self.cpu) {
-            for k in held {
+            for k in go {
                 disp.key(k, false);
             }
         }
+        if !keep.is_empty() {
+            self.release_at = self.now_ns + PARTITION_HOLD_NS;
+        }
+        self.held = keep;
     }
 
     /// Baseboard housekeeping between slices of processor time.
     fn baseboard(&mut self) {
-        if !self.held.is_empty() && (self.now_ns >= self.release_at || (self.cpu.ctask == 0 && self.cpu.pc < 0o6000)) {
-            self.release_keys();
+        if !self.held.is_empty() {
+            if self.now_ns >= self.release_at {
+                self.release_keys(true);
+            } else if !self.handed_over && self.cpu.ctask == 0 && self.cpu.pc < 0o6000 {
+                self.handed_over = true;
+                self.release_keys(false);
+            }
         }
         if self.cpu.manifold_ops != self.manifold_seen {
             let n = (self.cpu.manifold_ops - self.manifold_seen).min(self.cpu.manifold.len() as u64) as usize;
@@ -298,7 +342,7 @@ impl Machine for Dorado {
         format!("task {} pc {:04o}{h}", self.cpu.ctask, self.cpu.pc)
     }
     fn reset(&mut self) {
-        self.release_keys();
+        self.release_keys(true);
         self.cool_boot(true);
     }
 }

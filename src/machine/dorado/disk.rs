@@ -921,6 +921,9 @@ impl DiskController {
         };
         self.active = true;
         self.transfers += 1;
+        if std::env::var_os("D1DISKLOG").is_some() {
+            eprintln!("disk xfer at {} ms {} drive {:?} cyl {} head {} sector {}", t0 / 1_000_000, self.transfers, drive, cyl, head, sector);
+        }
         self.xfer = Some(Transfer { acts, pos: 0, drive, cyl, head, sector, rd: Vec::new(), wr: Vec::new(), inhibit: false });
     }
 
