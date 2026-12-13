@@ -161,3 +161,23 @@ BDispatch and BigBDispatch load Link from B (HM 1893-1895). Where the two
 disagree and the Hardware Manual sides with Dunnock (StkError holds, FF
 A-source ORed onto the shifter output, FF 266 reading the adjusted StkP),
 Dunnock's behaviour was kept.
+
+The second pass covered the I/O devices and the memory model:
+
+- **Register maps agree.** Display TIOAs 0370-0377, disk 010-014, Ethernet
+  015/016, the task numbers, and every Ethernet control and status bit match.
+  The disk muffler decode (KSTATE, KSTAT, KRAM, KTAG) matches bit for bit.
+  The reference reports a check-compare failure through ReadDataErr (031);
+  Dunnock already does the same.
+- **Where Dunnock follows the hardware more closely than the reference,
+  Dunnock's version was kept:**
+  - DispM terminal registers 0360-0367 drive a separate terminal controller
+    (the reference folds them onto the DispY registers).
+  - Memory references hold the processor for cache-hit and miss timing.
+  - The cache picks its victim with Victim/NextV, not true LRU.
+  - Mcr is decoded bit by bit.
+  - TaskingOn takes effect two cycles later.
+  - Pipe4 polarity is taken from the fault microcode.
+  - The display, disk and Ethernet wake their tasks from modelled timing,
+    not fixed cycle intervals.
+- No new discrepancies needed fixing.
