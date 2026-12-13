@@ -522,7 +522,8 @@ const NS: u16 = 0o3000;
 const IDP_PEX: u16 = 4;
 /// The packet type Pilot 10 (Othello 10.0) gives its time requests: a
 /// Packet Exchange of client type 1 with no request body, from before
-/// the Packet Exchange type was fixed at 4.
+/// the Packet Exchange type was fixed at 4.  The answer carries
+/// TimeServerFormatOld.TimeFormat (cyan PupGateway sources).
 const IDP_OLD_PEX: u16 = 0o173;
 const NS_TIME_SOCKET: u16 = 8;
 /// Routing Information Protocol: IDP packet type 1 to socket 1.  Pilot
@@ -729,10 +730,18 @@ impl BootServer {
         r.extend_from_slice(&f[5..7]); // the net it addressed
         r.extend_from_slice(&NS_HOST);
         r.push(NS_TIME_SOCKET);
-        r.extend_from_slice(&[f[17], f[18], PEX_CLIENT_TIME]);
-        // Version 2, response; time; zone west 0:00; no daylight saving;
-        // tolerance 10 ms.
-        r.extend_from_slice(&[2, 2, (t >> 16) as u16, t as u16, 0, 0, 0, 0, 0, 1, 0, 10]);
+        // The old exchange's third word is request (1) / response (2).
+        r.extend_from_slice(&[f[17], f[18], if old { 2 } else { PEX_CLIENT_TIME }]);
+        if old {
+            // TimeServerFormatOld (PupGateway, 1982): time, then zone
+            // (west, hours 0, minutes 0), DST start and end (none), three
+            // spare words.
+            r.extend_from_slice(&[(t >> 16) as u16, t as u16, 0, 0, 0, 0, 0, 0]);
+        } else {
+            // Version 2, response; time; zone west 0:00; no daylight
+            // saving; tolerance 10 ms.
+            r.extend_from_slice(&[2, 2, (t >> 16) as u16, t as u16, 0, 0, 0, 0, 0, 1, 0, 10]);
+        }
         r[3] = ((r.len() - 2) * 2) as u16;
         self.log.push(format!("time request from {from:o}"));
         self.pending.push_back((now + 2_000_000, r, false));

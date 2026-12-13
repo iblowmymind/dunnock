@@ -657,6 +657,8 @@ mod trace_tests {
         // D0CTL=<dir>: a persistent session.  Runs until told to quit,
         // taking commands from <dir>/cmd (one per line; the file is removed
         // once read): "type <text>", "key <name> down|up", "shot <png>",
+        // "mouse <dx> <dy>", "click|press|release l|m|r" (a click holds the
+        // button 150 ms),
         // "save" (write the disk), "state" (the disk's position), "mesa on|off" (trace Mesa
         // opcodes to stderr), "mesa mp <n>" (trace from when the MP shows n), "quit".  Each command done is appended
         // to <dir>/log; <dir>/status holds the emulated time and MP.
@@ -676,6 +678,7 @@ mod trace_tests {
         });
         // D0TYPE=<ms>:<text>: type text (| for Return, ^X for Ctrl-X) from that emulated time.
         let mut typing: std::collections::VecDeque<(u64, crate::input::Key, bool)> = Default::default();
+        let mut clicks: std::collections::VecDeque<(u64, crate::input::MouseButton)> = Default::default();
         // Several "<ms>:<text>" may be given, separated by ";".
         for spec in std::env::var("D0TYPE").unwrap_or_default().split(';').filter(|s| !s.is_empty()) {
             let (ms, text) = spec.split_once(':').unwrap();
@@ -817,6 +820,35 @@ mod trace_tests {
                                 }
                                 None => "bad key".into(),
                             },
+                            "mouse" => match arg.split_once(' ').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) {
+                                Some((dx, dy)) => {
+                                    d.mouse_move(dx, dy);
+                                    "ok".into()
+                                }
+                                None => "bad move".into(),
+                            },
+                            "click" | "press" | "release" => {
+                                let b = match arg {
+                                    "l" => Some(crate::input::MouseButton::Left),
+                                    "m" => Some(crate::input::MouseButton::Middle),
+                                    "r" => Some(crate::input::MouseButton::Right),
+                                    _ => None,
+                                };
+                                match b {
+                                    Some(b) => {
+                                        if cmd != "release" {
+                                            d.mouse_button(b, true);
+                                        }
+                                        if cmd == "click" {
+                                            clicks.push_back((d.now_ns + 150_000_000, b));
+                                        } else if cmd == "release" {
+                                            d.mouse_button(b, false);
+                                        }
+                                        "ok".into()
+                                    }
+                                    None => "bad button".into(),
+                                }
+                            }
                             "shot" => std::fs::write(arg, d.framebuffer().to_png()).map_or_else(|e| e.to_string(), |_| "ok".into()),
                             "save" => {
                                 let r: Vec<String> = d.bus.boards.iter_mut().filter_map(|b| b.flush().err().map(|e| e.to_string())).collect();
@@ -848,6 +880,11 @@ mod trace_tests {
                 if k % (65_536 * 16) == 0 {
                     let _ = std::fs::write(dir.join("status"), format!("{} ms MP {} typing {}\n", d.now_ns / 1_000_000, d.cpu.mpanel, typing.len()));
                 }
+            }
+            while clicks.front().is_some_and(|e| e.0 <= d.now_ns) {
+                use crate::machine::Machine;
+                let (_, b) = clicks.pop_front().unwrap();
+                d.mouse_button(b, false);
             }
             while typing.front().is_some_and(|e| e.0 <= d.now_ns) {
                 use crate::machine::Machine;
