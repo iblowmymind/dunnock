@@ -294,8 +294,6 @@ pub struct Settings {
     /// Keyboard-boot selection, as KB0 (0 bits = keys down), or None for
     /// the default boot of the initial microcode.
     pub boot_keys: Option<u16>,
-    /// Host directory shared by the Pup FTP server on the Ethernet.
-    pub file_server_dir: Option<std::path::PathBuf>,
 }
 
 /// Keyboard boot selections decoded by Initial (Initial.mc): name, keys
@@ -354,13 +352,7 @@ impl Settings {
                     .ok_or("dolphin.boot must be default, alto-disk, alto-disk-2, pilot-disk, alto-ether, pilot-ether, alphamesa-ether or storage-test")?,
             ),
         };
-        let file_server_dir = cfg
-            .options
-            .get("dolphin.file_server_dir")
-            .map(|v| v.trim())
-            .filter(|v| !v.is_empty())
-            .map(std::path::PathBuf::from);
-        Ok(Settings { storage_boards, card_kwords, crystal_mhz, terminal, boot_keys, file_server_dir })
+        Ok(Settings { storage_boards, card_kwords, crystal_mhz, terminal, boot_keys })
     }
 }
 
@@ -376,15 +368,15 @@ pub fn load_boot_rom(dir: &std::path::Path) -> io::Result<Vec<u64>> {
 /// The standard board complement: a 3 Mb Ethernet with a boot server and a
 /// UTVFC display/keyboard controller.
 pub fn default_boards(rom_dir: &std::path::Path) -> Vec<Box<dyn Controller>> {
-    boards_with_disk(rom_dir, None, None)
+    boards_with_disk(rom_dir, None, Vec::new())
 }
 
 /// The standard boards plus an RDC, with `disk` mounted as drive 0.
-/// `files`, if given, is shared by the Pup FTP server.
-pub fn boards_with_disk(rom_dir: &std::path::Path, disk: Option<rdc::Sa4000>, files: Option<std::path::PathBuf>) -> Vec<Box<dyn Controller>> {
+/// `files`, if any, are published by the Pup FTP server.
+pub fn boards_with_disk(rom_dir: &std::path::Path, disk: Option<rdc::Sa4000>, files: Vec<pupftp::Share>) -> Vec<Box<dyn Controller>> {
     let mut server = ether3::BootServer::new(0o1, rom_dir.join("boot"));
-    if let Some(f) = files {
-        server = server.with_files(f);
+    if !files.is_empty() {
+        server = server.with_files(files);
     }
     let mut v: Vec<Box<dyn Controller>> =
         vec![Box::new(ether3::Ether3::new(0o100, Box::new(server))), Box::new(utvfc::Utvfc::new(utvfc::Terminal::Csl))];
@@ -758,7 +750,7 @@ mod trace_tests {
             }
             dk
         });
-        let mut d = super::Dolphin::with_parts(super::load_boot_rom(&dir).unwrap(), &cards, super::boards_with_disk(&dir, disk, std::env::var_os("D0FTPDIR").map(Into::into)));
+        let mut d = super::Dolphin::with_parts(super::load_boot_rom(&dir).unwrap(), &cards, super::boards_with_disk(&dir, disk, super::ether3::env_shares().unwrap_or_default()));
         // D0TERM=lf: the large-format monitor instead of the CSL one.
         if std::env::var("D0TERM").as_deref() == Ok("lf") {
             for b in d.bus.boards.iter_mut() {

@@ -50,9 +50,10 @@ enum Pick {
     RigidNew(&'static str),
     Floppy,
     Eeprom,
-    /// The folder a machine's Pup File server serves (the machine's option
-    /// prefix, e.g. "dorado").
-    FtpDir(&'static str),
+    /// A folder for a machine's Pup File server (the machine's option
+    /// prefix, e.g. "dorado"): for the share in that row of its table, or
+    /// a new share at the end (usize::MAX).
+    FtpDir(&'static str, usize),
 }
 
 /// How the window was left this frame.
@@ -76,6 +77,8 @@ pub struct Settings {
     /// Where new disks are made (the machine's own `disks` folder).
     disk_dir: PathBuf,
     error: Option<String>,
+    /// The selected row of the Pup File server's table.
+    share_sel: Option<usize>,
 }
 
 impl Settings {
@@ -91,6 +94,7 @@ impl Settings {
             pick: None,
             disk_dir,
             error: None,
+            share_sel: None,
         }
     }
 
@@ -199,8 +203,23 @@ impl Settings {
             },
             Pick::Floppy => self.edit.floppy = Some(path),
             Pick::Eeprom => self.edit.eeprom = Some(path),
-            Pick::FtpDir(m) => {
-                self.edit.options.insert(format!("{m}.file_server_dir"), path.display().to_string());
+            Pick::FtpDir(m, row) => {
+                use crate::machine::dolphin::{ether3, pupftp::Share};
+                let mut rows = ether3::share_rows(&self.edit.options, m);
+                let dir = path.display().to_string();
+                match rows.get_mut(row) {
+                    Some(r) => {
+                        if r.0.trim().is_empty() {
+                            r.0 = Share::default_name(&path);
+                        }
+                        r.1 = dir;
+                    }
+                    None => {
+                        rows.push((Share::default_name(&path), dir));
+                        self.share_sel = Some(rows.len() - 1);
+                    }
+                }
+                ether3::set_share_rows(&mut self.edit.options, m, &rows);
             }
         }
     }
@@ -213,9 +232,10 @@ impl Settings {
                 self.dialog = FileDialog::new().initial_directory(self.disk_dir.clone()).default_file_name("disk.rd");
                 self.dialog.save_file();
             }
-            Pick::FtpDir(m) => {
-                let cur = self.edit.options.get(&format!("{m}.file_server_dir")).map(PathBuf::from).filter(|p| p.is_dir());
-                let mut d = FileDialog::new().title("Folder for the Pup File server");
+            Pick::FtpDir(m, row) => {
+                let rows = crate::machine::dolphin::ether3::share_rows(&self.edit.options, m);
+                let cur = rows.get(row).or(rows.last()).map(|r| PathBuf::from(&r.1)).filter(|p| p.is_dir());
+                let mut d = FileDialog::new().title("Folder to share on the Pup File server");
                 if let Some(c) = cur {
                     d = d.initial_directory(c);
                 }
@@ -606,31 +626,85 @@ impl Settings {
             Some(_) => flag(opts, "file_server"),
             None => !dir.trim().is_empty(),
         };
-        let mut dir = dir;
-        let mut choose = false;
+        let mut rows = crate::machine::dolphin::ether3::share_rows(opts, m);
+        let mut sel = self.share_sel.filter(|&k| k < rows.len());
+        let mut pick: Option<usize> = None;
         widgets::card(ui, "Pup boot server", |ui| {
             ui.checkbox(&mut boot, "Answer Pup boot requests");
             widgets::hint(ui, "A built-in Pup host that answers microcode and boot-file requests from bundled boot files.");
         });
         widgets::card(ui, "Pup File server", |ui| {
-            ui.checkbox(&mut ftp, "Serve a folder over Pup FTP");
+            ui.checkbox(&mut ftp, "Share folders over Pup FTP");
             ui.add_enabled_ui(ftp, |ui| {
-                widgets::form(ui, &format!("{m}ftp"), |ui| {
-                    widgets::row(ui, "Directory", |ui| {
-                        ui.add(widgets::text_edit(&mut dir).desired_width(300.0));
-                        if ui.button("Choose…").clicked() {
-                            choose = true;
+                style::group_frame(ui.visuals()).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    if rows.is_empty() {
+                        widgets::quiet(ui, "No folders shared. Press + to add one.");
+                        return;
+                    }
+                    egui::Grid::new(format!("{m}shares")).num_columns(4).spacing([6., 4.]).show(ui, |ui| {
+                        ui.label("");
+                        widgets::quiet(ui, "Directory");
+                        widgets::quiet(ui, "Folder");
+                        ui.end_row();
+                        for (k, (name, dir)) in rows.iter_mut().enumerate() {
+                            if ui.selectable_label(sel == Some(k), format!("{}", k + 1)).clicked() {
+                                sel = Some(k);
+                            }
+                            let n = ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 2.;
+                                ui.label("<");
+                                let r = ui.add_sized([96., style::CONTROL], widgets::text_edit(name));
+                                ui.label(">");
+                                r
+                            });
+                            let d = ui.add_sized([230., style::CONTROL], widgets::text_edit(dir));
+                            let c = ui.button("Choose…");
+                            if c.clicked() {
+                                pick = Some(k);
+                            }
+                            if n.inner.gained_focus() || d.gained_focus() || c.clicked() {
+                                sel = Some(k);
+                            }
+                            ui.end_row();
                         }
                     });
                 });
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.;
+                    if ui.button(" + ").on_hover_text("Share a folder").clicked() {
+                        pick = Some(usize::MAX);
+                    }
+                    let minus = ui.add_enabled(sel.is_some(), egui::Button::new(" − ")).on_hover_text("Stop sharing the selected folder");
+                    if minus.clicked() {
+                        if let Some(k) = sel.take() {
+                            rows.remove(k);
+                        }
+                    }
+                });
             });
-            widgets::hint(ui, "A built-in Pup host that serves the selected folder on the Ethernet, e.g. {DUNNOCK}<LISP>LISP.SYSOUT");
+            let names: Vec<String> = rows.iter().map(|r| r.0.trim().to_ascii_lowercase()).collect();
+            for (k, n) in names.iter().enumerate() {
+                if n.is_empty() {
+                    continue;
+                }
+                if names[..k].contains(n) {
+                    widgets::warning(ui, &format!("Two folders are shared as <{}>: only the first is reachable.", rows[k].0.trim()));
+                } else if n.contains(['<', '>', '*', '!', ';', ' ']) {
+                    widgets::warning(ui, &format!("<{}>: a directory name cannot hold < > * ! ; or spaces.", rows[k].0.trim()));
+                }
+            }
+            widgets::hint(
+                ui,
+                "A built-in Pup host named Dunnock. Each folder is a directory of its own under the name given, and its subfolders keep their places: with /tmp/a shared as <TEST1>, /tmp/a/b/c.txt is {Dunnock}<TEST1>b>c.txt. Names match without regard to case, as on an IFS.",
+            );
         });
         opts.insert(format!("{m}.boot_server"), boot.to_string());
         opts.insert(format!("{m}.file_server"), ftp.to_string());
-        opts.insert(format!("{m}.file_server_dir"), dir);
-        if choose {
-            self.open(Pick::FtpDir(m));
+        crate::machine::dolphin::ether3::set_share_rows(opts, m, &rows);
+        self.share_sel = sel;
+        if let Some(row) = pick {
+            self.open(Pick::FtpDir(m, row));
         }
     }
 

@@ -378,7 +378,8 @@ mod tests {
     fn every_face_draws_the_keyboard_symbols() {
         let ctx = egui::Context::default();
         super::install(&ctx);
-        let _ = ctx.run_ui(Default::default(), |_| {});
+        // The first frame uploads the font atlas; drop that unapplied.
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
         for family in [
             egui::FontFamily::Proportional,
             egui::FontFamily::Monospace,

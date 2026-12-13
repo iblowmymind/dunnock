@@ -29,8 +29,11 @@ Ethernet boots need a boot server on the wire. Dunnock has one built in
 (the Pup boot server on the Connectivity page, `dorado.boot_server`); it is
 off unless switched on, and serves `roms/1132/boot` (110-114, the Alto boot
 files DMT (0) and NetExec (10), and `BootDirectory`). The Pup FTP file
-server (`dorado.file_server`, `dorado.file_server_dir`) is off unless
-switched on too.
+server (`dorado.file_server`) is off unless switched on too. It publishes
+the folders in its table (`dorado.file_share.N.name` and
+`dorado.file_share.N.dir`), each as a directory of the name given:
+`{Dunnock}<NAME>sub>file` is `folder/sub/file`, with names compared
+without regard to case as on an IFS, and nothing else is looked up.
 
 An Alto pack (`.dsk` or `.bfs` CopyDisk dump) mounted as the hard disk is
 copied once into a T-300 image beside it (`<name>.dorado`), into Alto
@@ -88,7 +91,7 @@ The switch is still occasionally caught at a bad moment (one Lyric run
 fell into Swat "Trap 77400"); starting the session again cures it.
 
 ```
-D1CTL=<dir> D1DISK=Mesa6.bfs D1MW=4 D1MONITOR=lf D0FTPDIR=<dir with LISP.SYSOUT> \
+D1CTL=<dir> D1DISK=Mesa6.bfs D1MW=4 D1MONITOR=lf D0FTPDIR=LISP=<dir with LISP.SYSOUT> \
 D1ALTODISKS=2 D1ALTOADD=Lisp.run,DoradoLispMC.eb D1ALTOVMEM=max \
 $B --ignored dorado_session --nocapture
 # then: loadmc DoradoLispMC.eb / type lisp {DUNNOCK}<LISP>LISP.SYSOUT|
@@ -161,7 +164,8 @@ debugging commands `pc`, `hist N`, `until PC RING`, `va ADDR`, `br N OFF`,
 microcode image into the control store and starts it). `boot` pushes the
 boot button. `D1KEYS` holds boot keys at power-on (M, S, L, C, T),
 `D1NOBOOTSERVER` leaves the built-in boot server off, `D1BOOTDIR` gives it
-another directory, `D0FTPDIR` turns the file server on for that folder.
+another directory, `D0FTPDIR` (`NAME=folder` entries, separated as in `PATH`) turns the file
+server on for those folders.
 
 ## Cross-check against alanswx/xerox-dorado
 

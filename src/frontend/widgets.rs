@@ -22,6 +22,10 @@ pub fn hint(ui: &mut egui::Ui, text: &str) {
     let color = style::secondary(ui.visuals());
     ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
 }
+/// A problem with what was entered, in the destructive colour.
+pub fn warning(ui: &mut egui::Ui, text: &str) {
+    ui.add(egui::Label::new(RichText::new(text).color(style::DESTRUCTIVE)).wrap());
+}
 /// A label or a note in the secondary text colour: quieter than a value,
 /// darker than a disabled control.
 pub fn quiet(ui: &mut egui::Ui, text: impl Into<RichText>) -> egui::Response {

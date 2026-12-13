@@ -470,22 +470,77 @@ impl Controller for Ether3 {
     }
 }
 
+/// The folders a machine's Pup File server shares, from its options:
+/// `<prefix>.file_share.<n>.name` and `<prefix>.file_share.<n>.dir` for
+/// n = 1, 2, ... (a share with no folder is skipped; one with no name is
+/// published under the folder's own).  An older configuration's single
+/// `<prefix>.file_server_dir` is one share named after its folder.
+pub fn shares_from_options(opts: &std::collections::BTreeMap<String, String>, prefix: &str) -> Vec<super::pupftp::Share> {
+    share_rows(opts, prefix)
+        .into_iter()
+        .filter(|(_, d)| !d.trim().is_empty())
+        .map(|(n, d)| super::pupftp::Share::new(&n, PathBuf::from(d.trim())))
+        .collect()
+}
+
+/// The File server's table as stored, rows with empty fields included
+/// (the settings window keeps a row being filled in).
+pub fn share_rows(opts: &std::collections::BTreeMap<String, String>, prefix: &str) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    for n in 1.. {
+        let name = opts.get(&format!("{prefix}.file_share.{n}.name"));
+        let dir = opts.get(&format!("{prefix}.file_share.{n}.dir"));
+        if name.is_none() && dir.is_none() {
+            break;
+        }
+        rows.push((name.cloned().unwrap_or_default(), dir.cloned().unwrap_or_default()));
+    }
+    if rows.is_empty() {
+        if let Some(d) = opts.get(&format!("{prefix}.file_server_dir")).filter(|d| !d.trim().is_empty()) {
+            rows.push((super::pupftp::Share::default_name(std::path::Path::new(d.trim())), d.clone()));
+        }
+    }
+    rows
+}
+
+/// Store the File server's table, replacing what was there (and an older
+/// configuration's single folder).
+pub fn set_share_rows(opts: &mut std::collections::BTreeMap<String, String>, prefix: &str, rows: &[(String, String)]) {
+    let head = format!("{prefix}.file_share.");
+    opts.retain(|k, _| !k.starts_with(&head) && *k != format!("{prefix}.file_server_dir"));
+    for (n, (name, dir)) in rows.iter().enumerate() {
+        opts.insert(format!("{head}{}.name", n + 1), name.clone());
+        opts.insert(format!("{head}{}.dir", n + 1), dir.clone());
+    }
+}
+
 /// The built-in Pup host's switches for a machine (`prefix` is "dolphin",
 /// "dorado" or "alto"): `<prefix>.boot_server` (true/false, default
-/// false) and `<prefix>.file_server` with `<prefix>.file_server_dir`
-/// (an older configuration with only a directory set has it on).
-/// D0FTPDIR shares a directory whatever the configuration says.
-pub fn servers_from_config(cfg: &crate::config::Config, prefix: &str) -> (bool, Option<PathBuf>) {
+/// false), and `<prefix>.file_server` with the shares above (an older
+/// configuration with only a folder set has it on).  D0FTPDIR, a list of
+/// `NAME=folder` (or bare folder) entries separated as in PATH, shares
+/// those whatever the configuration says.
+pub fn servers_from_config(cfg: &crate::config::Config, prefix: &str) -> (bool, Vec<super::pupftp::Share>) {
     let get = |k: &str| cfg.options.get(&format!("{prefix}.{k}")).map(|v| v.trim().to_string());
     let yes = |v: Option<String>| v.is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "on" | "yes" | "1"));
     let boot = yes(get("boot_server"));
-    let dir = get("file_server_dir").filter(|d| !d.is_empty());
+    let shares = shares_from_options(&cfg.options, prefix);
     let ftp_on = match get("file_server") {
         Some(v) => yes(Some(v)),
-        None => dir.is_some(),
+        None => get("file_server_dir").is_some_and(|d| !d.is_empty()),
     };
-    let files = std::env::var_os("D0FTPDIR").map(PathBuf::from).or(if ftp_on { dir.map(PathBuf::from) } else { None });
+    let files = match env_shares() {
+        Some(v) => v,
+        None if ftp_on => shares,
+        None => Vec::new(),
+    };
     (boot, files)
+}
+
+/// The shares D0FTPDIR names, if it is set.
+pub fn env_shares() -> Option<Vec<super::pupftp::Share>> {
+    let v = std::env::var_os("D0FTPDIR")?;
+    Some(std::env::split_paths(&v).filter_map(|p| super::pupftp::Share::parse(&p.to_string_lossy())).collect())
 }
 
 /// A Pup "MiscServices" boot server answering D0 microcode requests
@@ -610,14 +665,14 @@ impl BootServer {
     /// The built-in Pup host as configured: the boot service if `boot`,
     /// the Pup FTP server sharing `files` if given.  With neither, the
     /// host answers nothing, as on a wire with no servers.
-    pub fn configured(host: u8, dir: PathBuf, boot: bool, files: Option<PathBuf>) -> BootServer {
+    pub fn configured(host: u8, dir: PathBuf, boot: bool, files: Vec<super::pupftp::Share>) -> BootServer {
         let mut s = BootServer::new(host, dir);
         s.boot = boot;
         if !boot {
             s.bol = None;
         }
-        if let Some(f) = files {
-            s = s.with_files(f);
+        if !files.is_empty() {
+            s = s.with_files(files);
         }
         s
     }
@@ -637,9 +692,9 @@ impl BootServer {
         f
     }
 
-    /// Share `root` through the Pup FTP server.
-    pub fn with_files(mut self, root: PathBuf) -> BootServer {
-        self.ftp = Some(super::pupftp::FtpServer::new(self.host, root));
+    /// Publish `shares` through the Pup FTP server.
+    pub fn with_files(mut self, shares: Vec<super::pupftp::Share>) -> BootServer {
+        self.ftp = Some(super::pupftp::FtpServer::new(self.host, shares));
         self
     }
 

@@ -129,9 +129,44 @@ struct Conn {
     closed: bool,
 }
 
+/// A host folder the server publishes as one of its directories: `<name>`
+/// on the server is the folder itself, and `<name>sub>file` is the file
+/// `sub/file` in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Share {
+    pub name: String,
+    pub dir: PathBuf,
+}
+
+impl Share {
+    /// `NAME=folder`, or a bare folder published under its own name.
+    pub fn parse(spec: &str) -> Option<Share> {
+        let spec = spec.trim();
+        if spec.is_empty() {
+            return None;
+        }
+        match spec.split_once('=') {
+            Some((n, d)) if !n.contains(['/', '\\']) && !d.trim().is_empty() => Some(Share::new(n.trim(), PathBuf::from(d.trim()))),
+            _ => Some(Share::new("", PathBuf::from(spec))),
+        }
+    }
+
+    /// A share of `dir` named `name`, or after the folder when `name` is
+    /// empty.
+    pub fn new(name: &str, dir: PathBuf) -> Share {
+        let name = if name.trim().is_empty() { Share::default_name(&dir) } else { name.trim().to_string() };
+        Share { name, dir }
+    }
+
+    /// The name a folder is published under when none is given: its own.
+    pub fn default_name(dir: &Path) -> String {
+        dir.file_name().and_then(|n| n.to_str()).filter(|n| !n.is_empty()).unwrap_or("Files").to_string()
+    }
+}
+
 pub struct FtpServer {
     host: u8,
-    root: PathBuf,
+    shares: Vec<Share>,
     conn: Option<Conn>,
     next_socket: u16,
     out: VecDeque<(u64, Frame)>,
@@ -248,8 +283,8 @@ fn glob(pat: &str, name: &str) -> bool {
 }
 
 impl FtpServer {
-    pub fn new(host: u8, root: PathBuf) -> FtpServer {
-        FtpServer { host, root, conn: None, next_socket: 0o400, out: VecDeque::new(), wire_free: 0, log: Vec::new() }
+    pub fn new(host: u8, shares: Vec<Share>) -> FtpServer {
+        FtpServer { host, shares, conn: None, next_socket: 0o400, out: VecDeque::new(), wire_free: 0, log: Vec::new() }
     }
 
     fn frame(&self, dst: u8, dsock: [u16; 2], ssock: u16, ptype: u16, id: u32, data: &[u8]) -> Frame {
@@ -580,7 +615,8 @@ impl FtpServer {
             Phase::StoreData(path) => match cmd.mark {
                 M_YES => {
                     let data = std::mem::take(&mut self.conn.as_mut().unwrap().store);
-                    match std::fs::write(&path, &data) {
+                    let made = path.parent().map_or(Ok(()), std::fs::create_dir_all);
+                    match made.and_then(|()| std::fs::write(&path, &data)) {
                         Ok(()) => {
                             self.log.push(format!("ftp: stored {} ({} bytes)", path.display(), data.len()));
                             self.put_mark(M_YES, Some(0), b"Transfer complete");
@@ -612,8 +648,8 @@ impl FtpServer {
                 self.log.push(format!("ftp: {} {pl:?}", if cmd.mark == M_RETRIEVE { "retrieve" } else { "delete" }));
                 let found = self.lookup(&pl).into_iter().next();
                 match found {
-                    Some(p) => {
-                        let props = self.file_plist(&p);
+                    Some((k, p)) => {
+                        let props = self.file_plist(k, &p);
                         self.put_mark(M_HERE_IS_PLIST, None, &props);
                         self.put_mark(M_EOC, None, &[]);
                         self.conn.as_mut().unwrap().phase =
@@ -632,13 +668,13 @@ impl FtpServer {
                     self.put_mark(M_NO, Some(0o103), b"File not found");
                 } else if cmd.mark == M_NEW_ENUMERATE {
                     self.put_mark(M_HERE_IS_PLIST, None, &[]);
-                    for p in files {
-                        let props = self.file_plist(&p);
+                    for (k, p) in files {
+                        let props = self.file_plist(k, &p);
                         self.conn.as_mut().unwrap().tx.extend(props.iter().map(|&b| Item::Byte(b)));
                     }
                 } else {
-                    for p in files {
-                        let props = self.file_plist(&p);
+                    for (k, p) in files {
+                        let props = self.file_plist(k, &p);
                         self.put_mark(M_HERE_IS_PLIST, None, &props);
                     }
                 }
@@ -648,9 +684,9 @@ impl FtpServer {
                 let pl = parse_plist(&cmd.data);
                 self.log.push(format!("ftp: store {pl:?}"));
                 match self.store_path(&pl) {
-                    Some(p) => {
+                    Some((k, p)) => {
                         if cmd.mark == M_NEW_STORE {
-                            let mut props = self.name_props(&p);
+                            let mut props = self.name_props(k, &p);
                             props.push(("Type", prop(&pl, "type").unwrap_or("Binary").to_string()));
                             let pl = plist(&props);
                             self.put_mark(M_HERE_IS_PLIST, None, &pl);
@@ -674,115 +710,148 @@ impl FtpServer {
         }
     }
 
-    /// The name body, without directory or version, that a property list
-    /// designates, and the directory components given.
-    fn requested_name(pl: &[(String, String)]) -> Option<(Vec<String>, String)> {
-        let mut dirs: Vec<String> = Vec::new();
-        let mut name = None;
-        if let Some(s) = prop(pl, "server-filename") {
-            // Forms: <dir>sub>name!ver, dir>name, [dev]<dir>name, name;ver
-            let s = s.trim_start_matches(|c| c != '<' && s.contains(']')).trim_start_matches(['<', '[']);
-            let parts: Vec<&str> = s.split(['>', '/']).collect();
-            for d in &parts[..parts.len() - 1] {
-                if !d.is_empty() {
-                    dirs.push(d.to_ascii_lowercase());
+    /// The file a property list names, as its path on the server: the
+    /// directory (a share's name), any subdirectories, then the name body,
+    /// without version.  It comes from Server-Filename
+    /// (`[dev]<dir>sub>name!ver`), else from Directory and Name-Body; a
+    /// name given without a directory is in the default one, Connect-Name
+    /// or else User-Name, as on an IFS.  None for an unusable name.
+    fn requested_name(pl: &[(String, String)]) -> Option<Vec<String>> {
+        let split = |s: &str| -> Vec<String> { s.split('>').map(str::to_string).collect() };
+        let default_dir = || prop(pl, "connect-name").or_else(|| prop(pl, "user-name")).map(|d| split(d.trim_start_matches('<').trim_end_matches('>')));
+        let mut comps = if let Some(s) = prop(pl, "server-filename") {
+            let s = match s.strip_prefix('[') {
+                Some(r) => r.split_once(']').map_or(r, |x| x.1),
+                None => s,
+            };
+            match s.strip_prefix('<') {
+                Some(r) => split(r),
+                None => {
+                    let mut v = default_dir()?;
+                    v.extend(split(s));
+                    v
                 }
             }
-            name = Some(parts[parts.len() - 1].to_string());
-        }
-        if let Some(d) = prop(pl, "directory") {
-            if dirs.is_empty() {
-                dirs = d.split(['>', '<']).filter(|x| !x.is_empty()).map(|x| x.to_ascii_lowercase()).collect();
+        } else {
+            let body = prop(pl, "name-body")?;
+            match (prop(pl, "directory"), body.strip_prefix('<')) {
+                (Some(d), _) => {
+                    let mut v = split(d.trim_start_matches('<').trim_end_matches('>'));
+                    v.extend(split(body));
+                    v
+                }
+                // A user (Othello's, for one) that sends the whole name the
+                // person typed as the name body.
+                (None, Some(r)) => split(r),
+                (None, None) => {
+                    let mut v = default_dir()?;
+                    v.extend(split(body));
+                    v
+                }
             }
-        }
-        if let Some(n) = prop(pl, "name-body") {
-            name = Some(n.to_string());
-        }
-        let name = name?;
-        let name = name.split(['!', ';']).next().unwrap_or("").to_string();
-        if name.is_empty() || name.contains("..") {
+        };
+        let last = comps.last_mut()?;
+        *last = last.split(['!', ';']).next().unwrap_or("").to_string();
+        let bad = |c: &String| c.is_empty() || c == "." || c == ".." || c.contains(['/', '\\', ':', '\0']);
+        if comps.len() < 2 || comps.iter().any(bad) {
             return None;
         }
-        Some((dirs, name))
+        Some(comps)
     }
 
-    /// The directory a request's directory components name: the matching
-    /// subdirectory of the root if there is one, else the root itself.
-    /// The host folders a request's directory components may name, best
-    /// first: a walk from the root through as many components as exist
-    /// (starting at each component in turn, so that a server name or top
-    /// directory missing here is skipped), longest walks first, then the
-    /// root itself.
-    fn dirs_for(&self, dirs: &[String]) -> Vec<PathBuf> {
-        let mut walks: Vec<(usize, PathBuf)> = Vec::new();
-        for k in 0..dirs.len() {
-            let mut p = self.root.clone();
-            let mut n = 0;
-            for d in &dirs[k..] {
-                match Self::find_entry(&p, d, true) {
-                    Some(q) => {
-                        p = q;
-                        n += 1;
-                    }
-                    None => break,
-                }
-            }
-            if n > 0 {
-                walks.push((n, p));
-            }
-        }
-        walks.sort_by(|a, b| b.0.cmp(&a.0));
-        let mut v: Vec<PathBuf> = walks.into_iter().map(|w| w.1).collect();
-        v.push(self.root.clone());
-        v
-    }
-
-    fn dir_for(&self, dirs: &[String]) -> PathBuf {
-        self.dirs_for(dirs).swap_remove(0)
+    /// The share named `name` (names are compared without regard to case,
+    /// as IFS names are).
+    fn share(&self, name: &str) -> Option<usize> {
+        self.shares.iter().position(|s| s.name.eq_ignore_ascii_case(name))
     }
 
     fn find_entry(dir: &Path, name: &str, want_dir: bool) -> Option<PathBuf> {
+        let exact = dir.join(name);
+        if exact.is_dir() == want_dir && exact.exists() {
+            return Some(exact);
+        }
         std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| {
             p.is_dir() == want_dir && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(name))
         })
     }
 
-    fn lookup(&self, pl: &[(String, String)]) -> Vec<PathBuf> {
-        let Some((dirs, name)) = Self::requested_name(pl) else { return Vec::new() };
-        for dir in self.dirs_for(&dirs) {
-            let mut v: Vec<PathBuf> = std::fs::read_dir(&dir)
-                .map(|r| {
-                    r.flatten()
-                        .map(|e| e.path())
-                        .filter(|p| p.is_file() && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| glob(&name, n)))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if !v.is_empty() {
-                v.sort();
-                return v;
+    /// Every file under `dir`, with its name relative to it (`sub>file`).
+    fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let mut entries: Vec<_> = rd.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
+            let rel = if prefix.is_empty() { name } else { format!("{prefix}>{name}") };
+            match e.file_type() {
+                Ok(t) if t.is_dir() => Self::walk(&e.path(), &rel, out),
+                Ok(_) if e.path().is_file() => out.push((rel, e.path())),
+                _ => {}
             }
         }
-        Vec::new()
     }
 
-    fn store_path(&self, pl: &[(String, String)]) -> Option<PathBuf> {
-        let (dirs, name) = Self::requested_name(pl)?;
-        if name.contains('*') || name.contains('/') || name.contains('\\') {
+    /// The files a request names, with the share each is in.  A name with
+    /// `*` matches every file in the share whose path under it fits, `*`
+    /// spanning `>` as on an IFS; any other name is exactly one path.
+    fn lookup(&self, pl: &[(String, String)]) -> Vec<(usize, PathBuf)> {
+        let Some(comps) = Self::requested_name(pl) else { return Vec::new() };
+        let Some(k) = self.share(&comps[0]) else { return Vec::new() };
+        let rest = &comps[1..];
+        if rest.iter().any(|c| c.contains('*')) {
+            let pat = rest.join(">");
+            let mut all = Vec::new();
+            Self::walk(&self.shares[k].dir, "", &mut all);
+            return all.into_iter().filter(|(rel, _)| glob(&pat, rel)).map(|(_, p)| (k, p)).collect();
+        }
+        let mut p = self.shares[k].dir.clone();
+        for d in &rest[..rest.len() - 1] {
+            match Self::find_entry(&p, d, true) {
+                Some(q) => p = q,
+                None => return Vec::new(),
+            }
+        }
+        Self::find_entry(&p, &rest[rest.len() - 1], false).map(|p| vec![(k, p)]).unwrap_or_default()
+    }
+
+    /// Where a stored file goes: the path named, under its share, through
+    /// subdirectories that exist (matched without regard to case) and then
+    /// as given.  Missing subdirectories are made when the file is written.
+    fn store_path(&self, pl: &[(String, String)]) -> Option<(usize, PathBuf)> {
+        let comps = Self::requested_name(pl)?;
+        let k = self.share(&comps[0])?;
+        let rest = &comps[1..];
+        if rest.iter().any(|c| c.contains('*')) {
             return None;
         }
-        let dir = self.dir_for(&dirs);
-        Some(Self::find_entry(&dir, &name, false).unwrap_or_else(|| dir.join(&name)))
+        let mut p = self.shares[k].dir.clone();
+        let mut exists = true;
+        for d in &rest[..rest.len() - 1] {
+            p = match exists.then(|| Self::find_entry(&p, d, true)).flatten() {
+                Some(q) => q,
+                None => {
+                    exists = false;
+                    p.join(d)
+                }
+            };
+        }
+        let name = &rest[rest.len() - 1];
+        let file = exists.then(|| Self::find_entry(&p, name, false)).flatten().unwrap_or_else(|| p.join(name));
+        Some((k, file))
     }
 
-    fn name_props(&self, p: &Path) -> Vec<(&'static str, String)> {
+    /// Server-Filename, Directory and Name-Body for the file `p` of share
+    /// `k`: `<SHARE>sub>name!1`, `SHARE>sub` and `name`.
+    fn name_props(&self, k: usize, p: &Path) -> Vec<(&'static str, String)> {
+        let share = &self.shares[k];
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
-        let dir = p
-            .parent()
-            .and_then(|d| d.strip_prefix(&self.root).ok())
-            .map(|d| d.iter().map(|c| c.to_string_lossy().into_owned()).collect::<Vec<_>>().join(">"))
-            .unwrap_or_default();
-        let dir = if dir.is_empty() { "Dunnock".to_string() } else { dir };
+        let mut dir = share.name.clone();
+        if let Some(rel) = p.parent().and_then(|d| d.strip_prefix(&share.dir).ok()) {
+            for c in rel.iter() {
+                dir.push('>');
+                dir.push_str(&c.to_string_lossy());
+            }
+        }
         vec![
             ("Server-Filename", format!("<{dir}>{name}!1")),
             ("Directory", dir),
@@ -791,8 +860,8 @@ impl FtpServer {
         ]
     }
 
-    fn file_plist(&self, p: &Path) -> Vec<u8> {
-        let mut props = self.name_props(p);
+    fn file_plist(&self, k: usize, p: &Path) -> Vec<u8> {
+        let mut props = self.name_props(k, p);
         let md = std::fs::metadata(p).ok();
         let size = md.as_ref().map_or(0, |m| m.len());
         let text = p
@@ -852,10 +921,10 @@ mod tests {
     #[test]
     fn retrieve_round_trip() {
         let dir = std::env::temp_dir().join(format!("dunnock-ftp-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("LISP")).unwrap();
+        std::fs::create_dir_all(dir.join("Current")).unwrap();
         let content: Vec<u8> = (0..3000u32).map(|k| (k * 7) as u8).collect();
-        std::fs::write(dir.join("LISP").join("Lisp.sysout"), &content).unwrap();
-        let mut s = FtpServer::new(1, dir.clone());
+        std::fs::write(dir.join("Current").join("Lisp.sysout"), &content).unwrap();
+        let mut s = FtpServer::new(1, vec![Share::new("LISP", dir.clone())]);
         let mut now = 0;
         let conn = 0o12345u32;
         let usock = 0o7777;
@@ -944,13 +1013,61 @@ mod tests {
     }
 
     #[test]
+    fn shares_are_directories_and_paths_are_literal() {
+        let base = std::env::temp_dir().join(format!("dunnock-ftp-shares-{}", std::process::id()));
+        let (a, b) = (base.join("a"), base.join("b"));
+        std::fs::create_dir_all(a.join("b")).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("b").join("c.txt"), b"x").unwrap();
+        std::fs::write(a.join("top.txt"), b"y").unwrap();
+        std::fs::write(b.join("top.txt"), b"z").unwrap();
+        let s = FtpServer::new(1, vec![Share::new("TEST1", a.clone()), Share::new("TEST2", b.clone())]);
+        let find = |plist: &str| s.lookup(&parse_plist(plist.as_bytes())).into_iter().map(|(k, p)| (s.shares[k].name.clone(), p)).collect::<Vec<_>>();
+        let t1 = |p: PathBuf| vec![("TEST1".to_string(), p)];
+        assert_eq!(find("((Server-Filename <TEST1>b>c.txt!1))"), t1(a.join("b").join("c.txt")));
+        assert_eq!(find("((Server-Filename <test1>B>C.TXT))"), t1(a.join("b").join("c.txt")));
+        assert_eq!(find("((Directory TEST1>b)(Name-Body c.txt))"), t1(a.join("b").join("c.txt")));
+        assert_eq!(find("((Name-Body <TEST1>b>c.txt))"), t1(a.join("b").join("c.txt")));
+        assert!(find("((Name-Body c.txt))").is_empty());
+        assert_eq!(find("((Server-Filename <TEST2>top.txt))"), vec![("TEST2".to_string(), b.join("top.txt"))]);
+        // No guessing: the share's own folder name, a missing level or a
+        // missing directory find nothing.
+        assert!(find("((Server-Filename <TEST1>a>b>c.txt))").is_empty());
+        assert!(find("((Server-Filename <TEST1>c.txt))").is_empty());
+        assert!(find("((Server-Filename <b>c.txt))").is_empty());
+        assert!(find("((Server-Filename top.txt))").is_empty());
+        assert!(find("((Server-Filename <TEST1>..>b>top.txt))").is_empty());
+        // A name without a directory is in the connected (or login) one.
+        assert_eq!(find("((Connect-Name TEST1)(Server-Filename top.txt))"), t1(a.join("top.txt")));
+        assert_eq!(find("((User-Name TEST2)(Server-Filename top.txt))"), vec![("TEST2".to_string(), b.join("top.txt"))]);
+        // * spans subdirectories, as on an IFS.
+        assert_eq!(find("((Server-Filename <TEST1>*))").len(), 2);
+        assert_eq!(find("((Server-Filename <TEST1>b>*))"), t1(a.join("b").join("c.txt")));
+        // Names given back keep the share and the path.
+        let props = s.name_props(0, &a.join("b").join("c.txt"));
+        assert_eq!(props[0], ("Server-Filename", "<TEST1>b>c.txt!1".to_string()));
+        assert_eq!(props[1], ("Directory", "TEST1>b".to_string()));
+        // A store into a new subdirectory goes where it says.
+        let (k, p) = s.store_path(&parse_plist(b"((Server-Filename <TEST2>new>sub>f.txt))")).unwrap();
+        assert_eq!((k, p), (1, b.join("new").join("sub").join("f.txt")));
+        assert!(s.store_path(&parse_plist(b"((Server-Filename <NOPE>f.txt))")).is_none());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn share_specs() {
+        assert_eq!(Share::parse("TEST1=/tmp/a"), Some(Share { name: "TEST1".into(), dir: "/tmp/a".into() }));
+        assert_eq!(Share::parse("/tmp/stuff"), Some(Share { name: "stuff".into(), dir: "/tmp/stuff".into() }));
+        assert_eq!(Share::parse(" "), None);
+    }
+
+    #[test]
     fn plist_parsing_and_dates() {
         let pl = parse_plist(b"((Server-Filename <LISP>CURRENT>LISP.SYSOUT!3)(Don't 'x)(Type Binary))");
         assert_eq!(prop(&pl, "server-filename"), Some("<LISP>CURRENT>LISP.SYSOUT!3"));
         assert_eq!(prop(&pl, "type"), Some("Binary"));
-        let (dirs, name) = FtpServer::requested_name(&pl).unwrap();
-        assert_eq!(dirs, vec!["lisp", "current"]);
-        assert_eq!(name, "LISP.SYSOUT");
+        let comps = FtpServer::requested_name(&pl).unwrap();
+        assert_eq!(comps, vec!["LISP", "CURRENT", "LISP.SYSOUT"]);
         let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
         assert_eq!(ftp_date(t), "9-Sep-01 01:46:40 GMT");
         assert!(glob("lisp.*", "LISP.SYSOUT"));

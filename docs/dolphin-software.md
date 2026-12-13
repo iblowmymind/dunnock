@@ -26,7 +26,7 @@ choose what is mounted:
 | `D0ALTOKEEP`, `D0ALTODEL`, `D0ALTOADD`, `D0ALTOVMEM`, `D0ALTOLS` | Change that Alto pack before installing it: keep only the named files, delete the named files, add host files (a trailing `.1` is dropped), make a `Lisp.VirtualMem` of N pages (or `max`), list the files. |
 | `D0BLANKDISK` | Mount a freshly formatted, empty SA4000. |
 | `D0LOADDISK` / `D0SAVEDISK` | Load an SA4000 image saved earlier; write the SA4000 to this path at the end (or on `save`). |
-| `D0FTPDIR` | Directory served by the emulated Pup file server (name lookup, boot server, FTP retrieve and store). |
+| `D0FTPDIR` | Folders published by the emulated Pup file server, as `NAME=folder` entries separated as in `PATH` (a bare folder is published under its own name). `<NAME>sub>file` is `folder/sub/file`; nothing else is looked up. |
 | `D0CARDS` | Storage cards in K words, for example `128,128,128,128`. Default four 96K cards. |
 | `D0TERM=lf` | Large-format (LF) monitor instead of the CSL monitor. |
 | `D0CTL` | Persistent session directory. Append commands to `<dir>/cmd`: `type <text>` (`\|` is Return, `^X` is Ctrl-X), `key <NAME> down\|up`, `mouse <dx> <dy>`, `click\|press\|release l\|m\|r`, `shot <png>`, `dump <file>`, `save`, `state`, `mesa on\|off`, `quit`. `<dir>/status` holds the emulated time and the MP. |
@@ -68,7 +68,7 @@ from the Mesa 6 basic disk and adds the release's files:
 D0BOOTFILE=InitialAltoD0.eb D0ALTODISK=Mesa6-14.bfs D0TERM=lf D0CARDS=128,128,128,128 \
 D0ALTOKEEP=Sys.Boot,Executive.Run,Swat,Swatee,Sys.Errors,SysFont.al,User.cm,Ftp.Run,Com.cm,Rem.cm \
 D0ALTOADD=Lisp.run,DolphinLispMC.eb,AltoD0MC.eb D0ALTOVMEM=max \
-D0FTPDIR=<dir holding LISP.SYSOUT> D0TYPE='38000:lisp {DUNNOCK}<LISP>LISP.SYSOUT|' \
+D0FTPDIR=LISP=<dir holding LISP.SYSOUT> D0TYPE='38000:lisp {DUNNOCK}<LISP>LISP.SYSOUT|' \
 D0STEPS=4300000000 $B mp_history --ignored --nocapture
 ```
 
@@ -142,7 +142,8 @@ Othello is booted over the Ethernet (`D0BOOT=pilot-ether`). The boot server
 gives it the germ (BFN 4010) and Othello (BFN 4011) from `D0ROMDIR/boot`.
 To use the Sep-84 Portola Klamath release, put its `D0.germ` and
 `OthelloD0.boot` there, each behind a 512-byte header, and serve
-`TajoD0.boot`, `CoPilotD0.boot` and `D0.germ` from `D0FTPDIR`.
+`TajoD0.boot`, `CoPilotD0.boot` and `D0.germ` from a share of `D0FTPDIR`
+(below, one named `BOOT`).
 
 In Othello:
 
@@ -154,7 +155,8 @@ In Othello:
    a while after it.
 3. `Open` any host (the emulated server answers every name), then
    `Fetch Boot File` into Tajo and CoPilot, and `Germ Fetch` the matching
-   germ into each.
+   germ into each. File names carry the share's directory, as
+   `<BOOT>TajoD0.boot`: Othello sends the name as typed.
 4. `Boot`, logical volume `CoPilot`.
 
 In Sep-84 Othello, Backspace aborts the command being typed.
@@ -185,7 +187,8 @@ to confirm. The NetExec reaches MP 1536; Othello 10.0 (22-Jun-83) reaches MP
 
 To install Sierra on a blank disk, boot with `D0CARDS=128,128,128,128
 D0BLANKDISK=1`, with `CoPilotD0.boot`, `TajoD0.boot`, `D0.germ`,
-`PilotD0.eb` and the release's `InitialPilot.eb` in `D0FTPDIR`. In Othello:
+`PilotD0.eb` and the release's `InitialPilot.eb` in a share of `D0FTPDIR`
+named `BOOT` (each file name below is typed as `<BOOT>name`). In Othello:
 
 1. `Online` `RD0`; type Ctrl-P at `NeedsScavenging`.
 2. `Create Physical Volume`: drive `RD0`, no bad page table, name `Sierra`,
