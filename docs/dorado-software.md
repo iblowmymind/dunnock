@@ -160,7 +160,7 @@ add the four enabled boot volumes in the example below and
 choose **Network boot presets → Cedar 6.1**. Dunnock advertises
 `CedarNetExec.boot` as `NetCedar.boot` so the Cedar command is unambiguous.
 The preset supplies startup and boot files. For installation files add
-`cyan/cedar6.1 cyan/cedarchest6.1 cyan/cedarfonts` to the mirror command
+`--cedar-fonts cyan/cedar6.1 cyan/cedarchest6.1 cyan/cedarfonts` to the mirror command
 and share each volume with Pup File server enabled.
 
 ```ini
@@ -193,8 +193,9 @@ On a blank T-300 the display clears briefly, then shows `No System Volume`
 and the login prompt.
 
 For a new, empty T-300, enable the Pup File server before booting. Share
-the three Cyan volumes above, the kit's reconstructed `fonts-recon` as
-`[Cyan]<Fonts>`, and an ordinary writable directory as `[Ivy]<CedarUser>`.
+the three Cyan volumes above and an ordinary writable directory as
+`[Ivy]<CedarUser>`. The [installer fonts](local-network-services.md#cedar-61-installer-fonts)
+are part of the CedarFonts share.
 Volumes with `MANIFEST.tsv` are read-only.
 
 1. In Connectivity enable **Grapevine registration server**. Use **+**
@@ -214,7 +215,7 @@ errors. Iago created the Cedar volume and started creating the VM file.
 On a separate T-80 the new volume booted, fetched the basic packages
 from Cyan and prompted for a personal profile. Return at the filename
 and declining another profile started BringOver. The run later displayed
-815. Completion and the installed desktop remain unverified.
+815, the germ's teledebug server. Completion and the installed desktop remain unverified.
 
 ## Headless sessions
 

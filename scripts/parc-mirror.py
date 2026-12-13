@@ -88,15 +88,19 @@ def timestamp(date):
     if zone not in ZONES:
         raise ValueError(f"Unknown time zone in {date}")
     day, month, year = calendar.split("-")
+    if len(year) == 2:  # Cedar 6.1 distribution files use two-digit years.
+        year = "19" + year
     clock = [int(s) for s in time.split(":")]
     offset = timezone(timedelta(hours=ZONES[zone]))
     return int(datetime(int(year), MONTHS.index(month) + 1, int(day), *clock, tzinfo=offset).timestamp())
 
 
-def descendants(selections):
+def descendants(selections, extra=()):
     """Select raw files from CHM's single published catalogue by path prefix."""
     directories = {}
     prefixes = tuple(urlsplit(base).path.lstrip("/") for base in selections)
+    # Supplementary sources supply only the listed directory, never its children.
+    prefixes += tuple(urlsplit(base).path.lstrip("/") + '.index.html"' for base in extra)
     if not prefixes:
         return directories
     print("Reading PARC file catalogue…", flush=True)
@@ -119,7 +123,7 @@ def descendants(selections):
             if re.search(r"!\d+_$", path):
                 path = path.rsplit("/", 1)[0] + "/" + quote(parts[-1], safe="!$+")
             base = directory_url(path)
-            if base in selections:
+            if base in selections and base not in extra:
                 continue  # The selected directory's own listing has more precise file types.
             _, _, entries = directories.setdefault(base, (component(server), parts, {}))
             name = component(html.unescape(name))
@@ -186,9 +190,9 @@ def listing(base):
     return parse_index(page), '/.index.html">' in page
 
 
-def mirror(base, args, listing_data, required=None):
+def mirror(base, args, listing_data, required=None, *, publish_as=None, source_names=None):
     server, parts, entries = listing_data
-    if required is None and args.match:
+    if required is None and publish_as is None and args.match:
         entries = [entry for entry in entries if any(fnmatch.fnmatchcase(entry[0], pat) for pat in args.match)]
         if not entries:
             return 0
@@ -201,7 +205,10 @@ def mirror(base, args, listing_data, required=None):
         if depth:
             target = folder(target, parts[depth])
         rel = "/".join(parts[1:depth + 1])
-        cases[rel] = f"[{server}]<" + ">".join(parts[:depth + 1]) + ">"
+        dirs = parts[:depth + 1]
+        if publish_as and depth == len(parts) - 1:
+            dirs = publish_as
+        cases[rel] = f"[{server}]<" + ">".join(dirs) + ">"
     write_table(root / "dircase.tsv", cases)
     missing = set(required or ())
     selected = {}
@@ -242,7 +249,8 @@ def mirror(base, args, listing_data, required=None):
             os.utime(path, (stamp, stamp))
             path.chmod(0o444)
             return False
-        digest = download(base + quote(name, safe="!$+"), path, size, stamp, crc)
+        source = source_names[name] if source_names else name
+        digest = download(base + quote(source, safe="!$+"), path, size, stamp, crc)
         # Each worker records its completed file even if another transfer
         # fails or the main thread is interrupted.
         with manifest_lock:
@@ -262,6 +270,66 @@ def mirror(base, args, listing_data, required=None):
     if missing:
         raise ValueError(f"{base}: missing {', '.join(sorted(missing))}")
     return copied + reused
+
+
+FONT_TOP = directory_url("indigo/fonts/top")
+# The latest Indigo DFs give the IFS filenames, versions and creation
+# times expected by BringOver. The PCedar CD uses lowercase, unversioned names.
+FONT_EXPORTS = {
+    "TiogaFonts.df!5": ("Fonts>TiogaFonts", directory_url("_cdcsl_93-16_/1/cedar/imagerfonts/xerox/tiogafonts")),
+    "PressFonts.df!1": ("PressFonts", directory_url("indigo/pressfonts")),
+    "FontMetrics.df!2": ("Fonts>FontMetrics", directory_url("cyan/cedarfonts/fontmetrics")),
+}
+
+
+def cedar_fonts(args, catalogue):
+    """Publish Cedar 6.1's font DFs and their exports from one CedarFonts share."""
+    def sources(base):
+        if base not in catalogue:
+            raise ValueError(f"No font files in catalogue for {base}")
+        return {name.lower(): entry for name, entry in catalogue[base][2].items()}
+
+    top = sources(FONT_TOP)
+    definitions = []
+    for name in (*FONT_EXPORTS, "FontMetrics.df!1"):
+        if name.lower() not in top:
+            raise ValueError(f"Missing {FONT_TOP}{name}")
+        definitions.append(top[name.lower()])
+    # The installer starts under <CedarFonts>. The DFs name themselves
+    # under <Fonts>, so both directories must be visible over Pup FTP.
+    count = mirror(FONT_TOP, args, ("Cyan", ["CedarFonts", "Top"], definitions),
+                   publish_as=["CedarFonts", "Top"])
+    count += mirror(FONT_TOP, args, ("Cyan", ["CedarFonts", "Fonts", "Top"], definitions),
+                    publish_as=["Fonts", "Top"])
+    for df, (directory, base) in FONT_EXPORTS.items():
+        path = args.output / "Cyan" / "CedarFonts" / "Top" / df
+        text = path.read_text(encoding="latin-1")
+        _, marker, body = text.partition(f"Exports [Fonts]<{directory}>")
+        if not marker:
+            raise ValueError(f"{df}: missing export {directory}")
+        files = sources(base)
+        entries = []
+        names = {}
+        for line in body.splitlines():
+            if not line.strip() or line.startswith("--"):
+                continue
+            match = re.fullmatch(r"\s+(\S+!\d+)\s+(\d+-\w+-\d\d \d+:\d+:\d+ \w+)\s*", line)
+            if not match:
+                raise ValueError(f"{df}: unexpected export {line!r}")
+            name, date = match.groups()
+            source = files.get(name.lower()) or files.get(name.split("!")[0].lower())
+            if source is None:
+                raise ValueError(f"{df}: missing {name} in {base}")
+            original, kind, size, _, author, crc = source
+            names[component(name)] = original
+            entries.append((name, kind, size, date, author, crc))
+        if not entries:
+            raise ValueError(f"{df}: empty export {directory}")
+        dirs = directory.split(">")
+        count += mirror(base, args, ("Cyan", ["CedarFonts", *dirs], entries),
+                        publish_as=dirs, source_names=names)
+    print("CedarFonts includes TiogaFonts, PressFonts and FontMetrics. XC1-2-2-Fonts.df is absent from PARC.")
+    return count
 
 
 def preset_files(preset):
@@ -294,6 +362,8 @@ def main():
     parser.add_argument("-j", "--jobs", type=int, default=4, metavar="N",
                         help="parallel file transfers per directory, 1 to 16 (default: 4)")
     parser.add_argument("--shallow", action="store_true", help="exclude files in subdirectories")
+    parser.add_argument("--cedar-fonts", action="store_true",
+                        help="add the Cedar 6.1 installer font definitions and their exports to Cyan/CedarFonts")
     parser.add_argument("--match", action="append", help="optional filename glob, including !version (repeatable)")
     parser.add_argument("--preset", action="append", default=[], help="fetch the named boot files and startup dependencies, e.g. 1132-cedar61")
     parser.add_argument("directories", nargs="*", help="server/volume/subdir, [Server]<Volume>Subdir> or full .index.html URL")
@@ -304,7 +374,7 @@ def main():
     for preset in args.preset:
         for url, leaf in preset_files(preset):
             required.setdefault(url, set()).add(leaf)
-    if args.preset and not required and not args.directories:
+    if args.preset and not required and not args.directories and not args.cedar_fonts:
         print("All selected boot files require your own media. Select each <Boot> row in Dunnock and click Choose file.")
         return
     args.output.mkdir(parents=True, exist_ok=True)
@@ -316,10 +386,15 @@ def main():
         count += mirror(base, args, data)
         if has_children and not args.shallow:
             trees.add(base)
-    nested = descendants(trees)
+    font_sources = {FONT_TOP, *(base for _, base in FONT_EXPORTS.values())} if args.cedar_fonts else set()
+    nested = descendants(trees, font_sources)
     for base in sorted(nested.keys() - selected):
+        if base in font_sources and not any(base.startswith(tree) for tree in trees):
+            continue
         server, parts, entries = nested[base]
         count += mirror(base, args, (server, parts, entries.values()))
+    if args.cedar_fonts:
+        count += cedar_fonts(args, nested)
     if not count:
         parser.error("No original files matched the selected directories and filters.")
     print(f"{count} files copied or verified")

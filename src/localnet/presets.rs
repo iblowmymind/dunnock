@@ -31,7 +31,7 @@ impl Preset {
             return None;
         }
         let trees = if self.cedar_install() {
-            " cyan/cedar6.1 cyan/cedarchest6.1 cyan/cedarfonts"
+            " --cedar-fonts cyan/cedar6.1 cyan/cedarchest6.1 cyan/cedarfonts"
         } else if self.id == "1132-lisp" {
             " eris/lisp/harmony/basics"
         } else {
@@ -77,7 +77,6 @@ impl Preset {
             .map(|(server, name)| (server, name, format!("archive/{server}/{name}")))
             .collect();
         if self.cedar_install() {
-            folders.push(("Cyan", "Fonts", "parcnet/fs/archive/fonts-recon".into()));
             folders.push(("Ivy", "CedarUser", "An empty writable folder".into()));
         }
         if self.own_media().next().is_some() {
@@ -246,7 +245,7 @@ mod tests {
         cedar.add_volume_rows(&mut rows);
         cedar.add_volume_rows(&mut rows);
         assert_eq!(&rows[..2], &before);
-        assert_eq!(rows.len(), 9);
+        assert_eq!(rows.len(), 8);
         assert!(rows[2..].iter().all(|r| r.on && r.dir.is_empty()));
         let mut opts = super::super::services::Options::new();
         super::super::services::set_share_rows(&mut opts, &rows);
@@ -261,6 +260,11 @@ mod tests {
                 assert_eq!(volumes.is_empty(), preset.mirror_command().is_none());
                 let folders = preset.volume_folders();
                 assert!(!folders.is_empty());
+                if preset.cedar_install() {
+                    assert_eq!(folders.len(), volumes.len() + 1);
+                    assert!(folders.iter().any(|(s, v, _)| (*s, *v) == ("Ivy", "CedarUser")));
+                    assert!(preset.mirror_command().unwrap().contains("--cedar-fonts"));
+                }
                 assert_eq!(folders.iter().any(|(_, name, _)| *name == "Boot"), preset.own_media().next().is_some());
                 for (server, volume) in &volumes {
                     assert_eq!(volumes.iter().filter(|v| **v == (*server, *volume)).count(), 1);
@@ -275,7 +279,7 @@ mod tests {
         }
         let cedar = for_model(Model::Dorado).find(|p| p.id == "1132-cedar61").unwrap();
         assert_eq!(cedar.mirror_command().unwrap(),
-            "python3 parc-mirror.py -o archive --preset 1132-cedar61 cyan/cedar6.1 cyan/cedarchest6.1 cyan/cedarfonts");
+            "python3 parc-mirror.py -o archive --preset 1132-cedar61 --cedar-fonts cyan/cedar6.1 cyan/cedarchest6.1 cyan/cedarfonts");
         assert_eq!(cedar.mirror_volumes(), [
             ("Cyan", "Cedar6.1"), ("IO", "Murray"), ("_CD8_", "dorado"),
             ("Indigo", "PupGateway"), ("Cyan", "CedarChest6.1"), ("Cyan", "CedarFonts"),

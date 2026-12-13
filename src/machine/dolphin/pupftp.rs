@@ -766,7 +766,12 @@ impl FtpServer {
     /// spanning `>` as on an IFS; any other name is exactly one path.
     fn lookup(&self, pl: &[(String, String)]) -> Vec<(usize, PathBuf, Vec<u8>)> {
         let Some(request) = Self::requested_name(pl) else { return Vec::new() };
-        let Some(k) = self.share(&request.comps[0]) else { return Vec::new() };
+        // One archive can publish several IFS volumes via dircase.tsv.
+        // An explicitly configured share always takes precedence.
+        let volume = &request.comps[0];
+        let Some(k) = self.share(volume).or_else(|| {
+            self.archives.iter().position(|archive| archive.as_ref().is_some_and(|a| a.volume_exists(None, volume)))
+        }) else { return Vec::new() };
         if let Some(archive) = &self.archives[k] {
             return archive.lookup(None, &request).into_iter().map(|entry| {
                 let props = crate::localnet::ftp::plist_for(&entry, &[]);
@@ -1077,6 +1082,25 @@ mod tests {
         assert_eq!(server.lookup(&old)[0].1, dir.join("Top/Test.pb!2"));
         let all = parse_plist(b"((Server-Filename <Cedar6.1>*!*))");
         assert_eq!(server.lookup(&all).len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn archive_ftp_resolves_secondary_volumes_from_the_directory_table() {
+        let dir = std::env::temp_dir().join(format!("dunnock-ftp-fonts-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Fonts/TiogaFonts")).unwrap();
+        std::fs::write(dir.join("dircase.tsv"),
+            "\t[Cyan]<CedarFonts>\nFonts/TiogaFonts\t[Cyan]<Fonts>TiogaFonts>\n").unwrap();
+        let file = "Fonts/TiogaFonts/Tioga10I.ks!3";
+        std::fs::write(dir.join(file), b"data").unwrap();
+        std::fs::write(dir.join("MANIFEST.tsv"),
+            format!("{file}\tBinary\t4\t25-May-85 09:01:34 PDT\tUNKNOWN\t4\tok\n")).unwrap();
+        let server = FtpServer::new(1, vec![Share::new("CedarFonts", dir.clone())]);
+        let request = parse_plist(b"((Server-Filename <Fonts>TiogaFonts>Tioga10I.ks!3))");
+        let (_, path, props) = server.lookup(&request).pop().unwrap();
+        assert_eq!(path, dir.join(file));
+        assert_eq!(prop(&parse_plist(&props), "creation-date"), Some("25-May-85 09:01:34 PDT"));
+        assert!(server.store_path(&request).is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

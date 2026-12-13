@@ -832,7 +832,7 @@ impl Settings {
                     widgets::hint(ui, &format!("Put {} in Boot, or select each <Boot> row under Boot server and click Choose file.", media.join(", ")));
                 }
                 if preset.cedar_install() {
-                    widgets::hint(ui, "Enable Share folders over Pup FTP for installation. The Cedar kit supplies Fonts separately.");
+                    widgets::hint(ui, "Enable Share folders over Pup FTP for installation. The command adds the installer fonts to CedarFonts.");
                 }
             });
         }

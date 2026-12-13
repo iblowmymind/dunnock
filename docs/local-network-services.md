@@ -81,7 +81,7 @@ under **Pup File server**.
    later. For example, the Dorado Cedar 6.1 command is
 
    ```sh
-   python3 parc-mirror.py -o archive --preset 1132-cedar61 cyan/cedar6.1 cyan/cedarchest6.1 cyan/cedarfonts
+   python3 parc-mirror.py -o archive --preset 1132-cedar61 --cedar-fonts cyan/cedar6.1 cyan/cedarchest6.1 cyan/cedarfonts
    ```
 
    For an existing mirror, use its path after `-o`. Omit the three Cyan
@@ -107,7 +107,7 @@ under **Pup File server**.
 
    The boot server and disk startup use enabled rows even with **Share
    folders over Pup FTP** off. For a [Cedar installation](dorado-software.md#cedar)
-   also enable FTP and add CedarChest6.1, CedarFonts, Fonts and CedarUser
+   also enable FTP and add CedarChest6.1, CedarFonts and CedarUser
    as shown in the dropdown. For a disk-only Dorado the power-on files
    come from the `[_CD8_]<dorado>` row.
 4. Under **Boot server**, enable Pup boot or XNS boot as needed and
@@ -148,17 +148,38 @@ xns AA000010 [Cyan]<Cedar6.1>Top>DLion.germ
 pup 5060     [Cyan]<Cedar6.1>Top>BasicCedarDLion.pb   (and 5200-5207)
 ```
 
+## Cedar 6.1 installer fonts
+
+To add the fonts to an existing 8010 or Dorado mirror, run
+`python3 parc-mirror.py -o archive --cedar-fonts` and restart the machine.
+Both Cedar 6.1 installation commands include this option. Keep one Cyan
+row for CedarFonts and remove any separate Fonts row added by an older
+preset. Keep `Fonts $ Cyan` in Iago. It tells Cedar which server to read.
+
+The [Installer](https://xeroxparcarchive.computerhistory.org/cyan/cedar6.1/installer/.InstallerImpl.mesa!2.txt)
+looks in `[Fonts]<CedarFonts>Top>`, a directory missing from the Cyan
+archive. The option adds the [Indigo distribution files](https://xeroxparcarchive.computerhistory.org/indigo/fonts/top/.index.html)
+and the files they name, using the versions and creation dates in those
+definitions. The sources are [PCedar Tioga strikes](https://xeroxparcarchive.computerhistory.org/_cdcsl_93-16_/1/cedar/imagerfonts/xerox/tiogafonts/.index.html),
+[Indigo outlines](https://xeroxparcarchive.computerhistory.org/indigo/pressfonts/.index.html)
+and [Cyan metrics](https://xeroxparcarchive.computerhistory.org/cyan/cedarfonts/fontmetrics/.index.html).
+The directory table also publishes the paths under `<Fonts>` and
+`<PressFonts>` that these definitions reference. The catalogue lacks
+`XC1-2-2-Fonts.df`, so the installer can report that file missing.
+
 ## Cedar 6.1 on the 8010 with only Dunnock
 
-With the Cedar 6.1 kit (`Cedar61.7z`) unpacked, share its archive folders
-and the user folder:
+Run the 8010 installation command and share the following folders.
+
+```sh
+python3 parc-mirror.py -o archive --preset 8010-cedar61 --cedar-fonts cyan/cedar6.1 cyan/cedarchest6.1 cyan/cedarfonts
+```
 
 | On | Server | Volume | Folder |
 |---|---|---|---|
-| ✓ | Cyan | Cedar6.1 | `parcnet/fs/archive/cedar6.1` |
-| ✓ | Cyan | CedarChest6.1 | `parcnet/fs/archive/cedarchest6.1` |
-| ✓ | Cyan | CedarFonts | `parcnet/fs/archive/cedarfonts` |
-| ✓ | Cyan | Fonts | `parcnet/fs/archive/fonts-recon` |
+| ✓ | Cyan | Cedar6.1 | `archive/Cyan/Cedar6.1` |
+| ✓ | Cyan | CedarChest6.1 | `archive/Cyan/CedarChest6.1` |
+| ✓ | Cyan | CedarFonts | `archive/Cyan/CedarFonts` |
 | ✓ | Ivy | CedarUser | any writable folder |
 
 Turn on the XNS and Pup boot servers, the Pup File server and Grapevine
@@ -176,8 +197,17 @@ xns_boot = true
 file_server = true
 file_share.1.server = Cyan
 file_share.1.name = Cedar6.1
-file_share.1.dir = parcnet/fs/archive/cedar6.1
-(file_share.2 to .5 the same way)
+file_share.1.dir = archive/Cyan/Cedar6.1
+file_share.2.server = Cyan
+file_share.2.name = CedarChest6.1
+file_share.2.dir = archive/Cyan/CedarChest6.1
+file_share.3.server = Cyan
+file_share.3.name = CedarFonts
+file_share.3.dir = archive/Cyan/CedarFonts
+file_share.4.server = Ivy
+file_share.4.name = CedarUser
+file_share.4.dir = /path/to/writable/CedarUser
+boot_preset = 8010-cedar61
 grapevine = true
 account.1.on = true
 account.1.user = CedarUser.pa
@@ -202,7 +232,8 @@ Single settings can also be given for one run, such as
   held (`--boot alternate-ethernet`, hold N until the maintenance panel
   passes 0812). Dunnock sends the Initial and Cedar microcode and the germ
   by XNS boot, then BasicCedar by EFTP; log in, and Iago runs with the
-  pseudo servers set as the kit's README says.
+  pseudo servers set using `set p` for each of `Cedar Cyan Cyan`,
+  `User Ivy Ivy` and `Fonts $ Cyan`.
 
   ![Iago, net-booted from Dunnock alone](img/8010-cedar61-netboot-iago.png)
 
@@ -210,7 +241,9 @@ Single settings can also be given for one run, such as
   user World` in Iago (not formatted before, no password, VM 16000 pages)
   formats and verifies the disk, writes the microcode, germ and boot files
   from Cyan, and boots the new Cedar volume, which then brings over the
-  release (`BringOver`) from Cyan by FTP. Tested on a blank q2040 pack.
+  release (`BringOver`) from Cyan by FTP. The blank Q2040 test used
+  the original kit. The new mirror has been checked through login and
+  the 463 additional font paths have been checked against the kit.
 
   ![The new Cedar volume bringing over its fonts from Cyan](img/8010-cedar61-netboot-install.png)
 
