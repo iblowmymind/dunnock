@@ -658,7 +658,7 @@ mod trace_tests {
         // taking commands from <dir>/cmd (one per line; the file is removed
         // once read): "type <text>", "key <name> down|up", "shot <png>",
         // "mouse <dx> <dy>", "click|press|release l|m|r" (a click holds the
-        // button 150 ms),
+        // button 150 ms), "dump <file>" (real memory, then the map),
         // "save" (write the disk), "state" (the disk's position), "mesa on|off" (trace Mesa
         // opcodes to stderr), "mesa mp <n>" (trace from when the MP shows n), "quit".  Each command done is appended
         // to <dir>/log; <dir>/status holds the emulated time and MP.
@@ -853,6 +853,17 @@ mod trace_tests {
                             "save" => {
                                 let r: Vec<String> = d.bus.boards.iter_mut().filter_map(|b| b.flush().err().map(|e| e.to_string())).collect();
                                 if r.is_empty() { "ok".into() } else { r.join("; ") }
+                            }
+                            "dump" => {
+                                // Real memory, big-endian words, then the map (one word per page).
+                                let mut b = Vec::with_capacity(2 << 20);
+                                for a in 0..(1u32 << 20) {
+                                    b.extend_from_slice(&d.cpu.mem.read(a).unwrap_or(0).to_be_bytes());
+                                }
+                                for m in &d.cpu.mem.map {
+                                    b.extend_from_slice(&m.0.to_be_bytes());
+                                }
+                                std::fs::write(arg, b).map_or_else(|e| e.to_string(), |_| "ok".into())
                             }
                             "state" => d.bus.boards.iter().map(|b| b.debug_state()).filter(|s| s.starts_with("rdc")).collect::<Vec<_>>().join("; "),
                             "mesa" if arg.starts_with("mp ") => {

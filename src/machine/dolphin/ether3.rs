@@ -604,9 +604,17 @@ impl BootServer {
                 (0o221, vec![self.host as u16, 0, 0], 6)
             }
             0o257 => {
-                let (data, len) = self.boot_directory();
-                self.log.push(format!("boot directory request from {from:o}: {len} bytes"));
-                (0o260, data, len)
+                // A directory longer than one Pup goes out as several
+                // replies, 5 ms apart; the NetExec takes every reply that
+                // comes while it listens.
+                let packets = self.boot_directory();
+                self.log.push(format!("boot directory request from {from:o}: {} packets", packets.len()));
+                for (k, data) in packets.into_iter().enumerate() {
+                    let mut f = self.pup(from, socket, MISC_SOCKET, 0o260, id, &data);
+                    f[2] = (data.len() * 2 + 22) as u16;
+                    self.pending.push_back((now + 2_000_000 + k as u64 * 5_000_000, f, false));
+                }
+                return true;
             }
             0o223 => {
                 if bytes.len() >= 2 && bytes[1] == self.host {
@@ -634,8 +642,10 @@ impl BootServer {
     /// 1901) and name as a BCPL string, padded to a word.  The names come
     /// from a `BootDirectory` file in the boot directory, in the format of
     /// [Indigo]<Portola>BootDirectory.txt: lines of an octal boot file
-    /// number and a name, `;` and `--` starting comments.
-    fn boot_directory(&self) -> (Vec<u16>, usize) {
+    /// number and a name, `;` and `--` starting comments.  Split into
+    /// packets of at most 532 bytes of data.
+    fn boot_directory(&self) -> Vec<Vec<u16>> {
+        let mut packets = Vec::new();
         let mut out = Vec::new();
         let text = std::fs::read_to_string(self.dir.join("BootDirectory")).unwrap_or_default();
         for line in text.lines() {
@@ -646,8 +656,11 @@ impl BootServer {
             let Ok(meta) = std::fs::metadata(self.dir.join(format!("{bfn:o}.eb"))) else { continue };
             let name = name.as_bytes();
             let record = 3 + 1 + name.len() / 2;
-            if (out.len() + record) * 2 > 532 || name.len() > 255 {
-                break;
+            if name.len() > 255 {
+                continue;
+            }
+            if (out.len() + record) * 2 > 532 {
+                packets.push(std::mem::take(&mut out));
             }
             let unix = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
             let t = unix.saturating_sub(PERIOD_SHIFT_SECS) + EPOCH_1901_TO_1970;
@@ -659,8 +672,8 @@ impl BootServer {
             }
             out.extend(b.chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]])));
         }
-        let len = out.len() * 2;
-        (out, len)
+        packets.push(out);
+        packets
     }
 
     fn file(&self, bfn: u16) -> Option<Vec<u16>> {
