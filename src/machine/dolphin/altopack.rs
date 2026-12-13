@@ -51,10 +51,13 @@ impl AltoPack {
         ((s as u16) << 12) | ((c as u16) << 3) | ((h as u16) << 2) | ((d as u16 & 1) << 1)
     }
 
-    /// Read either layout, telling them apart by the CopyDisk parameter
-    /// block at the front.
+    /// Early CopyDisk (BasicMesa.disk) omits the seventh word, nDisks.
+    pub fn is_copydisk(bytes: &[u8]) -> bool {
+        matches!(bytes, [0, 6 | 7, 0, 3, ..])
+    }
+
     pub fn parse(bytes: &[u8]) -> Result<AltoPack, String> {
-        if bytes.len() >= 4 && bytes[0..4] == [0, 7, 0, 3] {
+        if Self::is_copydisk(bytes) {
             AltoPack::from_copydisk(bytes)
         } else {
             AltoPack::from_raw(bytes)
@@ -100,14 +103,15 @@ impl AltoPack {
                         return Err("short CopyDisk parameter block".into());
                     }
                     let (c, h, s) = (blk[3] as usize, blk[4] as usize, blk[5] as usize);
-                    if c == 0 || h == 0 || s == 0 || s > 15 || h > 2 {
-                        return Err(format!("unexpected Alto pack shape {c}x{h}x{s}"));
+                    let disks = blk.get(6).copied().unwrap_or(1) as usize;
+                    if !(1..=512).contains(&c) || !(1..=2).contains(&h) || !(1..=15).contains(&s) || !(1..=2).contains(&disks) {
+                        return Err(format!("unexpected Alto pack shape {disks} disks of {c}x{h}x{s}"));
                     }
                     // Free pages are sent without data: they carry the
                     // free label (all ones) and zero data.
                     let mut free = [0u16; PAGE_WORDS];
                     free[2..10].fill(0xffff);
-                    let mut p = AltoPack { cylinders: c, heads: h, sectors: s, pages: vec![free; c * h * s] };
+                    let mut p = AltoPack { cylinders: c, heads: h, sectors: s, pages: vec![free; disks * c * h * s] };
                     for v in 0..p.pages.len() {
                         let da = p.real_da(v);
                         p.pages[v][1] = da;
@@ -137,6 +141,17 @@ impl AltoPack {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copydisk_old_and_two_drive_parameters() {
+        let parse = |w: &[u16]| AltoPack::parse(&w.iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<_>>());
+        assert_eq!(parse(&[6, 3, 10, 203, 2, 12, 2, 7]).unwrap().pages(), 4872);
+        let p = parse(&[7, 3, 10, 1, 2, 12, 2, 12, 6, 0, 2, 0, 0, 0, 512, 1, 1, 0, 121, 2, 7]).unwrap();
+        assert_eq!(p.pages(), 48);
+        assert_eq!(p.pages[24][9], 121);
+        assert_eq!(p.pages[0][9], 0xffff);
+        assert_eq!(p.pages[47][1], 0xb006);
+    }
 
     #[test]
     fn copydisk_stream_is_decoded() {

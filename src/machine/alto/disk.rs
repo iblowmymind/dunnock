@@ -65,9 +65,28 @@ impl Drive {
 
     fn open(path: PathBuf) -> io::Result<Drive> {
         let bytes = std::fs::read(&path).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
-        let raw = !(bytes.len() >= 4 && bytes[0..4] == [0, 7, 0, 3]);
+        let raw = !AltoPack::is_copydisk(&bytes);
         let pack = AltoPack::parse(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {e}", path.display())))?;
+        if pack.sectors != 12 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}: the Alto needs 12 sectors per track, found {} (use Dolphin or Dorado for 14)", path.display(), pack.sectors)));
+        }
+        // A CopyDisk dump is a read-only source even if named *.dsk.
+        let path = if !raw && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dsk")) {
+            path.with_extension("copy.dsk")
+        } else {
+            path
+        };
         Ok(Drive { pack: Some(pack), path: Some(path), raw, dirty: false, cylinder: 0, seek_end: 0 })
+    }
+
+    fn split_second_drive(&mut self) -> Option<Drive> {
+        let p = self.pack.as_mut()?;
+        let per = p.cylinders * p.heads * p.sectors;
+        if p.pages.len() == per {
+            return None;
+        }
+        let second = AltoPack { cylinders: p.cylinders, heads: p.heads, sectors: p.sectors, pages: p.pages.split_off(per) };
+        Some(Drive { pack: Some(second), path: self.path.as_ref().map(|p| p.with_extension("1.dsk")), raw: false, ..Drive::empty() })
     }
 
     fn save(&mut self) -> io::Result<()> {
@@ -92,6 +111,7 @@ impl Drive {
 
 pub struct Disk {
     pub drives: [Drive; 2],
+    paired_dump: bool,
     /// Cycles per sector and per revolution.
     sector_cycles: u64,
     /// Cycle within the sector; sector number under the head.
@@ -137,13 +157,28 @@ fn cfg_drive(p: Option<&PathBuf>) -> io::Result<Drive> {
 
 impl Disk {
     pub fn new(cfg: &Config) -> io::Result<Disk> {
-        let d0 = cfg_drive(cfg.hard_disk.as_ref())?;
-        let d1 = cfg_drive(cfg.options.get("alto.disk1").filter(|s| !s.is_empty()).map(PathBuf::from).as_ref())?;
+        let mut d0 = cfg_drive(cfg.hard_disk.as_ref())?;
+        let second = cfg.options.get("alto.disk1").filter(|s| !s.is_empty()).map(PathBuf::from);
+        let paired = d0.split_second_drive();
+        let paired_dump = paired.is_some();
+        let d1 = if let Some(other) = paired {
+            if second.is_some() {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "the CopyDisk image already occupies both Diablo drives"));
+            }
+            other
+        } else {
+            let mut other = cfg_drive(second.as_ref())?;
+            if other.split_second_drive().is_some() {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "mount a two-drive CopyDisk image in drive 0"));
+            }
+            other
+        };
         // A Diablo 44 pack (406 cylinders) turns at 25 ms, a Diablo 31 at 40.
         let d44 = d0.pack.as_ref().is_some_and(|p| p.cylinders > 203);
         let rev_ns: u64 = if d44 { 25_000_000 } else { 40_000_000 };
         Ok(Disk {
             drives: [d0, d1],
+            paired_dump,
             sector_cycles: rev_ns / 12 / super::cpu::CYCLE_NS,
             scycle: 0,
             sector: 0,
@@ -464,6 +499,12 @@ impl Disk {
 
     pub fn flush(&mut self) {
         self.store_track();
+        // Save a two-drive dump as a pair, even if the guest only wrote one.
+        if self.paired_dump && self.drives.iter().any(|d| d.dirty) {
+            for drive in &mut self.drives {
+                drive.dirty = true;
+            }
+        }
         for d in self.drives.iter_mut() {
             if let Err(e) = d.save() {
                 eprintln!("alto disk: {e}");
