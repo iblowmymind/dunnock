@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock
+from urllib.error import HTTPError
 from urllib.parse import quote, unquote, urlsplit
 from urllib.request import urlopen
 
@@ -108,13 +109,18 @@ def descendants(selections):
             if not match:
                 raise ValueError(f"Unrecognized catalogue entry: {line}")
             path, folder_name, name, size, crc, date, kind, author = match.groups()
-            base = directory_url(html.unescape(path))
-            if base in selections:
-                continue  # The selected directory's own listing has more precise file types.
             server, sep, body = html.unescape(folder_name).removeprefix("[").partition("]<")
             parts = [component(p) for p in body.rstrip(">").split(">")]
             if not sep or len(parts) != path.count("/"):
                 raise ValueError(f"Invalid catalogue directory: {folder_name}")
+            # CHM lowercases catalogue links, but directories unpacked from
+            # versioned files retain the original case and a trailing "_".
+            path = html.unescape(path)
+            if re.search(r"!\d+_$", path):
+                path = path.rsplit("/", 1)[0] + "/" + quote(parts[-1], safe="!$+")
+            base = directory_url(path)
+            if base in selections:
+                continue  # The selected directory's own listing has more precise file types.
             _, _, entries = directories.setdefault(base, (component(server), parts, {}))
             name = component(html.unescape(name))
             entry = (name, kind, int(size), date, html.unescape(author), int(crc, 16))
@@ -322,5 +328,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except HTTPError as error:
+        sys.exit(f"{error.url}: {error}")
     except (OSError, ValueError) as error:
         sys.exit(str(error))
