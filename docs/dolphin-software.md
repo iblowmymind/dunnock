@@ -45,14 +45,14 @@ choose what is mounted:
 | Software | Result |
 | --- | --- |
 | Interlisp-D Chorus, Carol, Fugue 4/5/6, Harmony, Intermezzo | Boots to the Lisp top level. |
-| Interlisp-D JCAI sysout | Falls into Raid, "Called from uCode 303Q" (open). |
+| Interlisp-D JCAI sysout | Falls into Raid with "Called from uCode 303Q" (FaultInFault) using the February 1985 Intermezzo microcode. A matching Dolphin microcode file is still missing. |
 | Interlisp-D Koto | The early loaders reach Raid, "Called from uCode 42524Q". Later loaders say "Dolphin not supported". |
 | Interlisp-D Lyric, Medley | No working Dolphin release found. |
 | Alto emulation, Mesa 6 (AltoD0/AMesa microcode) | Alto Executive; the Mesa compiler compiles programs. |
 | Pilot Othello 11.0i (Apr-84) and 11.0 (Sep-84), ether boot | Reaches MP 990. Online, Create Physical Volume, List Logical Volumes, Open/Fetch Boot File/Germ Fetch over the emulated Pup FTP server all work. |
 | Pilot Othello 10.0 (Sierra, Jun-83), via Alto NetExec and MesaNetExec 8.0 | Sets its clock from the emulated time server. Create Physical Volume, Fetch Boot File, Germ Fetch, Initial and Pilot Microcode Fetch, Set Physical Volume Boot Files and Boot all work. Needs 512K words (`D0CARDS=128,128,128,128`); with 384K, Create Physical Volume calls the debugger (MP 915). |
 | Pilot Tajo 10.0 and CoPilot 10.0 (Sierra, Mar-83) | Boot from the disk to their desktops (about 140 emulated seconds). The Executive opens from its tiny window, and its commands run. Setting the debugger pointers (Tajo to CoPilot) is still open. |
-| Pilot Tajo and CoPilot (Portola Klamath, Sep-84) | Boot to their displays, then stall: Pilot's cached label for the temporary-file list (file 12) is marked permanent while the disk label says temporary, so writes of its page 0 never pass the label check. The IOCB label is Pilot's own, so this is not an RDC fault; still under investigation. Every component must come from one release: labels written by the Apr-84 Othello have the file ID in a different word than the Sep-84 germ and Pilot expect (MP 915/921). |
+| Pilot Tajo and CoPilot (Portola Klamath, Sep-84) | Tajo 11.0 boots from disk in about 140 emulated seconds. Executive commands and switching between Tajo and CoPilot work. Pilot recovers from the temporary-file list label mismatch on file 12. Mixing April Othello with the September germ and Pilot can give MP 915/921. |
 | Smalltalk-80, 1100 Customer Version 3 (15-Nov-82) | Under Alto emulation: loads its microcode, boots the image to the full-width desktop, browses classes and method source, and compiles and evaluates expressions (`30 factorial printIt` gives the right 33-digit answer). |
 | Cedar 5.2 (BasicCedar, Murray set), via CedarNetExec 6.0c | Boots and initializes the VM, storage, file and communication layers (MP 845 to 870), then looks for a `BasicLoadees` command file it cannot find: the 5.3 loadees and `.bcd` files are not set up (open). The Murray set's `CedarOthelloD0` stops with MP 823 because its boot file is version 101 and its germ wants 102; the files themselves don't match. |
 | Alto boot files from the NetExec | AstroRoids, Invaders, Galaxian, MazeWar, Reversi, PinBall, PPong (Polish Pong), MissileCommand, Calculator, Chat, CopyDisk, DiEx, DMT, CRTTest, KeyTest, EtherWatch, Messenger, Neptune, NewOs, Scavenger, ShowAIS and What all start; FTP and Fly start with an Alto disk mounted. Clock, Kal, Pool, StarWars and Trek stop in TeleSwat with or without one (still open; they will be compared on the Alto). |
@@ -195,7 +195,15 @@ In Othello:
    `Fetch Boot File` into Tajo and CoPilot, and `Germ Fetch` the matching
    germ into each. File names carry the share's directory, as
    `<BOOT>TajoD0.boot`: Othello sends the name as typed.
-4. `Boot`, logical volume `CoPilot`.
+4. For September Klamath, fetch that release's `InitialPilotD0.eb` and
+   `PilotD0.eb` and use `Set Physical Volume Boot Files` for Tajo.
+   The stock Pilot preset serves April Othello 11.0i. Use the September
+   11.0 Othello and germ for this installation.
+5. `Boot`, logical volume `CoPilot`. The first boot creates the debugger
+   and debuggee outload files and switches to Tajo. Keep the same memory
+   size on subsequent boots. A 512K outload can halt at MP 200 on a 576K machine.
+6. Cold boot with `pilot-disk`. In Tajo, choose **Exec Ops → CoPilot → GO**.
+   When CoPilot asks `You called?`, type `P` and Return to resume Tajo.
 
 In Sep-84 Othello, Backspace aborts the command being typed.
 

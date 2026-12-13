@@ -180,6 +180,21 @@ headers. The transfer reaches MP 812 and Cedar requests gateway information.
 On a blank T-300 the display clears briefly, then shows `No System Volume`
 and the login prompt.
 
+For a new, empty T-300, enable the Pup File server before booting. Share
+the three Cyan volumes above, the kit's reconstructed `fonts-recon` as
+`[Cyan]<Fonts>`, and an ordinary writable directory as `[Ivy]<CedarUser>`.
+Volumes with `MANIFEST.tsv` are read-only.
+
+1. Log in as `CedarUser.pa` with the kit password. When Grapevine is
+   unavailable Cedar proceeds. Answer **N** to automatic initialization.
+2. At Iago, enter `set p`, then `Cedar Cyan Cyan` at the next prompt.
+   Repeat with `User Ivy Ivy` and `Fonts $ Cyan`. Check all three with
+   `list p`. Iago keeps them in memory until a system volume exists.
+3. Enter `create u`. For a disk dedicated to Cedar, accept zero Alto
+   partitions, answer **N** to previously formatted and **N** to password
+   protection. Return accepts 32,000 VM pages on the 4 MW Dorado.
+4. Check the proposed operations. **Y** erases RD0 and starts the format.
+
 ## Headless sessions
 
 ```
