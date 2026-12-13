@@ -501,7 +501,9 @@ impl DiskDrive {
         for (v, page) in pack.pages.iter().enumerate() {
             let da = pack.real_da(v);
             let (s, c, h) = (da >> 12, (da >> 3) & 0o777, (da >> 2) & 1);
-            if !self.put_diablo_page(partition, diablo_drive, (c, h, s), page) {
+            // Disk 1 of a two-disk file system is the other Diablo drive.
+            let drive = diablo_drive ^ ((da >> 1) & 1);
+            if !self.put_diablo_page(partition, drive, (c, h, s), page) {
                 return Err(format!("Diablo page {v} maps outside the drive"));
             }
         }

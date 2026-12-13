@@ -31,18 +31,24 @@ impl AltoPack {
         let s = (da >> 12) as usize;
         let c = ((da >> 3) & 0o777) as usize;
         let h = ((da >> 2) & 1) as usize;
+        let d = ((da >> 1) & 1) as usize;
         if s >= self.sectors || h >= self.heads || c >= self.cylinders {
             return None;
         }
-        Some((c * self.heads + h) * self.sectors + s)
+        let v = ((d * self.cylinders + c) * self.heads + h) * self.sectors + s;
+        (d == 0 || v < self.pages.len()).then_some(v)
     }
 
     /// Real disk address of a virtual page number in this pack's shape.
     pub fn real_da(&self, v: usize) -> u16 {
+        // Pages past the first disk are on disk 1 of a two-disk file
+        // system (DA bit 14, Disks.d).
+        let per = self.cylinders * self.heads * self.sectors;
+        let (d, v) = (v / per, v % per);
         let s = v % self.sectors;
         let h = (v / self.sectors) % self.heads;
         let c = v / (self.sectors * self.heads);
-        ((s as u16) << 12) | ((c as u16) << 3) | ((h as u16) << 2)
+        ((s as u16) << 12) | ((c as u16) << 3) | ((h as u16) << 2) | ((d as u16 & 1) << 1)
     }
 
     /// Read either layout, telling them apart by the CopyDisk parameter

@@ -39,6 +39,14 @@ impl Dorado {
         let image = eb::parse(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {e}", path.display())))?;
         let mb: usize = opt(cfg, "memory_mw", "1").parse().unwrap_or(1).clamp(1, 4);
         let cpu = Cpu::new(mb << 20);
+        // dorado.start=<octal IM address>: where to start the microcode
+        // instead of the .eb file's own starting address.  Alto-mode
+        // overlays (AltoD1MC.eb, DoradoLispMC.eb) start at 1070, the
+        // emulator soft restart; a cold boot enters at InitMapLoc, 1076.
+        let mut image = image;
+        if let Some(s) = cfg.options.get("dorado.start").and_then(|v| u16::from_str_radix(v, 8).ok()) {
+            image.start = s;
+        }
         let mut d = Dorado { cpu, image, fb: Framebuffer::new(656, 838), now_ns: 0 };
         super::devices::attach(&mut d.cpu, cfg)?;
         d.boot();

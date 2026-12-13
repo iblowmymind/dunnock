@@ -140,6 +140,15 @@ fn dorado_session() {
     if let Ok(mc) = std::env::var("D1MC") {
         cfg.options.insert("dorado.microcode".into(), mc);
     }
+    if let Ok(mw) = std::env::var("D1MW") {
+        cfg.options.insert("dorado.memory_mw".into(), mw);
+    }
+    if let Ok(m) = std::env::var("D1MONITOR") {
+        cfg.options.insert("dorado.monitor".into(), m);
+    }
+    if let Ok(st) = std::env::var("D1START") {
+        cfg.options.insert("dorado.start".into(), st);
+    }
     cfg.hard_disk = std::env::var_os("D1DISK").map(Into::into);
     let mut d = super::system::Dorado::new(&cfg).unwrap();
     let dir: std::path::PathBuf = std::env::var_os("D1CTL").map(Into::into).unwrap_or("/tmp/d1ctl".into());
@@ -188,6 +197,31 @@ fn dorado_session() {
                     }
                 }
                 Some(out)
+            }
+            "loadmc" => {
+                // loadmc <.eb>: what Midas or LoadRam (flag even) does with a
+                // microcode overlay: load its items with tasking off, skipping
+                // the LoadRam page (7600-7677) as LoadRam does, reset the IFU
+                // and jump to the image's start address.  For Alto-mode
+                // overlays (DoradoLispMC.eb) that is RestartEmulator, 1070,
+                // which resumes the Alto emulator without touching memory.
+                let bytes = std::fs::read(arg.trim()).ok()?;
+                let mut img = super::eb::parse(&bytes).ok()?;
+                img.items.retain(|it| !matches!(it, super::eb::Item::Im { addr, .. } if (addr & 0o7777) >> 6 == 0o76));
+                super::load_image(&mut d.cpu, &img);
+                d.cpu.ifu.reset();
+                d.cpu.start(img.start);
+                Some(format!("loaded {} items, start {:o}", img.items.len(), img.start))
+            }
+            "ifum" => {
+                // ifum <set> <byte> (octal): the IFU decoding memory entry.
+                let v: Vec<usize> = arg.split_whitespace().filter_map(|x| usize::from_str_radix(x, 8).ok()).collect();
+                let i = ((*v.first()? & 3) << 8) | (*v.get(1)? & 255);
+                Some(format!("ifum[{:o}] lh {:o} rh {:o}; insset {}", i, d.cpu.ifu.ifum_lh[i], d.cpu.ifu.ifum_rh[i], d.cpu.ifu.insset))
+            }
+            "im" => {
+                let a = usize::from_str_radix(arg.trim(), 8).ok()? & 0o7777;
+                Some(format!("im[{:o}] {:?}", a, d.cpu.im[a]))
             }
             "mem" => {
                 let a = u32::from_str_radix(arg.trim(), 8).ok()?;

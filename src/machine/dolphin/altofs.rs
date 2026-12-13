@@ -15,7 +15,7 @@
 //! - DiskDescriptor holds the KDH header (16 words) and the bit table of
 //!   pages in use, indexed by virtual address, most significant bit first.
 
-use super::altopack::AltoPack;
+use super::altopack::{AltoPack, PAGE_WORDS};
 
 const LABEL: usize = 2;
 const DATA: usize = 10;
@@ -246,6 +246,46 @@ impl AltoPack {
         bt.store(&mut ddb);
         self.rewrite(&dd.fp, &ddb, &mut bt.clone())?;
         Ok(())
+    }
+
+    /// Extend a one-disk file system onto a second, empty drive of the same
+    /// shape (KDH nDisks = 2), as the Alto OS's two-disk file systems are:
+    /// the new pages are free, and the DiskDescriptor's bit table grows to
+    /// cover them.
+    pub fn add_second_disk(&mut self) -> Result<(), String> {
+        let per = self.cylinders * self.heads * self.sectors;
+        if self.pages.len() != per {
+            return Err("the pack already has two disks".into());
+        }
+        let dd = self.lookup("DiskDescriptor")?.ok_or("no DiskDescriptor")?;
+        let mut ddb = self.read_file(&dd.fp)?;
+        let old = self.bit_table(&ddb)?;
+        let mut free = [0u16; PAGE_WORDS];
+        free[LABEL..LABEL + 8].fill(0xffff);
+        for v in per..2 * per {
+            self.pages.push(free);
+            let da = self.real_da(v);
+            self.pages[v][1] = da;
+        }
+        let size = (2 * per).div_ceil(16);
+        let mut bt = BitTable { words: vec![0; size], pages: 2 * per };
+        for v in 0..per {
+            bt.set(v, old.get(v));
+        }
+        ddb[0..2].copy_from_slice(&2u16.to_be_bytes());
+        ddb[14..16].copy_from_slice(&(size as u16).to_be_bytes());
+        if ddb.len() < 32 + 2 * size {
+            ddb.resize(32 + 2 * size, 0);
+        }
+        let old_end = 32 + 2 * old.words.len();
+        ddb[old_end..32 + 2 * size].fill(0);
+        // Allocate any new DiskDescriptor pages first, then store the
+        // table that records them.
+        let mut probe = bt.clone();
+        self.rewrite(&dd.fp, &ddb, &mut probe)?;
+        let bt = self.bit_table(&ddb)?;
+        bt.store(&mut ddb);
+        self.rewrite(&dd.fp, &ddb, &mut bt.clone())
     }
 
     /// Remove a file: free its pages and its directory entry.

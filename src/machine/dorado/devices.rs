@@ -44,15 +44,62 @@ fn open_drive(p: &Path) -> Result<DiskDrive, String> {
         return DiskDrive::load(p);
     }
     let img = p.with_extension("dorado");
-    if img.exists() {
+    let edits = ["D1ALTODEL", "D1ALTOADD", "D1ALTOVMEM", "D1ALTOLS", "D1ALTODISKS"].iter().any(|v| std::env::var_os(v).is_some());
+    if img.exists() && !edits {
         return DiskDrive::load(&img);
     }
     let bytes = std::fs::read(p).map_err(|e| e.to_string())?;
-    let pack = AltoPack::parse(&bytes)?;
+    let mut pack = AltoPack::parse(&bytes)?;
+    edit_pack(&mut pack)?;
     let mut d = DiskDrive::create(&img, DriveKind::T300)?;
     d.import_diablo(DriveKind::T300.heads() as u16, 0, &pack)?;
     d.flush()?;
     Ok(d)
+}
+
+/// Debugging aids for building software packs from archive files:
+/// D1ALTODEL=<name>,... deletes files, D1ALTOADD=<path>,... adds host
+/// files (an archive's "!N" or ".1" version suffix dropped), and
+/// D1ALTOVMEM=<pages>|max makes a Lisp.VirtualMem of that many pages;
+/// D1ALTODISKS=2 first makes the pack a two-disk file system.
+fn edit_pack(pack: &mut AltoPack) -> Result<(), String> {
+    // D1ALTODISKS=2: extend the file system onto Diablo drive 1 of the
+    // partition (room for a Lisp.VirtualMem as big as a large sysout).
+    if std::env::var("D1ALTODISKS").is_ok_and(|v| v == "2") {
+        pack.add_second_disk()?;
+    }
+    if let Ok(del) = std::env::var("D1ALTODEL") {
+        for n in del.split(',') {
+            pack.delete_file(n)?;
+        }
+    }
+    if let Ok(list) = std::env::var("D1ALTOADD") {
+        for f in list.split(',') {
+            let base = Path::new(f).file_name().unwrap_or_default().to_string_lossy().to_string();
+            let base = base.split('!').next().unwrap_or(&base).to_string();
+            let name = base.strip_suffix(".1").unwrap_or(&base);
+            if pack.lookup(name)?.is_some() {
+                pack.delete_file(name)?;
+            }
+            pack.add_file(name, &std::fs::read(f).map_err(|e| format!("{f}: {e}"))?)?;
+        }
+    }
+    if std::env::var_os("D1ALTOLS").is_some() {
+        for e in pack.directory()? {
+            eprintln!("{:6} {}", pack.chain(&e.fp)?.len(), e.name);
+        }
+        eprintln!("free pages: {}", pack.free_pages()?);
+    }
+    if let Ok(v) = std::env::var("D1ALTOVMEM") {
+        let n = if v == "max" {
+            pack.largest_free_runs(2)?.saturating_sub(2).min(pack.free_pages()?.saturating_sub(200))
+        } else {
+            v.parse().map_err(|_| format!("D1ALTOVMEM={v}"))?
+        };
+        pack.add_file("Lisp.VirtualMem", &vec![0u8; n * 512])?;
+        eprintln!("Lisp.VirtualMem: {n} pages; free pages: {}", pack.free_pages()?);
+    }
+    Ok(())
 }
 
 pub fn display(cpu: &mut Cpu) -> Option<&mut Display> {

@@ -93,6 +93,8 @@ pub struct Outcome {
 }
 
 pub struct Memory {
+    /// DORADOMAPLOG: log map writes and map faults (debugging aid).
+    pub log: bool,
     pub storage: Vec<u16>,
     pub modules: u8,
     /// 0 = 4k, 1 = 16k, 2 = 64k, 3 = 256k chips.
@@ -134,14 +136,14 @@ impl Memory {
     /// `words` of storage (a multiple of the module size).
     pub fn new(words: usize) -> Memory {
         let words = words.next_power_of_two().clamp(1 << 18, 1 << 24);
-        // 16K chips: 1M words per module; smaller configurations report
-        // one module of 4k chips (256K words).
+        // Config reports up to four modules and the chip size n (storage
+        // chips of 2^(12+2n) bits): a module holds 64K words of 4K chips,
+        // 256K of 16K chips, 1M of 64K chips (InitMem GetMemConfig).
         let (modules, chip) = match words {
-            w if w <= 1 << 18 => (1, 0),
-            w if w <= 1 << 20 => (1, 1),
-            w if w <= 1 << 21 => (2, 1),
-            w if w <= 1 << 22 => (1, 2),
-            w => ((w >> 22) as u8, 2),
+            w if w <= 1 << 18 => ((w >> 16) as u8, 0),
+            w if w <= 1 << 20 => ((w >> 18) as u8, 1),
+            w if w <= 1 << 22 => ((w >> 20) as u8, 2),
+            w => ((w >> 22) as u8, 3),
         };
         let vac = MapEntry { rp: 0, wp: true, dirty: true, refd: false };
         let mut rows = vec![Row::default(); 64];
@@ -156,6 +158,7 @@ impl Memory {
             modules,
             chip_size: chip,
             map: vec![vac; MAP_ENTRIES],
+            log: std::env::var_os("DORADOMAPLOG").is_some(),
             rows,
             br: [0; 32],
             pipe: [PipeEntry::default(); 16],
@@ -299,6 +302,9 @@ impl Memory {
         pe.errs = errs;
         pe.syndrome = 0;
         if trouble {
+            if self.log {
+                eprintln!("map fault va {:o} page {:o} entry {:?} store {}", va, p, e, store);
+            }
             return None;
         }
         self.map[p].refd = true;
@@ -482,6 +488,9 @@ impl Memory {
                 self.mapbuf_busy_until = now + 9;
                 if !read_only {
                     let e = MapEntry { rp: data, wp: tioa & 0x80 != 0, dirty: tioa & 0x40 != 0, refd: false };
+                    if self.log {
+                        eprintln!("map write va {:o} page {:o} rp {:o} tioa {:o}", va, p, data, tioa);
+                    }
                     self.pending_map = Some((now + 9, p, e));
                     self.map[p] = e; // visible to later references immediately
                     self.pending_map = None;
