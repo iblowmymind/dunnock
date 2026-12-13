@@ -73,29 +73,24 @@ Intermezzo survive with Dolphin microcode only.
 
 ## Interlisp-D
 
-Lisp.run needs the Lisp microcode to be running when it starts: it reads
-the sysout's first pages with the Lisp opcodes (BGetBase, 67404) before it
-would load the microcode itself, and its Alto program has no fallback for
-them. A Lisp user's Dorado therefore already runs `DoradoLispMC.eb`, which
-holds the whole Alto emulator as well; Lisp.run then sees emulator type 4
-and skips the load.
+On a Dorado of 1983-86, Interlisp-D ran under the ordinary Alto/Mesa
+microcode, and Lisp.run loaded its own microcode: MainInit (Fugue.5
+LISPBCPLFILES.DM, July 1983) reads `DoradoLispMc.eb` from the Alto disk,
+checks its version words and calls LoadRam (Alto opcode 61036, S-Group.mc)
+with the jump flag, which starts it at RestartEmulator (1070) over the
+running Alto emulator; at exit it loads `AltoD1Mc.eb` back the same way.
+The L boot key (boot file 112) was already obsolete (DoradoBooting,
+Jan-84): DoradoLispMC has no InitMap of its own, so cold-started by Initial
+it halts at 300, as it would on the real machine.
 
-The session reproduces that: boot AltoMesaDorado (its InitMap maps the
-real memory, which DoradoLispMC does not do itself), load DoradoLispMC
-into the control store (`loadmc`), and run Lisp.run on a sysout from the emulated file server. `loadmc`
-switches microcode the way LRJ does: it waits for the emulator task to
-reach an Alto instruction boundary (an IFUJump), so that RestartEmulator
-(1070) resumes the Alto program at the next instruction. (Pushing the boot
-button afterwards also works for Fugue.6 and Harmony, whose display task
-soft-boots the Alto OS; Koto's Lisp display microcode ignores the button.)
-The switch is still occasionally caught at a bad moment (one Lyric run
-fell into Swat "Trap 77400"); starting the session again cures it.
+So put Lisp.run, DoradoLispMC.eb and AltoD1Mc.eb on the Alto disk (or
+`ftp Dunnock retrieve` them), and type `Lisp` with a sysout:
 
 ```
 D1CTL=<dir> D1DISK=Mesa6.bfs D1MW=4 D1MONITOR=lf D0FTPDIR=LISP=<dir with LISP.SYSOUT> \
-D1ALTODISKS=2 D1ALTOADD=Lisp.run,DoradoLispMC.eb D1ALTOVMEM=max \
+D1ALTODISKS=2 D1ALTOADD=Lisp.run,DoradoLispMC.eb,AltoD1Mc.eb D1ALTOVMEM=max \
 $B --ignored dorado_session --nocapture
-# then: loadmc DoradoLispMC.eb / type lisp {DUNNOCK}<LISP>LISP.SYSOUT|
+# then: type lisp {DUNNOCK}<LISP>LISP.SYSOUT|
 ```
 
 - `D1MW=4`: Lisp places pages up to bank 26, so it needs at least 3 MW of
@@ -139,6 +134,11 @@ disk images. Keys go to the view under the cursor; DOIT is the Alto LF key.
 ![Smalltalk-76 on the Dorado](img/img-d1-smalltalk76.png)
 
 ## Cedar
+
+Holding C at power-on boots `CedarDorado.eb` (boot file 113) from the
+Ethernet; that microcode then boots the installed germ from the disk, and
+with no Cedar volume on the disk it stops at GermBootFailed (IM 6702 in
+Cedar 6.1's Cedar.mb), as the real microcode does.
 
 Cedar is booted the way the Dorado booting memo (DoradoBooting, Jan-84)
 describes for Ethernet booting: the Alto NetExec (Backspace and `'` held

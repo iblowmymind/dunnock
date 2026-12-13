@@ -330,3 +330,18 @@ fn dorado_session() {
         }
     }, runner);
 }
+
+/// Debugging aid: print Initial.mb's IM symbols at their real addresses
+/// (D1SYMS=<name,...> to pick some; all if unset).
+#[test]
+#[ignore]
+fn initial_symbols() {
+    let p = crate::config::rom_dir().join("1132").join(std::env::var("D1MB").unwrap_or_else(|_| "Initial.mb".into()));
+    let mb = super::mb::parse(&std::fs::read(p).unwrap()).unwrap();
+    let want = std::env::var("D1SYMS").ok();
+    let mut v: Vec<(u16, String)> = mb.symbols.iter().filter(|s| s.1 == 1).filter(|s| want.as_ref().is_none_or(|w| w.split(',').any(|x| x == s.0))).filter_map(|s| Some((mb.im_symbol(&s.0)?, s.0.clone()))).collect();
+    v.sort();
+    for (a, n) in v {
+        println!("{a:04o} {n}");
+    }
+}
