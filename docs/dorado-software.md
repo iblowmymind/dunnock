@@ -39,6 +39,7 @@ Diablo addresses to Trident sectors is AltoDiabloDisk.mc's.
 | Interlisp-D Fugue.6 (9-Apr-84), DoradoLispMC | Boots to the top level on the large-format display; `(TIMES 6 7)` = 42. |
 | Interlisp-D Harmony (20-Dec-84), DoradoLispMC | Boots to the top level; `(PLUS 3 4)` = 7. |
 | Interlisp-D Koto (7-Feb-86), DoradoLispMC | Boots to the Interlisp-D Executive; `(EXPT 2 40)` = 1099511627776. |
+| Interlisp-D Lyric (Xerox Lisp 27-Apr-87), DoradoLispMC with Koto's Lisp.run | Boots to the Exec (XCL); `(reduce (function +) (list 1 2 3 4 5))` = 15. |
 
 Only Fugue.6, Harmony, Koto and Lyric have Dorado Lisp microcode
 (`DoradoLispMC.eb`) in the archives; Chorus, Carol, Fugue 4/5 and
@@ -67,6 +68,8 @@ reach an Alto instruction boundary (an IFUJump), so that RestartEmulator
 (1070) resumes the Alto program at the next instruction. (Pushing the boot
 button afterwards also works for Fugue.6 and Harmony, whose display task
 soft-boots the Alto OS; Koto's Lisp display microcode ignores the button.)
+The switch is still occasionally caught at a bad moment (one Lyric run
+fell into Swat "Trap 77400"); starting the session again cures it.
 
 ```
 D1CTL=<dir> D1DISK=Mesa6.bfs D1MW=4 D1MONITOR=lf D0FTPDIR=<dir with LISP.SYSOUT> \
@@ -84,7 +87,13 @@ $B --ignored dorado_session --nocapture
   is made a two-disk Alto file system (the second drive of the same AEmu
   partition) before `D1ALTOVMEM=max` makes the VirtualMem.
 
+![Interlisp-D Fugue.6 on the Dorado](img/img-d1-lisp-fugue6.png)
+
 ![Interlisp-D Harmony on the Dorado](img/img-d1-lisp-harmony.png)
+
+![Interlisp-D Koto on the Dorado](img/img-d1-lisp-koto.png)
+
+![Xerox Lisp (Lyric) on the Dorado](img/img-d1-lisp-lyric.png)
 
 ## Headless sessions
 
