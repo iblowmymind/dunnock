@@ -13,12 +13,14 @@ import fnmatch
 import hashlib
 import html
 import os
-from pathlib import Path
 import re
 import sys
 import tempfile
 import zlib
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from threading import Lock
 from urllib.parse import quote, unquote, urlsplit
 from urllib.request import urlopen
 
@@ -195,14 +197,22 @@ def mirror(base, args, listing_data, required=None):
         rel = "/".join(parts[1:depth + 1])
         cases[rel] = f"[{server}]<" + ">".join(parts[:depth + 1]) + ">"
     write_table(root / "dircase.tsv", cases)
-    copied = reused = 0
     missing = set(required or ())
-    for name, kind, size, date, author, crc in entries:
+    selected = {}
+    for entry in entries:
+        name = entry[0]
         if required is not None:
             leaf = name.split("!")[0]
             if leaf not in required:
                 continue
             missing.discard(leaf)
+        if selected.setdefault(name, entry) != entry:
+            raise ValueError(f"Conflicting entries for {target / name}")
+
+    manifest_lock = Lock()
+
+    def copy_entry(entry):
+        name, kind, size, date, author, crc = entry
         stamp = timestamp(date)
         path = target / name
         rel = path.relative_to(root).as_posix()
@@ -210,7 +220,9 @@ def mirror(base, args, listing_data, required=None):
         if path.is_symlink():
             raise ValueError(f"Refusing symlink {path}")
         if path.exists():
-            if rel not in manifest or path.stat().st_size != size:
+            with manifest_lock:
+                record = manifest.get(rel)
+            if record is None or path.stat().st_size != size:
                 raise ValueError(f"Existing file outside this mirror or wrong size: {path}")
             with path.open("rb") as stream:
                 data = stream.read()
@@ -218,17 +230,27 @@ def mirror(base, args, listing_data, required=None):
             if crc is not None and zlib.crc32(data) != crc:
                 raise ValueError(f"{path}: CRC mismatch")
             # The catalogue labels converted Tioga files as Binary.
-            previous = manifest[rel].partition("\t")[2]
+            previous = record.partition("\t")[2]
             if previous != f"{metadata}\t{digest}":
                 raise ValueError(f"Local contents or source metadata changed: {path}")
             os.utime(path, (stamp, stamp))
             path.chmod(0o444)
-            reused += 1
-            continue
+            return False
         digest = download(base + quote(name, safe="!$+"), path, size, stamp, crc)
-        manifest[rel] = f"{kind}\t{metadata}\t{digest}"
-        write_table(root / "MANIFEST.tsv", manifest)
-        copied += 1
+        # Each worker records its completed file even if another transfer
+        # fails or the main thread is interrupted.
+        with manifest_lock:
+            manifest[rel] = f"{kind}\t{metadata}\t{digest}"
+            write_table(root / "MANIFEST.tsv", manifest)
+        return True
+
+    pool = ThreadPoolExecutor(max_workers=args.jobs)
+    try:
+        futures = [pool.submit(copy_entry, entry) for entry in selected.values()]
+        copied = sum(future.result() for future in as_completed(futures))
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+    reused = len(selected) - copied
     if copied or reused or required:
         print(f"{target}: {copied} copied, {reused} verified", flush=True)
     if missing:
@@ -263,11 +285,15 @@ def preset_files(preset):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("-o", "--output", type=Path, required=True, help="local mirror root")
+    parser.add_argument("-j", "--jobs", type=int, default=4, metavar="N",
+                        help="parallel file transfers per directory, 1 to 16 (default: 4)")
     parser.add_argument("--shallow", action="store_true", help="exclude files in subdirectories")
     parser.add_argument("--match", action="append", help="optional filename glob, including !version (repeatable)")
     parser.add_argument("--preset", action="append", default=[], help="fetch the named boot files and startup dependencies, e.g. 1132-cedar61")
     parser.add_argument("directories", nargs="*", help="server/volume/subdir, [Server]<Volume>Subdir> or full .index.html URL")
     args = parser.parse_args()
+    if not 1 <= args.jobs <= 16:
+        parser.error("--jobs must be between 1 and 16")
     required = {}
     for preset in args.preset:
         for url, leaf in preset_files(preset):

@@ -88,8 +88,10 @@ under **Pup File server**.
    arguments if you already mirrored those directories. The preset
    fetches Bootstrap, Initial, EtherBoot and the numbered files.
    Directory arguments include subdirectories. Use `--shallow` for one
-   level or `--match '*.germ!*'` to filter by name. Rerunning verifies
-   existing files. Downloads retain the original names, versions and
+   level or `--match '*.germ!*'` to filter by name. The mirror transfers
+   up to four files at once per directory. Use `-j 8` for eight workers
+   or `--jobs 1` for serial downloads. Rerunning verifies existing files.
+   Downloads retain the original names, versions and
    dates. The archive omits IFS access lists, so the mirror makes files
    read-only and records author, type, size, date and SHA-256.
 3. Click **Add missing rows** to fill in the server and volume names.
