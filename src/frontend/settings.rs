@@ -309,7 +309,7 @@ impl Settings {
                 });
                 widgets::row(ui, "Board size", |ui| {
                     egui::ComboBox::from_id_salt("d0card").width(240.0).selected_text(format!("{kw}K words")).show_ui(ui, |ui| {
-                        for k in ["96", "128"] {
+                        for k in ["64", "96", "128"] {
                             ui.selectable_value(&mut kw, k.to_string(), format!("{k}K words"));
                         }
                     });

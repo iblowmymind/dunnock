@@ -212,6 +212,17 @@ refresh, then loads the test and starts it at `GO`. `D0DIAG` names the
 `D0DIAG='edfield.MB@PASSED-EDFIELD-TEST'`. The stop labels are the ones the
 Midas `*Log.midas` scripts test for.
 
+EDPACKETS expects the memory to be set up by EDMEMEX first, as its Midas
+chain does; without that it stops at `BADOUTSTATUS`. Chain them:
+
+```
+D0DIAG="edmemex.MB?MAXMAPPASS=1@FULLMODULE;edpackets.MB@PASSED-EDPACKETS-TEST" \
+$B microdiag --ignored --nocapture
+```
+
+EDMEMEX and EDMEMABORT need `D0STEPS` above 200 million. A failing test stops
+at a `BREAK at <addr> <label>` line naming the error label.
+
 EDTMP tests the TMS1000 time-of-day and power controller and the
 maintenance panel, and needs an operator. Run it as its Midas files do:
 

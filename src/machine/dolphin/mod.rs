@@ -281,7 +281,8 @@ pub struct Settings {
     /// "the Dolphin can be configured with a maximum of eight memory
     /// boards", Dolphin Site Guide; the 1100 was sold with six).
     pub storage_boards: usize,
-    /// Words per storage board, in K: 96 or 128 (each slot decodes a 128K
+    /// Words per storage board, in K: 64, 96 or 128 (HM 5.9: 64K and 96K
+    /// boards, 128K planned; each slot decodes a 128K
     /// region, so a 96K board leaves a 32K hole, 5.9).  Smalltalk-80 needs
     /// four 128K boards.
     pub card_kwords: u32,
@@ -314,7 +315,7 @@ impl Settings {
             None => 4,
         };
         let card_kwords = match opt("storage_card_kwords") {
-            Some(v) => v.parse().ok().filter(|n| *n == 96 || *n == 128).ok_or("dolphin.storage_card_kwords must be 96 or 128")?,
+            Some(v) => v.parse().ok().filter(|n| matches!(*n, 64 | 96 | 128)).ok_or("dolphin.storage_card_kwords must be 64, 96 or 128")?,
             None => 96,
         };
         let crystal_mhz = match opt("crystal_mhz") {

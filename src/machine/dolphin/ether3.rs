@@ -68,6 +68,7 @@ pub struct Ether3 {
     /// Words of the packet being received that are still on the wire.
     rx_wire: VecDeque<u16>,
     rx_next_word: u64,
+    rx_overrun: bool,
     rx_ended: bool,
     excess: u16,
     /// Purge mode with no packet in progress: the next packet is thrown
@@ -109,6 +110,7 @@ impl Ether3 {
             rx_wire: VecDeque::new(),
             rx_next_word: u64::MAX,
             rx_ended: false,
+            rx_overrun: false,
             excess: 0,
             purge: false,
             in_state: 0,
@@ -194,7 +196,17 @@ impl Ether3 {
                     eprintln!("ether3 {}: D0 receiving {} words: {}", self.now, f.len(), head.join(" "));
                 }
                 self.rx_wire.extend(f.iter().copied());
-                self.rx_wire.push_back(0); // CRC word
+                // The last word is the sender's CRC-16 (F9401, p6/p11):
+                // x^16+x^15+x^2+1, initial 0, msb first.  Nothing checks it.
+                let mut crc: u16 = 0;
+                for &w in f.iter() {
+                    for b in (0..16).rev() {
+                        let fb = ((crc >> 15) ^ (w >> b)) & 1;
+                        crc = (crc << 1) ^ if fb != 0 { 0x8005 } else { 0 };
+                    }
+                }
+                self.rx_wire.push_back(crc);
+                self.rx_overrun = false;
                 self.rx_next_word = self.now + WORD_NS;
             }
         }
@@ -205,10 +217,13 @@ impl Ether3 {
             let t = self.rx_next_word;
             match self.rx_wire.pop_front() {
                 Some(w) => {
-                    if self.rx_fifo.len() >= FIFO {
-                        if std::env::var_os("D0ETHERLOG").is_some() {
+                    if self.rx_fifo.len() >= FIFO || self.rx_overrun {
+                        // OverRun inhibits the write pointer for the rest of
+                        // the packet (p3 g7a/g7b), not just this word.
+                        if std::env::var_os("D0ETHERLOG").is_some() && !self.rx_overrun {
                             eprintln!("ether3 {t}: input data late");
                         }
+                        self.rx_overrun = true;
                         self.status |= ST_IDL;
                     } else {
                         self.rx_fifo.push_back(w);

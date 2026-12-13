@@ -337,6 +337,28 @@ pub struct Cpu {
     pub instructions: u64,
 }
 
+/// Timer ring PROM (misc6.tst t12sb1), indexed by ~state, TestBit, Data>=0,
+/// WakePending, Data#0.  Out: bit 8 DecrRing', 7-4 new state, 3 Sample,
+/// 2 Send, 1 SetWake, 0 SetCarry.
+const TIMER_PROM: [u16; 256] = [
+    0o740, 0o740, 0o740, 0o740, 0o740, 0o740, 0o740, 0o740, 0o760, 0o760, 0o760, 0o760, 0o760, 0o760, 0o760, 0o760,
+    0o740, 0o740, 0o740, 0o740, 0o740, 0o740, 0o740, 0o740, 0o430, 0o430, 0o430, 0o430, 0o430, 0o430, 0o430, 0o430,
+    0o212, 0o202, 0o330, 0o320, 0o330, 0o320, 0o330, 0o320, 0o212, 0o202, 0o330, 0o320, 0o330, 0o320, 0o330, 0o320,
+    0o206, 0o202, 0o304, 0o300, 0o304, 0o300, 0o304, 0o300, 0o206, 0o202, 0o304, 0o300, 0o304, 0o300, 0o304, 0o300,
+    0o660, 0o660, 0o660, 0o660, 0o660, 0o660, 0o660, 0o660, 0o640, 0o640, 0o640, 0o640, 0o640, 0o640, 0o640, 0o640,
+    0o424, 0o424, 0o424, 0o424, 0o424, 0o424, 0o424, 0o424, 0o640, 0o640, 0o640, 0o640, 0o640, 0o640, 0o640, 0o640,
+    0o221, 0o220, 0o221, 0o220, 0o221, 0o220, 0o221, 0o220, 0o221, 0o220, 0o221, 0o220, 0o221, 0o220, 0o221, 0o220,
+    0o200, 0o200, 0o200, 0o200, 0o200, 0o200, 0o200, 0o200, 0o200, 0o200, 0o200, 0o200, 0o200, 0o200, 0o200, 0o200,
+    0o620, 0o620, 0o620, 0o620, 0o620, 0o620, 0o620, 0o620, 0o560, 0o560, 0o560, 0o560, 0o560, 0o560, 0o560, 0o560,
+    0o720, 0o720, 0o720, 0o720, 0o720, 0o720, 0o720, 0o720, 0o540, 0o540, 0o540, 0o540, 0o540, 0o540, 0o540, 0o540,
+    0o202, 0o202, 0o120, 0o120, 0o120, 0o120, 0o120, 0o120, 0o202, 0o202, 0o120, 0o120, 0o120, 0o120, 0o120, 0o120,
+    0o500, 0o500, 0o500, 0o500, 0o500, 0o500, 0o500, 0o500, 0o500, 0o500, 0o500, 0o500, 0o500, 0o500, 0o500, 0o500,
+    0o502, 0o502, 0o460, 0o460, 0o460, 0o460, 0o460, 0o460, 0o112, 0o102, 0o070, 0o060, 0o070, 0o060, 0o070, 0o060,
+    0o502, 0o502, 0o440, 0o440, 0o440, 0o440, 0o440, 0o440, 0o106, 0o102, 0o044, 0o040, 0o044, 0o040, 0o044, 0o040,
+    0o502, 0o502, 0o420, 0o420, 0o420, 0o420, 0o420, 0o420, 0o102, 0o102, 0o020, 0o020, 0o020, 0o020, 0o020, 0o020,
+    0o400, 0o400, 0o400, 0o400, 0o400, 0o400, 0o400, 0o400, 0o001, 0o000, 0o001, 0o000, 0o001, 0o000, 0o001, 0o000,
+];
+
 impl Cpu {
     pub fn new(mem: Storage, boot_rom: Vec<u64>) -> Cpu {
         let mut c = Cpu {
@@ -472,7 +494,8 @@ impl Cpu {
         self.h4pe = false;
         self.map_bnd = false;
         self.timer_wake = false;
-        self.rs232_out = 0;
+        // The RS232 output register (S374s, misc p15) has no clear; the
+        // microcode zeroes it itself (Timer.Mc InitTimers).
     }
 
     /// What the maintenance panel shows: the MP register, except that the
@@ -550,7 +573,10 @@ impl Cpu {
             0o17 => self.parity as u16,
             0o27 => {
                 if regshift {
-                    self.printer_in
+                    // R.08-15 = PD.0-7: terminated high, or the printer output
+                    // byte read back while DriveOutput' (bit 7) is 0 (misc p10).
+                    let pd = if self.printer_out & 0x0100 == 0 { self.printer_out & 0xff } else { 0xff };
+                    self.printer_in & (0xff00 | pd)
                 } else {
                     let dbx = (self.dbx & 0xf) as u16;
                     (dbx << 12) | ((self.mwx as u16) << 8) | ((self.pcx as u16) << 4) | self.pcf as u16
@@ -1438,6 +1464,10 @@ impl Cpu {
                 }
             }
             MT_INPUT => {
+                let slot = self.pipe_slot;
+                self.pipe_slot ^= 1;
+                self.pipe[slot] = PipeEntry { va, task: self.ctask, reftype: typ, map: self.mem.map[((va >> 8) & 0x3fff) as usize].0 };
+                self.mc1_err = [false; 2];
                 let v = bus.input(iaddr);
                 self.mem_write_r(r0, v);
                 transport = 0;
@@ -1447,8 +1477,19 @@ impl Cpu {
                 bus.output(iaddr, v);
                 transport = 0;
             }
+            // XMap's MC1 checks VA bounds like any reference (Klamath
+            // MesaESC MapLP forces MOB to report an illegal page).
+            MT_XMAP if va & 0x40_0000 != 0 => {
+                transport = self.reference(typ, va, 4, r0, iaddr, bus);
+            }
             MT_XMAP => {
                 let idx = ((va >> 8) & 0x3fff) as usize;
+                // Every reference but Refresh, Output and ReadPipe takes a
+                // pipe slot (HM 5.5) and reloads the MC1 error flags.
+                let slot = self.pipe_slot;
+                self.pipe_slot ^= 1;
+                self.pipe[slot] = PipeEntry { va, task: self.ctask, reftype: typ, map: self.mem.map[idx].0 };
+                self.mc1_err = [false; 2];
                 let old = self.mem.map[idx];
                 let newv = self.mem_read_r(r0);
                 // D0MAPWATCH=<vpage> (octal): log every XMap of that entry.
@@ -1458,7 +1499,9 @@ impl Cpu {
                 }
                 self.mem.map[idx] = MapEntry(newv);
                 let w1 = 0xff00 | (!old.0 & 0xff);
-                let w2 = 0xff00 | (!(va as u16 >> 0) & 0x3f) << 2;
+                // n+2 (HM Fig 5.2.1): Blk.1' at bit 8, then the main column
+                // address' (word-in-page VA bits 7..2) right-justified.
+                let w2 = 0xff00 | (!((old.0 & 0x80) | ((va >> 2) & 0x3f) as u16) & 0xff);
                 let w3 = 0xff00 | (!(old.0 >> 8) & 0xff);
                 self.mem_write_r(r0.wrapping_add(1), w1);
                 self.mem_write_r(r0.wrapping_add(2), w2);
@@ -1636,6 +1679,9 @@ impl Cpu {
         // MC1: bounds, vacancy and write protection.
         let bounds = va & 0x40_0000 != 0;
         let fault = bounds || me.vacant() || (store && me.wp());
+        // MC1ErA/B share a clock: each reference reloads both (Fault.mc,
+        // before MC12Err).
+        self.mc1_err = [false; 2];
         if fault {
             // D0FAULTLOG: log I/O-task faults; with Mesa tracing on, the
             // emulator's (task 0) faults too.
@@ -1727,13 +1773,15 @@ impl Cpu {
         // MC2 error the controller sets Fault and becomes idle (5.6), so a
         // reference already following it reports no second error before
         // the fault task resets the error flags.
-        if bad && !store && !(self.mc2_err[0] || self.mc2_err[1]) {
+        // PStore1/2 are read-modify-writes of the ECC quadword, so they are
+        // checked too; IOFetch double errors fault the processor as well
+        // (D0 Gotchas "MC2 Faults"; HM 5.5, 5.6).
+        let checked = !store || matches!(typ, MT_PSTORE1 | MT_PSTORE2);
+        if bad && checked && !(self.mc2_err[0] || self.mc2_err[1]) {
             self.mc2_err[slot] = true;
             self.syndrome[slot] = 0x03;
-            if !matches!(typ, MT_IOFETCH4 | MT_IOFETCH16) {
-                self.raise(PAR_MEMERR);
-                self.fault_delay = Some(3);
-            }
+            self.raise(PAR_MEMERR);
+            self.fault_delay = Some(3);
         }
         n as u32
     }
@@ -1754,69 +1802,32 @@ impl Cpu {
         let k = self.timer_slot;
         self.timer_slot = (k + 1) & 15;
         let TimerSlot { state, data } = self.timers[k];
-        let neg = data & 0x80 != 0;
-        let zero = data == 0;
-        let carry = self.timer_carry;
-        let mut nd = data;
-        let mut ns = state;
-        let mut wake = false;
-        // The Carry flip-flop is reloaded every slot from the PROM's SetCarry
-        // output, which is 1 only in states 0 and 9 (misc p12/p13; table
-        // t12sb1 in cyan/d0/D0cardtester misc6.tst; HWM Table 3.10).
-        let mut set_carry = false;
-        match state {
-            0 => {
-                if carry {
-                    nd = data.wrapping_sub(1);
-                }
-                set_carry = zero && carry;
-            }
-            1 | 2 | 3 => {
-                if carry {
-                    nd = data.wrapping_sub(1);
-                }
-                if neg && !self.timer_wake {
-                    wake = true;
-                    ns = 4;
-                }
-            }
-            5 => {
-                nd = data.wrapping_sub(1);
-                if neg && !self.timer_wake {
-                    wake = true;
-                    ns = 8;
-                }
-            }
-            6 => {
-                if self.rs232_in & 0x80 == 0 {
-                    ns = 13;
-                }
-            }
-            7 => {
-                if self.rs232_in & 0x80 == 0 {
-                    ns = 9;
-                }
-            }
-            8 => nd = data.wrapping_sub(1),
-            9 => {
-                nd = data.wrapping_sub(1);
-                set_carry = zero;
-            }
-            12 | 13 => {
-                nd = data.wrapping_sub(1);
-                if neg && !self.timer_wake {
-                    wake = true;
-                    ns = 8;
-                }
-            }
-            _ => {}
-        }
-        self.timer_carry = set_carry;
-        if wake {
+        // The ring is sequenced by a 256x9 PROM (misc p12/p13); its contents
+        // are the t12sb1 table in cyan/d0/D0cardtester misc6.tst, which agrees
+        // with HWM Table 3.10.  The Sel mux feeds the PROM's TestBit from Carry
+        // (states 0-3), the receive data line (4-7), the transmit clock (8-11)
+        // or the receive clock (12-15).  No synchronous modem is attached, so
+        // both clocks read 0, and Send/Sample have nothing to drive.
+        let testbit = match state >> 2 {
+            0 => self.timer_carry,
+            1 => self.rs232_in & 0x80 != 0,
+            _ => false,
+        };
+        let idx = (((!state & 0xf) as usize) << 4)
+            | ((testbit as usize) << 3)
+            | (((data & 0x80 == 0) as usize) << 2)
+            | ((self.timer_wake as usize) << 1)
+            | ((data != 0) as usize);
+        let out = TIMER_PROM[idx];
+        let nd = if out & 0o400 == 0 { data.wrapping_sub(1) } else { data };
+        let ns = ((out >> 4) & 0xf) as u8;
+        self.timer_carry = out & 1 != 0;
+        if out & 2 != 0 {
             self.timer_wake = true;
-            // The slot number reads back complemented: Timer.Mc dispatches
-            // slot 17b to TimerTable+0.
-            self.timer_reg = ((state as u16) << 12) | ((data as u16) << 4) | (!k as u16 & 0xf);
+            // R[0:3] = state, R[4:11] = ~data, R[12:15] = ~slot: the r bus
+            // reaches R through inverting drivers (misc p7, p14); Timer.Mc
+            // dispatches slot 17b to TimerTable+0.
+            self.timer_reg = ((state as u16) << 12) | ((!data as u16 & 0xff) << 4) | (!k as u16 & 0xf);
         }
         self.timers[k] = TimerSlot { state: ns, data: nd };
     }

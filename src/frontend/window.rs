@@ -880,7 +880,8 @@ fn system_rows(c: &Config) -> Rows {
         Model::Dolphin => {
             let o = |k: &str, d: &str| c.options.get(&format!("dolphin.{k}")).cloned().unwrap_or_else(|| d.to_string());
             let boards: usize = o("storage_boards", "4").parse().unwrap_or(4);
-            r.push(("Memory".into(), format!("{} KW", boards * 96)));
+            let kw: usize = o("storage_card_kwords", "96").parse().unwrap_or(96);
+            r.push(("Memory".into(), format!("{} KW", boards * kw)));
             r.push(("Crystal".into(), format!("{} MHz", o("crystal_mhz", "40"))));
         }
         Model::Dorado => {
