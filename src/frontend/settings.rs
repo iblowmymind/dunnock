@@ -50,6 +50,9 @@ enum Pick {
     RigidNew(&'static str),
     Floppy,
     Eeprom,
+    /// The folder a machine's Pup File server serves (the machine's option
+    /// prefix, e.g. "dorado").
+    FtpDir(&'static str),
 }
 
 /// How the window was left this frame.
@@ -196,6 +199,9 @@ impl Settings {
             },
             Pick::Floppy => self.edit.floppy = Some(path),
             Pick::Eeprom => self.edit.eeprom = Some(path),
+            Pick::FtpDir(m) => {
+                self.edit.options.insert(format!("{m}.file_server_dir"), path.display().to_string());
+            }
         }
     }
 
@@ -206,6 +212,15 @@ impl Settings {
                 let _ = std::fs::create_dir_all(&self.disk_dir);
                 self.dialog = FileDialog::new().initial_directory(self.disk_dir.clone()).default_file_name("disk.rd");
                 self.dialog.save_file();
+            }
+            Pick::FtpDir(m) => {
+                let cur = self.edit.options.get(&format!("{m}.file_server_dir")).map(PathBuf::from).filter(|p| p.is_dir());
+                let mut d = FileDialog::new().title("Folder for the Pup File server");
+                if let Some(c) = cur {
+                    d = d.initial_directory(c);
+                }
+                self.dialog = d;
+                self.dialog.pick_directory();
             }
             _ => {
                 self.dialog = FileDialog::new();
@@ -581,7 +596,7 @@ impl Settings {
     /// file server, each off until switched on. A real machine boots the
     /// same way with or without them; they stand in for the boot and file
     /// servers that were on the PARC networks.
-    fn pup_servers(&mut self, ui: &mut egui::Ui, m: &str) {
+    fn pup_servers(&mut self, ui: &mut egui::Ui, m: &'static str) {
         let opts = &mut self.edit.options;
         let flag = |o: &std::collections::BTreeMap<String, String>, k: &str| matches!(o.get(&format!("{m}.{k}")).map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("true" | "on" | "yes" | "1"));
         let mut boot = flag(opts, "boot_server");
@@ -592,6 +607,7 @@ impl Settings {
             None => !dir.trim().is_empty(),
         };
         let mut dir = dir;
+        let mut choose = false;
         widgets::card(ui, "Pup boot server", |ui| {
             ui.checkbox(&mut boot, "Answer Pup boot requests");
             widgets::hint(ui, "A built-in Pup host that answers microcode and boot-file requests from bundled boot files.");
@@ -601,7 +617,10 @@ impl Settings {
             ui.add_enabled_ui(ftp, |ui| {
                 widgets::form(ui, &format!("{m}ftp"), |ui| {
                     widgets::row(ui, "Directory", |ui| {
-                        ui.add(widgets::text_edit(&mut dir));
+                        ui.add(widgets::text_edit(&mut dir).desired_width(300.0));
+                        if ui.button("Choose…").clicked() {
+                            choose = true;
+                        }
                     });
                 });
             });
@@ -610,6 +629,9 @@ impl Settings {
         opts.insert(format!("{m}.boot_server"), boot.to_string());
         opts.insert(format!("{m}.file_server"), ftp.to_string());
         opts.insert(format!("{m}.file_server_dir"), dir);
+        if choose {
+            self.open(Pick::FtpDir(m));
+        }
     }
 
     /// The clock: host local time, host time shifted by a signed offset, or
