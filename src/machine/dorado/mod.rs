@@ -1,10 +1,12 @@
 //! Xerox Dorado (D1): processor, memory system, IFU and I/O.
 
 pub mod cpu;
+pub mod devices;
 pub mod eb;
 pub mod ifu;
 pub mod io;
 pub mod mem;
+pub mod system;
 
 use cpu::Cpu;
 

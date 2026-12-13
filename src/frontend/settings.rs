@@ -273,6 +273,7 @@ impl Settings {
                 });
             }
             Model::Dolphin => self.dolphin_system(ui),
+            Model::Dorado => self.dorado_system(ui),
             Model::Daybreak | Model::Duke => {
                 let duke = self.edit.model == Model::Duke;
                 if duke {
@@ -345,6 +346,44 @@ impl Settings {
         opts.insert("dolphin.crystal_mhz".into(), crystal);
         opts.insert("dolphin.terminal".into(), terminal);
         opts.insert("dolphin.file_server_dir".into(), files);
+    }
+
+    fn dorado_system(&mut self, ui: &mut egui::Ui) {
+        let opts = &mut self.edit.options;
+        let get = |o: &std::collections::BTreeMap<String, String>, k: &str, d: &str| o.get(&format!("dorado.{k}")).cloned().unwrap_or_else(|| d.to_string());
+        let mut mem = get(opts, "memory_mw", "1");
+        let mut mc = get(opts, "microcode", "AltoMesaDorado.eb");
+        let mut files = get(opts, "file_server_dir", "");
+        widgets::card(ui, "Processor", |ui| {
+            widgets::form(ui, "d1sys", |ui| {
+                widgets::row(ui, "Storage", |ui| {
+                    egui::ComboBox::from_id_salt("d1mem").width(240.0).selected_text(format!("{mem}M words")).show_ui(ui, |ui| {
+                        for n in ["1", "2", "4"] {
+                            ui.selectable_value(&mut mem, n.to_string(), format!("{n}M words"));
+                        }
+                    });
+                });
+                widgets::row(ui, "Microcode", |ui| {
+                    egui::ComboBox::from_id_salt("d1mc").width(240.0).selected_text(mc.clone()).show_ui(ui, |ui| {
+                        for (f, d) in crate::machine::dorado::system::MICROCODES {
+                            ui.selectable_value(&mut mc, f.to_string(), format!("{f} — {d}"));
+                        }
+                    });
+                });
+            });
+            widgets::hint(ui, "The microcode loaded at power-on (in the real machine, by the baseboard from the Ethernet or disk). AltoMesaDorado emulates the Alto and runs Alto Mesa; CedarDorado runs Pilot/Cedar.");
+        });
+        widgets::card(ui, "File server", |ui| {
+            widgets::form(ui, "d1ftp", |ui| {
+                widgets::row(ui, "Directory", |ui| {
+                    ui.add(widgets::text_edit(&mut files));
+                });
+            });
+            widgets::hint(ui, "A host folder served by a Pup FTP server on the Ethernet.");
+        });
+        opts.insert("dorado.memory_mw".into(), mem);
+        opts.insert("dorado.microcode".into(), mc);
+        opts.insert("dorado.file_server_dir".into(), files);
     }
 
     fn display(&mut self, ui: &mut egui::Ui) {

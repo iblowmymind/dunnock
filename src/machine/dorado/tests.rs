@@ -125,5 +125,7 @@ fn altomesa_initmap_runs() {
     for ((t, a), n) in v.iter().take(20) {
         eprintln!("  task {t:2} {a:04o}  {n}");
     }
+    let pg = c.mem.map[1];
+    eprintln!("map[0]={:?} map[1]={pg:?} real430={:o} junk-task tpc={:o}", c.mem.map[0], c.mem.storage[0o430], c.tpc[2]);
     eprintln!("manifold {:?}", c.manifold.iter().map(|m| format!("{m:o}")).collect::<Vec<_>>());
 }
