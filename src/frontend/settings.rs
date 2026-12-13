@@ -864,6 +864,7 @@ impl Settings {
                             let help = format!("Add boot files and keep custom rows. Mirror with python3 scripts/parc-mirror.py -o archive --preset {}", preset.id);
                             if ui.selectable_label(false, preset.label).on_hover_text(help).clicked() {
                                 preset.add_to(self.edit.model, &mut rows);
+                                self.edit.options.insert("localnet.boot_preset".into(), preset.id.into());
                                 self.boot_sel = None;
                                 ui.close();
                             }

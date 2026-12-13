@@ -68,15 +68,18 @@ pub fn boot_rows(cfg: &Config) -> Vec<String> {
     for_model(cfg.model).find(|p| p.id == id).map(|p| p.rows()).unwrap_or_default()
 }
 
-pub(super) fn boot_shares(o: &Options, shares: &[Share]) -> Vec<Share> {
-    let mut volumes = shares.to_vec();
+fn mirror_roots<'a>(o: &Options, shares: &'a [Share]) -> impl Iterator<Item = PathBuf> + 'a {
     let explicit = o.get("localnet.archive_dir").filter(|s| !s.is_empty()).map(PathBuf::from);
     // A volume selected under <mirror>/<server>/<volume> also identifies
     // the mirror. Only look for known dependencies with a manifest.
-    let roots = explicit.into_iter().chain(shares.iter().filter_map(|sh| {
+    explicit.into_iter().chain(shares.iter().filter_map(|sh| {
         sh.dir.join("MANIFEST.tsv").is_file().then_some(sh.dir.parent()?.parent()?.to_owned())
-    }));
-    for root in roots {
+    }))
+}
+
+pub(super) fn boot_shares(o: &Options, shares: &[Share]) -> Vec<Share> {
+    let mut volumes = shares.to_vec();
+    for root in mirror_roots(o, shares) {
         for (server, volume) in [
             ("_CD8_", "dorado"), ("_CD8_", "portola"), ("Indigo", "PupGateway"),
             ("Indigo", "daybreak"), ("IO", "Murray"), ("Cyan", "D0"),
@@ -110,8 +113,36 @@ pub(crate) fn startup_file(cfg: &Config, name: &str) -> io::Result<PathBuf> {
     let services = Services::from_options(&cfg.options);
     let store = FileStore::new(services.boot_shares);
     let file = format!("{folder}{name}");
-    BootFile::resolve(&file, &store).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound,
-        format!("Missing {file}. Run python3 scripts/parc-mirror.py -o archive --preset {preset} using the same output folder as your Connectivity volumes. If you have no shares, choose the output folder under System → PARC archive.")))
+    BootFile::resolve(&file, &store).ok_or_else(|| {
+        // Previously the GUI saved only the rows, without a preset id.
+        // Every Dorado preset includes Bootstrap and Initial. Only 1100-alto
+        // supplies the Initial file used to prepare a Dolphin Alto disk.
+        let preset = if cfg.model == Model::Dorado {
+            let rows = boot_rows(cfg);
+            for_model(cfg.model).find(|p| cfg.option("localnet.boot_preset") == Some(p.id))
+                .or_else(|| for_model(cfg.model).find(|p| {
+                    p.rows.lines().all(|line| rows.iter().any(|row| row == line))
+                }))
+                .map_or(preset, |p| p.id)
+        } else {
+            preset
+        };
+        let root = mirror_roots(&cfg.options, &services.shares).next();
+        let (output, hint) = match root {
+            Some(path) => {
+                let escaped = if cfg!(windows) {
+                    path.to_string_lossy().replace('\'', "''")
+                } else {
+                    path.to_string_lossy().replace('\'', "'\\''")
+                };
+                (format!("'{escaped}'"), "Then start the machine again.")
+            }
+            None => ("archive".into(), "Then choose the archive folder under System → PARC archive."),
+        };
+        io::Error::new(io::ErrorKind::NotFound, format!(
+            "Missing {file}. Run this from the Dunnock source folder.\npython3 scripts/parc-mirror.py -o {output} --preset {preset}\n{hint}"
+        ))
+    })
 }
 
 #[cfg(test)]
@@ -136,6 +167,11 @@ mod tests {
         }]);
         assert_eq!(startup_file(&cfg, "Bootstrap.mb").unwrap(), path);
         assert_eq!(Services::from_options(&cfg.options).shares.len(), 1);
+        let cedar_rows = for_model(Model::Dorado).find(|p| p.id == "1132-cedar61").unwrap().rows();
+        crate::localnet::services::set_boot_rows(&mut cfg.options, &cedar_rows);
+        let message = startup_file(&cfg, "Initial.mb").unwrap_err().to_string();
+        assert!(message.contains("--preset 1132-cedar61"));
+        assert!(message.contains(root.to_str().unwrap()));
         std::fs::remove_dir_all(root).unwrap();
     }
 
