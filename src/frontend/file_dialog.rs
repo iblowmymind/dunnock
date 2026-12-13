@@ -66,13 +66,25 @@ impl FileDialog {
         if let Some(name) = &self.filename {
             builder = builder.set_filename(name);
         }
-        // Keep the emulation windows responsive while the user chooses.
-        // native-dialog dispatches AppKit work to the main thread.
-        match std::thread::Builder::new().spawn(move || match mode {
+        // On macOS show() changes the whole application's activation policy
+        // to Accessory. spawn() uses AppKit's completion handler instead.
+        // Only the worker waits for the user, never the event loop.
+        #[cfg(target_os = "macos")]
+        let choose = move || {
+            use futures_lite::future::block_on;
+            match mode {
+                Mode::Open => block_on(builder.open_single_file().spawn()),
+                Mode::Folder => block_on(builder.open_single_dir().spawn()),
+                Mode::Save => block_on(builder.save_single_file().spawn()),
+            }
+        };
+        #[cfg(not(target_os = "macos"))]
+        let choose = move || match mode {
             Mode::Open => builder.open_single_file().show(),
             Mode::Folder => builder.open_single_dir().show(),
             Mode::Save => builder.save_single_file().show(),
-        }) {
+        };
+        match std::thread::Builder::new().spawn(choose) {
             Ok(handle) => self.pending = Some((mode, handle)),
             Err(_) => self.open_embedded(mode),
         }
