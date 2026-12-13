@@ -593,8 +593,8 @@ impl Settings {
         };
         let mut dir = dir;
         widgets::card(ui, "Pup boot server", |ui| {
-            ui.checkbox(&mut boot, "Answer boot requests");
-            widgets::hint(ui, "A built-in Pup host that answers microcode and boot-file requests (and Breath of Life) from the boot files in roms. Off: the machine boots only from its disk, or from a boot server elsewhere on the network.");
+            ui.checkbox(&mut boot, "Answer Pup boot requests");
+            widgets::hint(ui, "A built-in Pup host that answers microcode and boot-file requests from bundled boot files.");
         });
         widgets::card(ui, "Pup File server", |ui| {
             ui.checkbox(&mut ftp, "Serve a folder over Pup FTP");
@@ -605,7 +605,7 @@ impl Settings {
                     });
                 });
             });
-            widgets::hint(ui, "A host folder served by a Pup FTP server on the Ethernet, e.g. {DUNNOCK}<LISP>LISP.SYSOUT");
+            widgets::hint(ui, "A built-in Pup host that serves the selected folder on the Ethernet, e.g. {DUNNOCK}<LISP>LISP.SYSOUT");
         });
         opts.insert(format!("{m}.boot_server"), boot.to_string());
         opts.insert(format!("{m}.file_server"), ftp.to_string());
