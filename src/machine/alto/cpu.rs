@@ -11,8 +11,9 @@
 //! tested in one instruction steers the instruction after next, and the
 //! instruction after a TASK still executes in the old task.
 
-use super::io::{Devices, T_ETHER};
+use super::io::{Devices, T_ETHER, T_ORBIT};
 use super::rom::Micro;
+use super::trident::{T_TRIDENT_RD, T_TRIDENT_WR};
 
 /// Microcycle (ns).
 pub const CYCLE_NS: u64 = 170;
@@ -44,10 +45,9 @@ struct MemRef {
     addr: u32,
     /// Microcycles since the MAR_ (the MAR_ cycle is 1).
     cycle: u32,
-    /// Accesses (fetches or stores) made so far.
-    reads: u8,
-    writes: u8,
-    /// Words latched at the start of the reference (Alto II buffering).
+    /// Double-word half toggle (false = addr, true = addr ^ 1).
+    first_word: bool,
+    /// Words latched on cycles 3 and 4 of the reference (Alto II buffering).
     data: [u16; 2],
     active: bool,
     refresh: bool,
@@ -189,7 +189,8 @@ impl Cpu {
     }
 
     pub fn ram_related(task: u8) -> bool {
-        task == EMULATOR
+        // Alto Hardware Manual section 8.1: tasks 0..=3 and 17B (15) are RAM-related.
+        matches!(task, 0..=3 | 15)
     }
 
     /// Physical address of a reference by `task` to `a`.
@@ -239,24 +240,25 @@ impl Cpu {
     }
 
     /// Would this instruction have to wait for the memory?
+    /// Alto II memory timing (Alto Hardware Manual, section 2):
+    /// cycle 1 = MAR_, cycles 3..=4 = MD_, cycles 5.. = _MD,
+    /// cycle 6 = memory operation complete (new MAR_ permitted).
     fn mem_stall(&self, mi: &Micro) -> bool {
         let m = &self.mem_ref;
+        if !m.active {
+            return false;
+        }
         let consts = mi.f1 == 7 || mi.f2 == 7;
         let md_read = mi.bs == 5 && !consts;
         let xmar = mi.f1 == 1 && mi.f2 == 6;
         let md_write = mi.f2 == 6 && !xmar;
-        if mi.f1 == 1 && m.active {
-            // A new reference waits until the last one is over: 5 cycles,
-            // 6 if a second word was moved.
-            let busy = if m.reads.max(m.writes) > 1 { 6 } else { 5 };
-            if m.cycle < busy {
-                return true;
-            }
-        }
-        if md_read && m.active && m.cycle < 4 {
+        if mi.f1 == 1 {
             return true;
         }
-        if md_write && m.active && m.cycle < 2 {
+        if md_read && m.cycle < 5 {
+            return true;
+        }
+        if md_write && m.cycle < 3 {
             return true;
         }
         false
@@ -267,6 +269,20 @@ impl Cpu {
         self.cycle += 1;
         if self.mem_ref.active {
             self.mem_ref.cycle += 1;
+            match self.mem_ref.cycle {
+                3 if !self.mem_ref.refresh => {
+                    let p = self.mem_ref.addr;
+                    self.mem_ref.data[0] = self.read_word(p);
+                }
+                4 if !self.mem_ref.refresh => {
+                    let p = self.mem_ref.addr ^ 1;
+                    self.mem_ref.data[1] = self.read_word(p);
+                }
+                6 => {
+                    self.mem_ref.active = false;
+                }
+                _ => {}
+            }
         }
         self.dev.clock(self.cycle, &mut self.mem);
         let mi = self.mir;
@@ -320,12 +336,14 @@ impl Cpu {
                 3 | 4 => bus &= self.dev.bus_source(task, mi.bs, self.cycle),
                 5 => {
                     let m = &mut self.mem_ref;
-                    if m.active && !m.refresh {
-                        // The double-word toggle is shared by reads and
-                        // stores: the Ether post stores EPLOC (600) and
-                        // reads EBLOC (601) in one reference.
-                        let k = (m.reads as usize + m.writes as usize).min(1);
-                        m.reads = m.reads.saturating_add(1);
+                    if !m.refresh {
+                        // Alto II latches both words of the double-word read,
+                        // so _MD works on cycle 5 or any cycle after. The
+                        // first_word toggle is shared with MD_ (Ethernet post
+                        // stores EPLOC at 600B on cycle 3 and reads EBLOC at
+                        // 601B on cycle 5).
+                        let k = usize::from(m.first_word);
+                        m.first_word = !m.first_word;
                         bus &= m.data[k];
                     }
                 }
@@ -348,6 +366,16 @@ impl Cpu {
         if task == T_ETHER && matches!(mi.f1, 0o13 | 0o14) {
             // EILFCT and EPFCT drive the bus.
             bus &= self.dev.ether.f1_bus(mi.f1);
+        } else if task == T_ORBIT && matches!(mi.f1, 0o14..=0o17) {
+            bus &= self.dev.orbit.f1_bus(mi.f1);
+        }
+        if matches!(task, T_TRIDENT_WR | T_TRIDENT_RD) && mi.f2 == 0o10 {
+            // Trident STATUS / nSTATUS (F2=10B) drives the bus.
+            bus &= self.dev.trident.status();
+        }
+        if task == T_TRIDENT_RD && mi.bs == 2 && !consts && mi.f2 == 6 && mi.f1 != 1 {
+            // Trident MD_ KDTA (BS=2, F2=6) reads a word from the input FIFO.
+            bus &= self.dev.trident.read_data();
         }
 
         // ALU.
@@ -434,18 +462,27 @@ impl Cpu {
             modv |= self.dev.f2(task, mi.f2, bus, self.cycle);
         }
 
+        if task == T_ORBIT && mi.f1 == 0o17 {
+            modv |= self.dev.orbit.f1_branch(mi.f1);
+        }
+
         // Memory.
         let xmar = mi.f1 == 1 && mi.f2 == 6;
         if mi.f1 == 1 {
             self.mar = alu;
             let p = self.phys(task, alu, xmar);
             let refresh = mi.rsel == 0o37;
-            let data = if refresh { [0, 0] } else { [self.read_word(p), self.read_word(p ^ 1)] };
-            self.mem_ref = MemRef { addr: p, cycle: 1, reads: 0, writes: 0, data, active: true, refresh };
-        } else if mi.f2 == 6 && self.mem_ref.active && !self.mem_ref.refresh {
-            let m = self.mem_ref;
-            let p = if m.writes == 0 { m.addr } else { m.addr ^ 1 };
-            self.mem_ref.writes = m.writes.saturating_add(1);
+            self.mem_ref = MemRef {
+                addr: p,
+                cycle: 1,
+                first_word: false,
+                data: self.mem_ref.data,
+                active: true,
+                refresh,
+            };
+        } else if mi.f2 == 6 && self.mem_ref.active && !self.mem_ref.refresh && matches!(self.mem_ref.cycle, 3 | 4) {
+            let p = if self.mem_ref.first_word { self.mem_ref.addr ^ 1 } else { self.mem_ref.addr };
+            self.mem_ref.first_word = !self.mem_ref.first_word;
             self.write_word(p, bus);
         }
 
@@ -664,5 +701,198 @@ pub fn acsource(ir: u16) -> u16 {
             0o37 => 0o17,
             _ => 0o16,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    fn encode(m: Micro) -> u32 {
+        (u32::from(m.rsel & 0o37) << 27)
+            | (u32::from(m.aluf & 0o17) << 23)
+            | (u32::from(m.bs & 7) << 20)
+            | (u32::from(m.f1 & 0o17) << 16)
+            | (u32::from(m.f2 & 0o17) << 12)
+            | (u32::from(m.load_t) << 11)
+            | (u32::from(m.load_l) << 10)
+            | u32::from(m.next & 0o1777)
+    }
+
+    fn nop(next: u16) -> Micro {
+        Micro { bs: 2, next, ..Micro::default() }
+    }
+
+    /// Build a CPU with a small ROM program starting at address 0.
+    /// Note: reset() puts a synthetic NOP in `mir` and sets `mpc[0] = (ROM0, 0)`,
+    /// so the first `step()` fetches `prog[0]` into `mir` and the second `step()`
+    /// executes `prog[0]`.
+    fn test_cpu(prog: &[Micro]) -> Cpu {
+        let mut rom = vec![encode(nop(0)); 1024];
+        for (i, &mi) in prog.iter().enumerate() {
+            rom[i] = encode(mi);
+        }
+        let konst = vec![0xffff; 256];
+        let dev = Devices::new(&Config::default()).unwrap();
+        Cpu::new(rom, konst, RamConfig::Ram3K, 65536, dev)
+    }
+
+    /// Run until `mir_addr == (ROM0, target)` actually executes (not stalled).
+    fn step_until(c: &mut Cpu, target_addr: u16, limit: usize) -> u64 {
+        for _ in 0..limit {
+            let cur = c.mir_addr;
+            let tp = c.trace_pos;
+            c.step();
+            if cur == (ROM0, target_addr) && c.trace_pos != tp {
+                return c.cycle;
+            }
+        }
+        panic!("did not execute microaddress {target_addr:o} within {limit} cycles");
+    }
+
+    #[test]
+    fn mem_read_stalls_until_cycle_5_and_latches_double_word() {
+        // 0: MAR_ R1 (cycle 1)
+        // 1: L_ MD   (must stall on cycles 2, 3, 4; execute on cycle 5 -> mem[100])
+        // 2: T_ MD   (executes on cycle 6 -> mem[101])
+        // 3: NOP     (cycle 7)
+        // 4: L_ MD   (late read after active=false -> toggles back to mem[100])
+        let prog = [
+            Micro { rsel: 1, bs: 0, f1: 1, next: 1, ..Micro::default() },
+            Micro { bs: 5, load_l: true, next: 2, ..Micro::default() },
+            Micro { bs: 5, load_t: true, next: 3, ..Micro::default() },
+            nop(4),
+            Micro { bs: 5, load_l: true, next: 5, ..Micro::default() },
+            nop(5),
+        ];
+        let mut c = test_cpu(&prog);
+        c.r[1] = 0o100;
+        c.mem[0o100] = 0x1234;
+        c.mem[0o101] = 0x5678;
+
+        // First step executes the reset NOP and fetches prog[0].
+        c.step();
+        let mar_cyc = step_until(&mut c, 0, 10);
+        let rd1_cyc = step_until(&mut c, 1, 10);
+        assert_eq!(rd1_cyc - mar_cyc, 4, "first _MD must execute on memory cycle 5");
+        assert_eq!(c.l, 0x1234);
+
+        let rd2_cyc = step_until(&mut c, 2, 10);
+        assert_eq!(rd2_cyc - mar_cyc, 5, "second _MD must execute on memory cycle 6");
+        assert_eq!(c.t, 0x5678);
+
+        let _ = step_until(&mut c, 3, 10);
+        let _ = step_until(&mut c, 4, 10);
+        assert_eq!(c.l, 0x1234, "late _MD after active=false must toggle back to word 0");
+    }
+
+    #[test]
+    fn mem_write_stalls_until_cycle_3_and_double_word_writes_xor_1() {
+        // 0: MAR_ R1 (cycle 1, odd address 0o101 -> word 0 is 0o101, word 1 is 0o100)
+        // 1: MD_ R2  (must stall on cycle 2; execute on cycle 3 -> writes mem[0o101])
+        // 2: MD_ R3  (executes on cycle 4 -> writes mem[0o100])
+        // 3: MAR_ R4 (must stall on cycle 5; execute on cycle 6)
+        let prog = [
+            Micro { rsel: 1, bs: 0, f1: 1, next: 1, ..Micro::default() },
+            Micro { rsel: 2, bs: 0, f2: 6, next: 2, ..Micro::default() },
+            Micro { rsel: 3, bs: 0, f2: 6, next: 3, ..Micro::default() },
+            Micro { rsel: 4, bs: 0, f1: 1, next: 4, ..Micro::default() },
+            nop(4),
+        ];
+        let mut c = test_cpu(&prog);
+        c.r[1] = 0o101;
+        c.r[2] = 0xaaaa;
+        c.r[3] = 0xbbbb;
+        c.r[4] = 0o200;
+
+        c.step();
+        let mar_cyc = step_until(&mut c, 0, 10);
+        let wr1_cyc = step_until(&mut c, 1, 10);
+        assert_eq!(wr1_cyc - mar_cyc, 2, "first MD_ must execute on memory cycle 3");
+        assert_eq!(c.mem[0o101], 0xaaaa);
+
+        let wr2_cyc = step_until(&mut c, 2, 10);
+        assert_eq!(wr2_cyc - mar_cyc, 3, "second MD_ must execute on memory cycle 4");
+        assert_eq!(c.mem[0o100], 0xbbbb);
+
+        let next_mar_cyc = step_until(&mut c, 3, 10);
+        assert_eq!(next_mar_cyc - mar_cyc, 5, "next MAR_ must execute on memory cycle 6");
+    }
+
+    #[test]
+    fn mem_overlapped_store_then_read_second_word() {
+        // Alto Hardware Manual section 2, p. 8 (Ethernet EPLOC/EBLOC):
+        // MAR_ 600B (cycle 1), MD_ R2 (cycle 3 -> stores 600B), L_ MD (cycle 5 -> reads 601B).
+        let prog = [
+            Micro { rsel: 1, bs: 0, f1: 1, next: 1, ..Micro::default() },
+            Micro { rsel: 2, bs: 0, f2: 6, next: 2, ..Micro::default() },
+            Micro { bs: 5, load_l: true, next: 3, ..Micro::default() },
+            nop(3),
+        ];
+        let mut c = test_cpu(&prog);
+        c.r[1] = 0o600;
+        c.r[2] = 0x0377;
+        c.mem[0o600] = 0x1111;
+        c.mem[0o601] = 0x2222;
+
+        c.step();
+        let mar_cyc = step_until(&mut c, 0, 10);
+        let _ = step_until(&mut c, 1, 10);
+        let rd_cyc = step_until(&mut c, 2, 10);
+        assert_eq!(rd_cyc - mar_cyc, 4, "_MD must execute on cycle 5");
+        assert_eq!(c.mem[0o600], 0x0377);
+        assert_eq!(c.l, 0x2222, "overlapped _MD after single MD_ must read addr ^ 1");
+    }
+
+    #[test]
+    fn mem_overlapped_md_read_and_mar_in_same_instruction() {
+        // BravoX Butte microcode: MAR_ and _MD in the same microinstruction.
+        // 0: MAR_ R1 (reads pointer at mem[0o100] = 0o200)
+        // 1: MAR_ L_ MD (must stall until cycle 6, read 0o200, and start MAR_ 0o200)
+        // 2: T_ MD (reads mem[0o200] = 0xbeef on cycle 5 of the second reference)
+        let prog = [
+            Micro { rsel: 1, bs: 0, f1: 1, next: 1, ..Micro::default() },
+            Micro { bs: 5, f1: 1, load_l: true, next: 2, ..Micro::default() },
+            Micro { bs: 5, load_t: true, next: 3, ..Micro::default() },
+            nop(3),
+        ];
+        let mut c = test_cpu(&prog);
+        c.r[1] = 0o100;
+        c.mem[0o100] = 0o200;
+        c.mem[0o200] = 0xbeef;
+
+        c.step();
+        let mar1_cyc = step_until(&mut c, 0, 10);
+        let mar2_cyc = step_until(&mut c, 1, 10);
+        assert_eq!(mar2_cyc - mar1_cyc, 5, "combined _MD + MAR_ must wait until cycle 6");
+        assert_eq!(c.l, 0o200);
+        assert_eq!(c.mar, 0o200);
+
+        let _ = step_until(&mut c, 2, 10);
+        assert_eq!(c.t, 0xbeef);
+    }
+
+    #[test]
+    fn mem_md_write_on_cycle_5_is_noop() {
+        // MADTEST ALU test executes _MD and MD_ in the same instruction:
+        // stalls until cycle 5 for _MD, and MD_ on cycle 5 must not corrupt memory.
+        let prog = [
+            Micro { rsel: 1, bs: 0, f1: 1, next: 1, ..Micro::default() },
+            Micro { bs: 5, f2: 6, load_l: true, next: 2, ..Micro::default() },
+            nop(2),
+        ];
+        let mut c = test_cpu(&prog);
+        c.r[1] = 0o100;
+        c.mem[0o100] = 0x1357;
+        c.mem[0o101] = 0x2468;
+
+        c.step();
+        let mar_cyc = step_until(&mut c, 0, 10);
+        let both_cyc = step_until(&mut c, 1, 10);
+        assert_eq!(both_cyc - mar_cyc, 4, "_MD + MD_ must stall until cycle 5");
+        assert_eq!(c.l, 0x1357);
+        assert_eq!(c.mem[0o100], 0x1357, "MD_ on cycle 5 must not overwrite mem[addr]");
+        assert_eq!(c.mem[0o101], 0x2468, "MD_ on cycle 5 must not overwrite mem[addr ^ 1]");
     }
 }

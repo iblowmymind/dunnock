@@ -49,6 +49,7 @@ enum Pick {
     Rigid,
     RigidNew(&'static str),
     Diablo1,
+    Trident(usize, Option<&'static str>),
     BootFolder(&'static str),
     PupFile(usize),
     AltoFile(&'static str),
@@ -85,6 +86,7 @@ pub struct Settings {
     share_sel: Option<usize>,
     /// The selected row of the boot file table.
     boot_sel: Option<usize>,
+    trident_unit: usize,
 }
 
 impl Settings {
@@ -102,6 +104,7 @@ impl Settings {
             error: None,
             share_sel: None,
             boot_sel: None,
+            trident_unit: 0,
         }
     }
 
@@ -205,6 +208,15 @@ impl Settings {
                 self.edit.hard_disk = Some(path);
                 self.edit.daybreak.disk_auto = true;
             }
+            Pick::Trident(unit, kind) => {
+                if let Some(kind) = kind {
+                    if let Err(error) = machine::new_disk(Model::Dorado, kind, &path, self.edit.host_id) {
+                        self.error = Some(error);
+                        return;
+                    }
+                }
+                self.edit.options.insert(format!("alto.trident{unit}"), path.display().to_string());
+            }
             Pick::Diablo1 => {
                 self.edit.options.insert("alto.disk1".into(), path.display().to_string());
             }
@@ -271,7 +283,7 @@ impl Settings {
         }
         self.pick = Some(pick);
         match pick {
-            Pick::RigidNew(_) => {
+            Pick::RigidNew(_) | Pick::Trident(_, Some(_)) => {
                 let _ = std::fs::create_dir_all(&self.disk_dir);
                 self.dialog = FileDialog::new().initial_directory(self.disk_dir.clone()).default_file_name("disk.rd");
                 self.dialog.save_file();
@@ -373,8 +385,8 @@ impl Settings {
 
     fn archive_folder(&mut self, ui: &mut egui::Ui) {
         const KEY: &str = "localnet.archive_dir";
-        widgets::card(ui, "PARC archive", |ui| {
-            ui.label(self.edit.option(KEY).unwrap_or("Use the mirror containing a shared volume"));
+        widgets::card(ui, "PARC archive (optional)", |ui| {
+            ui.label(self.edit.option(KEY).unwrap_or("Automatic from Connectivity → Pup File server"));
             ui.horizontal(|ui| {
                 if ui.button("Choose mirror root…").clicked() {
                     self.open(Pick::BootFolder(KEY));
@@ -384,9 +396,9 @@ impl Settings {
                 }
             });
             let hint = if self.edit.model == Model::Dorado {
-                "Power-on needs Bootstrap.mb and Initial.mb. Mirror a 1132 preset, then choose the output folder here or add a mirrored volume in Connectivity."
+                "Leave this blank if you added a mirrored volume in Connectivity. Run the 1132 preset in the same mirror to supply Bootstrap.mb and Initial.mb. For a machine without shares, choose the mirror root here."
             } else {
-                "Importing an Alto disk needs InitialAltoD0.eb from the 1100-alto preset. Choose the output folder here or add a mirrored volume in Connectivity."
+                "Leave this blank if you added a mirrored volume in Connectivity. Importing an Alto disk needs InitialAltoD0.eb from the 1100-alto preset. For a machine without shares, choose the mirror root here."
             };
             widgets::hint(ui, hint);
         });
@@ -717,6 +729,36 @@ impl Settings {
             Model::Dorado => self.alto_import(ui, "dorado"),
             _ => {}
         }
+        if model == Model::Alto {
+            widgets::card(ui, "Trident drives", |ui| {
+                egui::ComboBox::from_id_salt("trident_unit")
+                    .selected_text(format!("Unit {}", self.trident_unit))
+                    .show_ui(ui, |ui| {
+                        for unit in 0..machine::alto::trident::MAX_DRIVES {
+                            ui.selectable_value(&mut self.trident_unit, unit, format!("Unit {unit}"));
+                        }
+                    });
+                let unit = self.trident_unit;
+                let key = format!("alto.trident{unit}");
+                ui.add(egui::Label::new(self.edit.option(&key).unwrap_or("None")).wrap());
+                ui.horizontal(|ui| {
+                    if ui.button("Choose…").clicked() {
+                        self.open(Pick::Trident(unit, None));
+                    }
+                    ui.menu_button("New Disk", |ui| {
+                        for (kind, label) in [("t80-tfs", "T-80 (Alto TFS)"), ("t300-tfs", "T-300 (Alto TFS)")] {
+                            if ui.button(label).clicked() {
+                                self.open(Pick::Trident(unit, Some(kind)));
+                                ui.close();
+                            }
+                        }
+                    });
+                    if ui.add_enabled(self.edit.option(&key).is_some(), egui::Button::new("Remove")).clicked() {
+                        self.edit.options.remove(&key);
+                    }
+                });
+            });
+        }
         if model.has_floppy() {
             widgets::card(ui, "Floppy disk", |ui| {
                 ui.add(egui::Label::new(name(&self.edit.floppy)).wrap());
@@ -963,7 +1005,7 @@ impl Settings {
                 if ten {
                     "Each folder is a volume of the server named, and every server name is a Pup host of its own: /tmp/a shared as [Cyan]<TEST1> makes /tmp/a/b/c.txt [Cyan]<TEST1>b>c.txt. A folder with no server is on Dunnock. A folder exported from an IFS with a MANIFEST.tsv is served as the archive describes it, read-only, title-case names included; any other folder by its own file names, versions written name!N. Names match without regard to case."
                 } else {
-                    "Each folder is a volume of its own under the name given, and its subfolders keep their places: with /tmp/a shared as <TEST1>, /tmp/a/b/c.txt is {Dunnock}<TEST1>b>c.txt. Every server name reaches the one Pup host on this network, so volumes are told apart by name alone. Names match without regard to case, as on an IFS."
+                    "Share an ordinary writable folder for user files. Mirrors with MANIFEST.tsv are read-only. All server names reach the same Pup host, so give each volume a distinct name. With /tmp/a shared as <TEST1>, /tmp/a/b/c.txt is {Dunnock}<TEST1>b>c.txt. Names match without regard to case."
                 },
             );
         });

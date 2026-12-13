@@ -7,10 +7,13 @@ use std::io;
 use super::disk::Disk;
 use super::display::Display;
 use super::ether::Ether;
+use super::orbit::Orbit;
+use super::trident::{Trident, T_TRIDENT_RD, T_TRIDENT_WR};
 use crate::config::Config;
 use crate::input::{Key, MouseButton};
 use crate::video::Framebuffer;
 
+pub const T_ORBIT: u8 = 1;
 pub const T_KSEC: u8 = 4;
 pub const T_ETHER: u8 = 7;
 pub const T_KWD: u8 = 14;
@@ -19,6 +22,8 @@ pub struct Devices {
     pub display: Display,
     pub disk: Disk,
     pub ether: Ether,
+    pub orbit: Orbit,
+    pub trident: Trident,
     /// Keyboard words 177034-177037B, active low.
     pub kb: [u16; 4],
     /// UTILIN: keyset and mouse buttons, active low.
@@ -34,6 +39,8 @@ impl Devices {
             display: Display::new(),
             disk: Disk::new(cfg)?,
             ether: Ether::new(cfg),
+            orbit: Orbit::new(cfg),
+            trident: Trident::new(cfg)?,
             kb: [0xffff; 4],
             utilin: 0o176777,
             mouse_dx: 0,
@@ -49,16 +56,24 @@ impl Devices {
         }
         self.disk.clock(cycle);
         self.ether.clock(cycle);
+        self.orbit.clock(cycle);
+        self.trident.clock(cycle);
     }
 
     pub fn wakeups(&self) -> u16 {
-        self.display.wakeups() | self.disk.wakeups() | self.ether.wakeups()
+        self.display.wakeups()
+            | self.disk.wakeups()
+            | self.ether.wakeups()
+            | self.trident.wakeups()
+            | self.orbit.wakeups()
     }
 
     /// Hardware reset (boot).
     pub fn reset(&mut self) {
         self.disk.reset();
         self.ether.reset();
+        self.orbit.reset();
+        self.trident.reset();
     }
 
     /// The task switch selected `task`.
@@ -127,6 +142,7 @@ impl Devices {
 
     pub fn f1(&mut self, task: u8, f1: u8, bus: u16, cycle: u64) {
         match task {
+            T_ORBIT => self.orbit.f1(f1, cycle),
             T_KSEC | T_KWD => self.disk.f1(task, f1, bus, cycle),
             T_ETHER => self.ether.f1(f1, bus, cycle),
             _ => {
@@ -139,8 +155,10 @@ impl Devices {
 
     pub fn f2(&mut self, task: u8, f2: u8, bus: u16, cycle: u64) -> u16 {
         match task {
+            T_ORBIT => self.orbit.f2(f2, bus, cycle),
             T_KSEC | T_KWD => self.disk.f2(task, f2, bus, cycle),
             T_ETHER => self.ether.f2(f2, bus, cycle),
+            T_TRIDENT_WR | T_TRIDENT_RD => self.trident.f2(task, f2, bus, cycle),
             _ => self.display.f2(task, f2, bus),
         }
     }
@@ -148,6 +166,8 @@ impl Devices {
     /// STARTF (SIO): returns true when the command asks for a boot.
     pub fn startf(&mut self, bus: u16, cycle: u64) -> bool {
         self.ether.startf(bus, cycle);
+        self.orbit.startf(bus, cycle);
+        self.trident.startf(bus, cycle);
         bus & 0x8000 != 0 && self.ether.present()
     }
 
@@ -193,5 +213,6 @@ impl Devices {
 
     pub fn flush(&mut self) {
         self.disk.flush();
+        self.trident.flush();
     }
 }

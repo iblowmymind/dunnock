@@ -168,7 +168,7 @@ impl DriveKind {
             DriveKind::T300 => 19,
         }
     }
-    fn code(self) -> u16 {
+    pub(crate) fn code(self) -> u16 {
         match self {
             DriveKind::T80 => 80,
             DriveKind::T300 => 300,
@@ -378,7 +378,7 @@ impl DiskDrive {
         self.write_image(path, File::create(path).map_err(|e| format!("{}: {e}", path.display()))?)
     }
 
-    pub(super) fn save_import(&mut self, path: &Path, rebuild: bool) -> Result<(), String> {
+    pub(crate) fn save_import(&mut self, path: &Path, rebuild: bool) -> Result<(), String> {
         if rebuild {
             self.save(path)?;
         } else {

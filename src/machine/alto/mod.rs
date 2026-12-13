@@ -6,8 +6,10 @@ pub mod disk;
 pub mod display;
 pub mod ether;
 pub mod io;
+pub mod orbit;
 pub mod rom;
 pub mod system;
+pub mod trident;
 
 #[cfg(test)]
 mod tests;

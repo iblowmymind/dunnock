@@ -10,7 +10,16 @@ use crate::machine::Machine;
 fn alto_session() {
     let mut cfg = crate::config::Config::default();
     cfg.model = crate::machine::Model::Alto;
-    for (env, key) in [("ALRAM", "alto.ram"), ("ALBANKS", "alto.memory_banks"), ("ALBOOTDIR", "alto.boot_dir"), ("ALKEYS", "alto.boot_keys")] {
+    for (env, key) in [
+        ("ALRAM", "alto.ram"),
+        ("ALBANKS", "alto.memory_banks"),
+        ("ALBOOTDIR", "alto.boot_dir"),
+        ("ALKEYS", "alto.boot_keys"),
+        ("ALTRIDENT0", "alto.trident0"),
+        ("ALTRIDENT0_MODEL", "alto.trident0.model"),
+        ("ALTRIDENT1", "alto.trident1"),
+        ("ALTRIDENT1_MODEL", "alto.trident1.model"),
+    ] {
         if let Ok(v) = std::env::var(env) {
             cfg.options.insert(key.into(), v);
         }
@@ -51,7 +60,13 @@ fn alto_session() {
             a.cpu.r[6],
             a.cpu.recent().iter().rev().take(16).map(|(t, b, p)| format!("{t}:{b}:{p:o}")).collect::<Vec<_>>()
         )),
-        "dev" => Some(format!("display {}; disk {}; wake {:o}", a.cpu.dev.display.debug_state(), a.cpu.dev.disk.debug_state(), a.cpu.dev.wakeups())),
+        "dev" => Some(format!(
+            "display {}; disk {}; trident {}; wake {:o}",
+            a.cpu.dev.display.debug_state(),
+            a.cpu.dev.disk.debug_state(),
+            a.cpu.dev.trident.debug_state(),
+            a.cpu.dev.wakeups()
+        )),
         "mem" => {
             let x = usize::from_str_radix(arg.trim(), 8).ok()?;
             Some((0..8).map(|i| format!("{:06o}", a.cpu.mem[(x + i) & 0x3ffff])).collect::<Vec<_>>().join(" "))
