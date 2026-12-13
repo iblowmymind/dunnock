@@ -1,0 +1,27 @@
+//! Xerox Dorado (D1): processor, memory system, IFU and I/O.
+
+pub mod cpu;
+pub mod eb;
+pub mod ifu;
+pub mod io;
+pub mod mem;
+
+use cpu::Cpu;
+
+/// Load an .eb image into the control store, IFUM and RM.
+pub fn load_image(cpu: &mut Cpu, img: &eb::Image) {
+    for it in &img.items {
+        match *it {
+            eb::Item::Im { addr, word } => cpu.im[addr as usize & 0o7777] = word,
+            eb::Item::Ifum { addr, lh, rh } => {
+                let i = (((addr >> 8) & 3) as usize) << 8 | (addr & 0xFF) as usize;
+                cpu.ifu.ifum_lh[i] = lh;
+                cpu.ifu.ifum_rh[i] = rh;
+            }
+            eb::Item::Rm { addr, value } => cpu.rm[addr as usize & 0xFF] = value,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

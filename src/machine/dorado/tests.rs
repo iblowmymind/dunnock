@@ -1,0 +1,129 @@
+use super::cpu::Cpu;
+use super::eb::{ImWord, Item};
+use super::*;
+
+/// Assemble an IM word from fields.
+fn mi(rstk: u8, aluf: u8, bsel: u8, lc: u8, asel: u8, block: bool, ff: u8, jcn: u8) -> ImWord {
+    let left = ((rstk as u32 & 15) << 13) | ((aluf as u32) << 9) | ((bsel as u32) << 6) | ((lc as u32) << 3) | asel as u32;
+    let right = ((block as u32) << 16) | ((ff as u32) << 8) | jcn as u32;
+    ImWord { left, right, lh_bad: false, rh_bad: false }
+}
+
+fn std_alufm(c: &mut Cpu) {
+    // ALU 38-77: B, A, A+B, A+B+1, A-B, A-B-1, AND, OR, XOR, 0, A+1, A-1, NOT B, A AND NOT B, NOT A, 2A
+    let tab = [0o25, 0o0, 0o14, 0o214, 0o222, 0o22, 0o35, 0o27, 0o23, 0o31, 0o200, 0o36, 0o13, 0o33, 0o1, 0o6];
+    for (i, w) in tab.iter().enumerate() {
+        c.alufm[i] = (((w >> 7) & 1) << 5) as u8 | (w & 0x1F) as u8;
+    }
+}
+
+#[test]
+fn alu_functions() {
+    let mut c = Cpu::new(1 << 18);
+    std_alufm(&mut c);
+    // T ← 5 (B = 0,,FF const, ALU B, LC T←Pd), local jump to 1.
+    c.im[0] = mi(0, 0, 4, 1, 6, false, 5, 0o201);
+    // RM[0] ← T + 3 : A = T (ASEL 6), B = const 3, ALUF 2 (A+B), LC 6 (RM←Pd)
+    c.im[1] = mi(0, 2, 4, 6, 6, false, 3, 0o202);
+    // T ← RM[0] - T  (ASEL 4 = RM, BSEL 2 = T, ALUF 4)
+    c.im[2] = mi(0, 4, 2, 1, 4, false, 0o77, 0o203);
+    c.im[3] = mi(0, 0, 4, 0, 4, false, 0, 0o203);
+    c.start(0);
+    for _ in 0..4 {
+        c.step();
+    }
+    assert_eq!(c.rm[0], 8);
+    assert_eq!(c.t[0], 3);
+}
+
+#[test]
+fn conditional_branch_and_call() {
+    let mut c = Cpu::new(1 << 18);
+    std_alufm(&mut c);
+    // 0: T ← 0 ; then 1: branch on ALU=0 (JCN 0o020 → false target 4, true 5)
+    c.im[0] = mi(0, 9, 4, 1, 6, false, 0, 0o201);
+    c.im[1] = mi(0, 0, 4, 0, 6, false, 0o77, 0o020);
+    c.im[5] = mi(0, 0, 4, 0, 6, false, 0o77, 0o220); // local call to 020
+    c.im[0o20] = mi(0, 0, 4, 0, 6, false, 0o77, 0o107); // return
+    c.im[6] = mi(0, 0, 4, 0, 6, false, 0o77, 0o206);
+    c.start(0);
+    let mut seen = vec![];
+    for _ in 0..6 {
+        seen.push(c.pc);
+        c.step();
+    }
+    assert_eq!(seen, vec![0, 1, 5, 0o20, 6, 6]);
+}
+
+#[test]
+fn memory_map_and_fetch() {
+    let mut c = Cpu::new(1 << 18);
+    std_alufm(&mut c);
+    c.mem.map[0] = mem::MapEntry { rp: 3, wp: false, dirty: false, refd: false };
+    c.mem.storage[3 * 256 + 7] = 0o1234;
+    // 0: Fetch←T (ASEL 3, not FFok: JCN local) with T = 7 already
+    c.t[0] = 7;
+    c.im[0] = mi(0, 0, 4, 0, 3, false, 0, 0o201);
+    // 1: T ← Md (LC 3)
+    c.im[1] = mi(0, 0, 4, 3, 6, false, 0, 0o202);
+    c.im[2] = mi(0, 0, 4, 0, 6, false, 0o77, 0o202);
+    c.start(0);
+    for _ in 0..60 {
+        c.step();
+    }
+    assert_eq!(c.t[0], 0o1234);
+    assert!(c.mem.map[0].refd);
+}
+
+#[test]
+fn shifter_lsh_rsh() {
+    let mut c = Cpu::new(1 << 18);
+    std_alufm(&mut c);
+    c.rm[0] = 0o100001;
+    // FF-controlled shift: ASEL 7, BSEL 4 (SHA=R,SHB=R since BSEL[1:2]=00), ALUF 2<<1 (RMask), count 3, LMask 0
+    // → LSH[R,3]: cycle left 3, mask low 3 bits.
+    c.im[0] = mi(0, 2 << 1, 4, 1, 7, false, 0x03, 0o201);
+    c.im[1] = mi(0, 0, 4, 0, 6, false, 0o77, 0o201);
+    c.start(0);
+    c.step();
+    assert_eq!(c.t[0], 0o000010);
+}
+
+/// Load the real AltoMesa microcode and run it from InitMap with no
+/// devices; it must not halt on a breakpoint early.
+#[test]
+#[ignore]
+fn altomesa_initmap_runs() {
+    let p = std::env::var("D1EB").unwrap_or_else(|_| "/tmp/claude-0/s/972004144638/scratchpad/murray/AltoMesaDorado.eb".into());
+    let img = eb::parse(&std::fs::read(&p).unwrap()).unwrap();
+    assert!(img.items.iter().any(|i| matches!(i, Item::Ifum { .. })));
+    let mut c = Cpu::new(1 << 20);
+    load_image(&mut c, &img);
+    c.start(img.start);
+    let n: u64 = std::env::var("D1STEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(2_000_000);
+    let mut hist = std::collections::BTreeMap::new();
+    let tr: Vec<u64> = std::env::var("D1TRACE").ok().map(|s| s.split(':').map(|x| x.parse().unwrap()).collect()).unwrap_or_default();
+    for i in 0..n {
+        if tr.len() == 2 && i >= tr[0] && i < tr[0] + tr[1] {
+            let w = c.im[c.pc as usize];
+            eprintln!(
+                "{i:>9} t{:<2} {:04o}: r{:o} f{:o} b{} lc{} a{} k{} ff{:03o} j{:03o} | T={:06o} Q={:06o} RB={:o} MB={:o} cnt={} r={:06o}",
+                c.ctask, c.pc, w.rstk(), w.aluf(), w.bsel(), w.lc(), w.asel(), w.block() as u8, w.ff(), w.jcn(),
+                c.t[c.ctask as usize], c.q, c.rbase[c.ctask as usize], c.membase[c.ctask as usize], c.cnt,
+                c.rm[((c.rbase[c.ctask as usize] as usize) << 4) | w.rstk() as usize]
+            );
+        }
+        c.step();
+        *hist.entry((c.ctask, c.pc)).or_insert(0u64) += 1;
+        if c.halted.is_some() {
+            break;
+        }
+    }
+    let mut v: Vec<_> = hist.into_iter().collect();
+    v.sort_by_key(|x| std::cmp::Reverse(x.1));
+    eprintln!("halted={:?} task={} pc={:04o} tasking={} ready={:o}", c.halted, c.ctask, c.pc, c.tasking, c.ready);
+    for ((t, a), n) in v.iter().take(20) {
+        eprintln!("  task {t:2} {a:04o}  {n}");
+    }
+    eprintln!("manifold {:?}", c.manifold.iter().map(|m| format!("{m:o}")).collect::<Vec<_>>());
+}

@@ -2,6 +2,7 @@
 
 pub mod dandelion;
 pub mod dolphin;
+pub mod dorado;
 pub mod daybreak;
 pub mod duke;
 
