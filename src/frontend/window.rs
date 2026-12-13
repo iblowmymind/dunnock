@@ -52,6 +52,7 @@ pub fn run(launch: Launch) {
 struct NewMachine {
     name: String,
     model: Model,
+    alto_type: machine::alto::SystemType,
     /// Make a blank disk of this type in the machine's folder.
     disk: Option<&'static str>,
     error: Option<String>,
@@ -254,6 +255,9 @@ impl App {
     fn create_machine(&mut self) {
         let Some(n) = self.new_machine.as_mut() else { return };
         let mut cfg = Library::template(n.model, n.name.trim());
+        if n.model == Model::Alto {
+            n.alto_type.store(&mut cfg);
+        }
         let disk = n.disk;
         match self.library.create(cfg.clone()) {
             Ok(i) => {
@@ -341,7 +345,14 @@ impl App {
     }
 
     fn new_machine_dialog(&mut self) {
-        self.new_machine = Some(NewMachine { name: String::new(), model: Model::Daybreak, disk: None, error: None, focus: true });
+        self.new_machine = Some(NewMachine {
+            name: String::new(),
+            model: Model::Daybreak,
+            alto_type: Default::default(),
+            disk: None,
+            error: None,
+            focus: true,
+        });
     }
 
     fn quit(&mut self, ctx: &egui::Context) {
@@ -512,7 +523,7 @@ impl App {
                 for index in 0..self.library.profiles.len() {
                     let p = &self.library.profiles[index];
                     let s = self.session_index(&p.id).map(|i| &self.sessions[i]);
-                    let model = if self.is_external(p) { format!("{} · file", p.config.model.label()) } else { p.config.model.label().to_string() };
+                    let model = if self.is_external(p) { format!("{} · file", p.config.model_label()) } else { p.config.model_label().to_string() };
                     let (name, state, lamp, on) = (p.config.display_name(), state_text(s), s.map(|s| s.running), s.is_some());
                     let response = machine_row(ui, &name, &model, state, lamp, self.selected == index);
                     if response.clicked() || response.double_clicked() || response.secondary_clicked() {
@@ -581,7 +592,7 @@ impl App {
                     let details_width = (ui.available_width() - preview - style::SECTION).max(220.);
                     ui.allocate_ui_with_layout(egui::vec2(details_width, 0.), egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.heading(p.config.display_name());
-                        widgets::quiet(ui, p.config.model.label());
+                        widgets::quiet(ui, p.config.model_label());
                         ui.add_space(style::PAD);
                         widgets::card(ui, "System", |ui| details(ui, "system", &system_rows(&p.config)));
                     });
@@ -677,7 +688,8 @@ impl App {
                 ui.set_width(440.0);
                 widgets::form(ui, "new-machine", |ui| {
                     widgets::row(ui, "Name", |ui| {
-                        let r = ui.add(widgets::text_edit(&mut n.name).hint_text(n.model.label()).desired_width(300.0));
+                        let hint = if n.model == Model::Alto { n.alto_type.name() } else { n.model.label() };
+                        let r = ui.add(widgets::text_edit(&mut n.name).hint_text(hint).desired_width(300.0));
                         if std::mem::take(&mut n.focus) {
                             r.request_focus();
                         }
@@ -694,6 +706,9 @@ impl App {
                             }
                         });
                     });
+                    if n.model == Model::Alto {
+                        settings::alto_type_row(ui, &mut n.alto_type, 300.0);
+                    }
                     let types = machine::disk_types(n.model);
                     widgets::row(ui, "Rigid disk", |ui| {
                         let text = n.disk.and_then(|k| types.iter().find(|t| t.0 == k)).map(|t| t.1.clone()).unwrap_or_else(|| "None".into());
@@ -921,9 +936,9 @@ fn system_rows(c: &Config) -> Rows {
             r.push(("Power-on keys".into(), if keys.trim().is_empty() { "None".into() } else { keys }));
         }
         Model::Alto => {
-            let o = |k: &str, d: &str| c.options.get(&format!("alto.{k}")).cloned().unwrap_or_else(|| d.to_string());
-            r.push(("Memory".into(), format!("{}K words", 64 * o("memory_banks", "4").parse::<u32>().unwrap_or(4))));
-            r.push(("Control RAM".into(), o("ram", "3k").to_uppercase()));
+            let system = machine::alto::SystemType::from_config(c);
+            r.push(("Hardware".into(), system.label().into()));
+            r.push(("Memory".into(), format!("{}K words", 64 * system.memory_banks(c))));
         }
         Model::Daybreak | Model::Duke => {
             use crate::machine::daybreak::sysconfig;

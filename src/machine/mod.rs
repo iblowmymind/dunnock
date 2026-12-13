@@ -24,7 +24,7 @@ pub enum Model {
     Dolphin,
     /// Xerox 1132 "Dorado" (D1).
     Dorado,
-    /// Xerox Alto II.
+    /// Xerox Alto I or Alto II XM.
     Alto,
 }
 
@@ -96,7 +96,7 @@ impl Model {
             Model::Duke => "Xerox 6085-2 (Duke)",
             Model::Dolphin => "Xerox 1100 (Dolphin)",
             Model::Dorado => "Xerox 1132 (Dorado)",
-            Model::Alto => "Xerox Alto II",
+            Model::Alto => "Xerox Alto",
         }
     }
 

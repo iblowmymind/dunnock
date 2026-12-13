@@ -3,6 +3,7 @@
 //! and saved to its file on OK.
 
 use crate::config::{Config, DateTime, NetInterface, TodMode};
+use crate::machine::alto::SystemType;
 use crate::machine::daybreak::sysconfig::{self, Kind};
 use crate::machine::{self, Model};
 use super::{style, widgets};
@@ -12,6 +13,19 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 mod instructions;
+
+pub(super) fn alto_type_row(ui: &mut egui::Ui, system: &mut SystemType, width: f32) {
+    widgets::row(ui, "Hardware", |ui| {
+        egui::ComboBox::from_id_salt("alto-type")
+            .width(width)
+            .selected_text(system.label())
+            .show_ui(ui, |ui| {
+                for ty in SystemType::ALL {
+                    ui.selectable_value(system, ty, ty.label());
+                }
+            });
+    });
+}
 
 #[cfg(test)]
 mod layout_tests {
@@ -42,6 +56,27 @@ mod layout_tests {
                 width = ui.min_size().x;
             }).textures_delta.clear();
             assert!(width <= 441., "{model:?}: {width}");
+        }
+    }
+
+    #[test]
+    fn alto_hardware_fits_and_preserves_xm_memory() {
+        let ctx = egui::Context::default();
+        style::install(&ctx);
+        let mut cfg = Config { model: Model::Alto, ..Default::default() };
+        cfg.set("alto", "memory_banks", "3").unwrap();
+        let mut settings = Settings::new("test".into(), &cfg, Page::System, false, PathBuf::new());
+        for system in SystemType::ALL {
+            system.store(&mut settings.edit);
+            let mut width = 0.;
+            ctx.run_ui(Default::default(), |ui| {
+                ui.set_width(400.);
+                settings.system(ui);
+                width = ui.min_size().x;
+            }).textures_delta.clear();
+            assert!(width <= 401., "{system:?}: {width}");
+            assert_eq!(SystemType::from_config(&settings.edit), system);
+            assert_eq!(settings.edit.option("alto.memory_banks"), Some("3"));
         }
     }
 
@@ -623,27 +658,29 @@ impl Settings {
     }
 
     fn alto_system(&mut self, ui: &mut egui::Ui) {
-        let opts = &mut self.edit.options;
-        let get = |o: &std::collections::BTreeMap<String, String>, k: &str, d: &str| o.get(&format!("alto.{k}")).cloned().unwrap_or_else(|| d.to_string());
-        let mut banks = get(opts, "memory_banks", "4");
-        let mut ram = get(opts, "ram", "3k");
-        let mut keys = get(opts, "boot_keys", "").trim().to_ascii_uppercase();
+        let mut system = SystemType::from_config(&self.edit);
+        let mut keys = self.edit.option("alto.boot_keys").unwrap_or("").trim().to_ascii_uppercase();
         widgets::card(ui, "Processor", |ui| {
             widgets::form(ui, "altosys", |ui| {
+                alto_type_row(ui, &mut system, 250.0);
                 widgets::row(ui, "Memory", |ui| {
-                    egui::ComboBox::from_id_salt("altomem").width(240.0).selected_text(format!("{}K words", 64 * banks.parse::<u32>().unwrap_or(4))).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut banks, "1".to_string(), "64K words (standard)");
-                        ui.selectable_value(&mut banks, "4".to_string(), "256K words (extended memory)");
-                    });
-                });
-                widgets::row(ui, "Control RAM", |ui| {
-                    egui::ComboBox::from_id_salt("altoram").width(240.0).selected_text(ram.to_uppercase()).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut ram, "1k".to_string(), "1K RAM");
-                        ui.selectable_value(&mut ram, "3k".to_string(), "3K RAM, 8 S-register banks");
-                    });
+                    if system == SystemType::AltoI {
+                        ui.label("64K words");
+                        return;
+                    }
+                    let mut banks = system.memory_banks(&self.edit);
+                    egui::ComboBox::from_id_salt("altomem")
+                        .width(250.0)
+                        .selected_text(format!("{}K words", 64 * banks))
+                        .show_ui(ui, |ui| {
+                            for count in 1..=4 {
+                                ui.selectable_value(&mut banks, count, format!("{}K words", 64 * count));
+                            }
+                        });
+                    self.edit.options.insert("alto.memory_banks".into(), banks.to_string());
                 });
             });
-            widgets::hint(ui, "3K control RAM is required by Smalltalk and later Mesa microcode.");
+            widgets::hint(ui, "The 2K ROM includes Mesa 5.0. Use 3K RAM for Smalltalk-80 and later Mesa microcode.");
         });
         widgets::card(ui, "Boot", |ui| {
             widgets::form(ui, "altoboot", |ui| {
@@ -664,9 +701,8 @@ impl Settings {
             });
             widgets::hint(ui, "BS boots over Ethernet at power-on or reset. Enable a boot server in Connectivity. To reboot, hold the keys and press Pause.");
         });
-        opts.insert("alto.boot_keys".into(), keys);
-        opts.insert("alto.memory_banks".into(), banks);
-        opts.insert("alto.ram".into(), ram);
+        system.store(&mut self.edit);
+        self.edit.options.insert("alto.boot_keys".into(), keys);
     }
 
     fn display(&mut self, ui: &mut egui::Ui) {

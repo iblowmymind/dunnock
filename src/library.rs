@@ -175,7 +175,7 @@ impl Library {
     /// folder; returns its index.
     pub fn create(&mut self, mut config: Config) -> io::Result<usize> {
         if config.name.trim().is_empty() {
-            config.name = config.model.label().to_string();
+            config.name = config.model_label().to_string();
         }
         let id = self.unique_id(&config.name);
         let dir = self.machines_dir().join(&id);
@@ -207,7 +207,7 @@ impl Library {
             *p = std::path::absolute(&*p).unwrap_or_else(|_| p.clone());
         }
         if config.name.trim().is_empty() {
-            config.name = file.file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|s| s != "dunnock").unwrap_or_else(|| config.model.label().to_string());
+            config.name = file.file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|s| s != "dunnock").unwrap_or_else(|| config.model_label().to_string());
         }
         self.create(config).map_err(|e| e.to_string())
     }

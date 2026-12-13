@@ -8,13 +8,13 @@ const LCM_DISKS: (&str, &str) = (
 pub(super) const CATEGORIES: &[Category] = &[
     Category {
         title: "Alto OS",
-        setup: "Select 256K words, 3K RAM and Power-on keys → None. In Storage choose an unpacked copy of \
-                the pack as Rigid disk. After a BFS import reopen the resulting .dsk to keep changes.",
+        setup: "Set Power-on keys to None. In Storage choose an unpacked copy of the pack as Rigid disk. \
+                After a BFS import reopen the resulting .dsk to keep changes.",
         releases: &[
             release(
                 "1975 • Xerox Alto System",
-                "Start music.dsk or animbkup.dsk. Enter the date and time as 12/13 1200, then press Return \
-                for the Executive.",
+                "Choose Alto I in System → Hardware and start music.dsk or animbkup.dsk. Enter the date \
+                and time as 12/13 1200, then press Return for the Executive.",
             )
                 .media(&[
                     LCM_DISKS,
@@ -43,13 +43,14 @@ pub(super) const CATEGORIES: &[Category] = &[
     },
     Category {
         title: "Mesa and BCPL",
-        setup: "Use 256K words and 3K RAM. Choose a writable copy of the pack in Storage and leave \
-                Power-on keys at None.",
+        setup: "Use Alto II XM with 256K words and 3K RAM for Mesa 6.0. Choose a writable copy of the pack \
+                in Storage and leave Power-on keys at None.",
         releases: &[
             release(
                 "Mesa 5.0",
-                "Open Mesa5.bfs from Indigo BasicDisks as the rigid disk. Both Diablo 44 packs are in this \
-                dump. BasicMesa.disk also boots to Executive 11.",
+                "Choose Alto II XM with 2K ROM for Mesa 5.0 microcode. Open Mesa5.bfs from Indigo BasicDisks \
+                as the rigid disk. It contains both Diablo 44 packs. Type compiler at Executive 11 for the \
+                Compile prompt. BasicMesa.disk also boots to Executive 11.",
             )
                 .command("python3 parc-mirror.py -o archive --shallow --match 'Mesa5.bfs!*' indigo/basicdisks"),
             release(
@@ -148,7 +149,7 @@ pub(super) const CATEGORIES: &[Category] = &[
             release(
                 "Diagnostics",
                 "At NetExec type CRTTest, KeyTest or MadTest. For the diskless memory test instead boot \
-                with Backspace alone (file 0).",
+                with Backspace alone (file 0). Hold S to see the processor, memory size and error counts.",
             )
                 .network("alto-diagnostics"),
         ],

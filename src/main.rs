@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 const USAGE: &str = "\
-Dunnock - Xerox workstation emulator (Alto II, 1100, 1132, 8010, 6085)
+Dunnock - Xerox workstation emulator (Alto I/II XM, 1100, 1132, 8010, 6085)
 
 usage: dunnock [--machine NAME | -config FILE] [-start] [options]
 
@@ -24,6 +24,7 @@ runs without either use dunnock.cfg in the current directory or
   -start               start the machine as soon as the window opens
   --list-machines      list the library's machines and exit
   --type M             system type: 8010 (default), 6085, 6085-II, 1100, 1132, alto
+  --set alto.system_type=AltoI|OneKRom|TwoKRom|ThreeKRam (default ThreeKRam)
   --hd PATH            rigid disk image
   --floppy PATH        floppy image (.imd or .dmk)
   --memory KW          8010 memory in kilowords (128..1792; above 768 = XSIS 1108)
@@ -146,7 +147,7 @@ fn main() {
                 let lib = dunnock::library::Library::open(&dunnock::library::data_dir());
                 println!("Machines in {}:", lib.root.display());
                 for p in &lib.profiles {
-                    println!("  {:<24} {:<28} {}", p.id, p.config.display_name(), p.config.model.label());
+                    println!("  {:<24} {:<28} {}", p.id, p.config.display_name(), p.config.model_label());
                 }
                 return;
             }

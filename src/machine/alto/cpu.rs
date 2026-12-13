@@ -1,4 +1,4 @@
-//! The Alto II microprocessor: 16 tasks sharing one microengine, the
+//! The Alto microprocessor: 16 tasks sharing one microengine, the
 //! R/S register files, T, L, M, MAR, IR, the ALU and shifter, branching by
 //! ORing conditions into NEXT, the microinstruction ROM/RAM banks and the
 //! main memory interface (Alto Hardware Manual, sections 2, 3.4 and 8).
@@ -11,9 +11,13 @@
 //! tested in one instruction steers the instruction after next, and the
 //! instruction after a TASK still executes in the old task.
 
+use super::display::T_MRT;
 use super::io::{Devices, T_ETHER, T_ORBIT};
 use super::rom::Micro;
 use super::trident::{T_TRIDENT_RD, T_TRIDENT_WR};
+use super::SystemType;
+// Preserve the original Cpu::new API for callers using RamConfig::Ram1K or Ram3K.
+pub use super::SystemType as RamConfig;
 
 /// Microcycle (ns).
 pub const CYCLE_NS: u64 = 170;
@@ -27,17 +31,9 @@ pub const ROM0: u8 = 0;
 pub const RAM0: u8 = 1;
 pub const RAM1: u8 = 2;
 pub const RAM2: u8 = 3;
+pub const ROM1: u8 = 4;
 
 pub const EMULATOR: u8 = 0;
-
-/// Control RAM configuration.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum RamConfig {
-    /// 1K RAM, one bank of S registers.
-    Ram1K,
-    /// 3K RAM, eight banks of S registers.
-    Ram3K,
-}
 
 #[derive(Default, Clone, Copy)]
 struct MemRef {
@@ -45,9 +41,9 @@ struct MemRef {
     addr: u32,
     /// Microcycles since the MAR_ (the MAR_ cycle is 1).
     cycle: u32,
-    /// Double-word half toggle (false = addr, true = addr ^ 1).
+    /// True once the first word of a pair has been transferred.
     first_word: bool,
-    /// Words latched on cycles 3 and 4 of the reference (Alto II buffering).
+    /// Words sampled on cycles 3 and 4 (Alto II) or 4 and 5 (Alto I).
     data: [u16; 2],
     active: bool,
     refresh: bool,
@@ -59,7 +55,7 @@ pub struct Cpu {
     pub konst: Vec<u16>,
     /// Control RAM, stored form (STORED_INVERT bits complemented).
     pub ram: Vec<u32>,
-    ram_cfg: RamConfig,
+    pub(super) system: SystemType,
 
     pub r: [u16; 32],
     pub s: [[u16; 32]; 8],
@@ -113,15 +109,16 @@ fn bit(x: u16, n: u32) -> u16 {
 }
 
 impl Cpu {
-    pub fn new(rom_raw: Vec<u32>, konst: Vec<u16>, ram_cfg: RamConfig, mem_words: usize, dev: Devices) -> Cpu {
+    pub fn new(rom_raw: Vec<u32>, konst: Vec<u16>, system: SystemType, mem_words: usize, dev: Devices) -> Cpu {
         let rom = rom_raw.iter().map(|&w| Micro::decode(w)).collect();
-        let banks = if ram_cfg == RamConfig::Ram3K { 3 } else { 1 };
+        let banks = if system == SystemType::Ram3K { 3 } else { 1 };
+        let mem_words = if system == SystemType::AltoI { 65536 } else { mem_words.clamp(65536, 4 * 65536) };
         let mut c = Cpu {
             rom,
             rom_raw,
             konst,
             ram: vec![STORED_INVERT; 1024 * banks],
-            ram_cfg,
+            system,
             r: [0; 32],
             s: [[0; 32]; 8],
             t: 0,
@@ -143,7 +140,7 @@ impl Cpu {
             rdram_pending: None,
             wrtram_pending: None,
             mem_ref: MemRef::default(),
-            mem: vec![0; mem_words.clamp(65536, 4 * 65536)],
+            mem: vec![0; mem_words],
             bank: [0; 16],
             cycle: 0,
             trace: vec![(0, 0, 0); 64],
@@ -181,6 +178,7 @@ impl Cpu {
         let a = a as usize & 0o1777;
         match bank {
             ROM0 => self.rom[a],
+            ROM1 => self.rom[1024 + a],
             b => {
                 let i = (b as usize - 1) * 1024 + a;
                 Micro::decode(self.ram.get(i).copied().unwrap_or(STORED_INVERT) ^ STORED_INVERT)
@@ -195,34 +193,33 @@ impl Cpu {
 
     /// Physical address of a reference by `task` to `a`.
     fn phys(&self, task: u8, a: u16, extended: bool) -> u32 {
-        if a >= 0o177000 {
+        if a >= 0o177000 || self.system == SystemType::AltoI {
             return a as u32;
         }
         let br = self.bank[task as usize];
         let b = if extended { br & 3 } else { (br >> 2) & 3 };
-        let p = (b as u32) << 16 | a as u32;
-        if (p as usize) < self.mem.len() {
-            p
-        } else {
-            a as u32
-        }
+        (b as u32) << 16 | a as u32
     }
 
     fn read_word(&mut self, p: u32) -> u16 {
         let a = p as u16;
         if p < 0x10000 && a >= 0o177000 {
-            if (0o177740..0o177760).contains(&a) {
+            if self.system != SystemType::AltoI && (0o177740..0o177760).contains(&a) {
                 return self.bank[(a - 0o177740) as usize] | 0o177760;
             }
             return self.dev.io_read(a);
         }
-        self.mem[p as usize]
+        // An unpopulated XM bank must not alias bank zero.
+        self.mem.get(p as usize).copied().unwrap_or(0xffff)
     }
 
     fn write_word(&mut self, p: u32, v: u16) {
+        if p as usize >= self.mem.len() {
+            return;
+        }
         let a = p as u16;
         if p < 0x10000 && a >= 0o177000 {
-            if (0o177740..0o177760).contains(&a) {
+            if self.system != SystemType::AltoI && (0o177740..0o177760).contains(&a) {
                 self.bank[(a - 0o177740) as usize] = v & 0o17;
             }
             self.dev.io_write(a, v, self.cycle);
@@ -243,6 +240,7 @@ impl Cpu {
     /// Alto II memory timing (Alto Hardware Manual, section 2):
     /// cycle 1 = MAR_, cycles 3..=4 = MD_, cycles 5.. = _MD,
     /// cycle 6 = memory operation complete (new MAR_ permitted).
+    /// Alto I transfers MD in cycles 5 and 6 and releases MAR on cycle 7.
     fn mem_stall(&self, mi: &Micro) -> bool {
         let m = &self.mem_ref;
         if !m.active {
@@ -250,32 +248,31 @@ impl Cpu {
         }
         let consts = mi.f1 == 7 || mi.f2 == 7;
         let md_read = mi.bs == 5 && !consts;
-        let xmar = mi.f1 == 1 && mi.f2 == 6;
-        let md_write = mi.f2 == 6 && !xmar;
         if mi.f1 == 1 {
             return true;
         }
         if md_read && m.cycle < 5 {
             return true;
         }
-        if md_write && m.cycle < 3 {
-            return true;
-        }
-        false
+        let store_cycle = if self.system == SystemType::AltoI { 5 } else { 3 };
+        mi.f2 == 6 && m.cycle < store_cycle
     }
 
     /// One microcycle.
     pub fn step(&mut self) {
         self.cycle += 1;
+        let alto_i = self.system == SystemType::AltoI;
         if self.mem_ref.active {
             self.mem_ref.cycle += 1;
-            match self.mem_ref.cycle {
+            // The original memory samples both halves one cycle later.
+            match self.mem_ref.cycle - u32::from(alto_i) {
                 3 if !self.mem_ref.refresh => {
                     let p = self.mem_ref.addr;
                     self.mem_ref.data[0] = self.read_word(p);
                 }
                 4 if !self.mem_ref.refresh => {
-                    let p = self.mem_ref.addr ^ 1;
+                    let addr = self.mem_ref.addr;
+                    let p = if alto_i { addr | 1 } else { addr ^ 1 };
                     self.mem_ref.data[1] = self.read_word(p);
                 }
                 6 => {
@@ -336,7 +333,13 @@ impl Cpu {
                 3 | 4 => bus &= self.dev.bus_source(task, mi.bs, self.cycle),
                 5 => {
                     let m = &mut self.mem_ref;
-                    if !m.refresh {
+                    if alto_i {
+                        // No retained MD buffer. The cycle selects the half even
+                        // when the microcode skips the first read.
+                        if m.active && !m.refresh {
+                            bus &= m.data[(m.cycle - 5) as usize];
+                        }
+                    } else if !m.refresh {
                         // Alto II latches both words of the double-word read,
                         // so _MD works on cycle 5 or any cycle after. The
                         // first_word toggle is shared with MD_ (Ethernet post
@@ -467,11 +470,13 @@ impl Cpu {
         }
 
         // Memory.
-        let xmar = mi.f1 == 1 && mi.f2 == 6;
         if mi.f1 == 1 {
             self.mar = alu;
-            let p = self.phys(task, alu, xmar);
+            let p = self.phys(task, alu, mi.f2 == 6);
             let refresh = mi.rsel == 0o37;
+            if alto_i && task == T_MRT && refresh {
+                self.dev.display.block(T_MRT);
+            }
             self.mem_ref = MemRef {
                 addr: p,
                 cycle: 1,
@@ -480,10 +485,19 @@ impl Cpu {
                 active: true,
                 refresh,
             };
-        } else if mi.f2 == 6 && self.mem_ref.active && !self.mem_ref.refresh && matches!(self.mem_ref.cycle, 3 | 4) {
-            let p = if self.mem_ref.first_word { self.mem_ref.addr ^ 1 } else { self.mem_ref.addr };
-            self.mem_ref.first_word = !self.mem_ref.first_word;
-            self.write_word(p, bus);
+        } else if mi.f2 == 6 && self.mem_ref.active && !self.mem_ref.refresh {
+            let m = &mut self.mem_ref;
+            if alto_i {
+                if m.cycle == 5 || m.first_word {
+                    let p = if m.first_word { m.addr | 1 } else { m.addr };
+                    m.first_word = !m.first_word;
+                    self.write_word(p, bus);
+                }
+            } else if matches!(m.cycle, 3 | 4) {
+                let p = if m.first_word { m.addr ^ 1 } else { m.addr };
+                m.first_word = !m.first_word;
+                self.write_word(p, bus);
+            }
         }
 
         // Task-specific F1 functions.
@@ -492,15 +506,15 @@ impl Cpu {
             match mi.f1 {
                 0o10 => swmode = true,
                 0o11 => {}
-                0o12 => self.rdram_pending_start(&mi, alu, fetch_addr, next_preview(&next, modv)),
+                0o12 => self.rdram_pending_start(&mi, alu, fetch_addr.1),
                 0o13 => {
-                    if self.ram_cfg == RamConfig::Ram3K && !emu {
+                    if self.system == SystemType::Ram3K && !emu {
                         self.srb[task as usize] = ((bus >> 1) & 7) as u8;
                     } else {
                         self.rmr = bus;
                     }
                 }
-                0o15 if emu => self.srb[task as usize] = ((bus >> 1) & 7) as u8,
+                0o15 if emu && self.system == SystemType::Ram3K => self.srb[task as usize] = ((bus >> 1) & 7) as u8,
                 0o17 if emu => {
                     if self.dev.startf(bus, self.cycle) {
                         // SIO with the boot bit: the reset happens at the
@@ -595,14 +609,14 @@ impl Cpu {
 
     /// Start an RDRAM: the addressed half-word is ANDed onto the bus in the
     /// next cycle.  ROM reads come from the address the next instruction
-    /// is fetched from (the ROM is only addressed by the MPC; section 8.8).
-    fn rdram_pending_start(&mut self, mi: &Micro, alu: u16, _fetch: (u8, u16), next_addr: u16) {
+    /// is fetched from (only ROM0 is readable this way, section 8.8).
+    fn rdram_pending_start(&mut self, mi: &Micro, alu: u16, next_addr: u16) {
         let a = if mi.load_t { alu } else { self.cram_addr };
         let half_hi = a & 0o2000 != 0;
         let word = if a & 0o4000 != 0 {
             self.rom_raw[next_addr as usize & 0o1777] ^ STORED_INVERT
         } else {
-            let b = if self.ram_cfg == RamConfig::Ram3K { ((a >> 12) & 3) as usize } else { 0 };
+            let b = if self.system == SystemType::Ram3K { ((a >> 12) & 3) as usize } else { 0 };
             let i = b * 1024 + (a & 0o1777) as usize;
             self.ram.get(i).copied().unwrap_or(0xffff_ffff)
         };
@@ -613,7 +627,7 @@ impl Cpu {
         if a & 0o4000 != 0 {
             return;
         }
-        let b = if self.ram_cfg == RamConfig::Ram3K { ((a >> 12) & 3) as usize } else { 0 };
+        let b = if self.system == SystemType::Ram3K { ((a >> 12) & 3) as usize } else { 0 };
         let i = b * 1024 + (a & 0o1777) as usize;
         if let Some(w) = self.ram.get_mut(i) {
             *w = (hi as u32) << 16 | lo as u32;
@@ -625,15 +639,20 @@ impl Cpu {
     fn swmode_target(&self, cur: u8, next: u16) -> u8 {
         let n1 = next & 0o400 != 0;
         let n2 = next & 0o200 != 0;
-        match self.ram_cfg {
-            RamConfig::Ram1K => {
+        match self.system {
+            SystemType::AltoI | SystemType::Ram1K => {
                 if cur == ROM0 {
                     RAM0
                 } else {
                     ROM0
                 }
             }
-            RamConfig::Ram3K => match (cur, n1, n2) {
+            SystemType::Rom2K => match (cur, n1) {
+                (ROM0, false) | (ROM1, true) => RAM0,
+                (_, false) => ROM0,
+                (_, true) => ROM1,
+            },
+            SystemType::Ram3K => match (cur, n1, n2) {
                 (ROM0, false, false) => RAM0,
                 (ROM0, false, true) => RAM2,
                 (ROM0, true, false) => RAM1,
@@ -657,10 +676,6 @@ impl Cpu {
         v.extend_from_slice(&self.trace[..self.trace_pos]);
         v
     }
-}
-
-fn next_preview(next: &Micro, modv: u16) -> u16 {
-    (next.next | modv) & 0o1777
 }
 
 /// IDISP (F2=15B): 16-way instruction dispatch (section 3.4).
@@ -729,13 +744,18 @@ mod tests {
     /// so the first `step()` fetches `prog[0]` into `mir` and the second `step()`
     /// executes `prog[0]`.
     fn test_cpu(prog: &[Micro]) -> Cpu {
-        let mut rom = vec![encode(nop(0)); 1024];
+        test_system(SystemType::Ram3K, prog)
+    }
+
+    fn test_system(system: SystemType, prog: &[Micro]) -> Cpu {
+        let len = if system == SystemType::Rom2K { 2048 } else { 1024 };
+        let mut rom = vec![encode(nop(0)); len];
         for (i, &mi) in prog.iter().enumerate() {
             rom[i] = encode(mi);
         }
         let konst = vec![0xffff; 256];
         let dev = Devices::new(&Config::default()).unwrap();
-        Cpu::new(rom, konst, RamConfig::Ram3K, 65536, dev)
+        Cpu::new(rom, konst, system, 65536, dev)
     }
 
     /// Run until `mir_addr == (ROM0, target)` actually executes (not stalled).
@@ -749,6 +769,131 @@ mod tests {
             }
         }
         panic!("did not execute microaddress {target_addr:o} within {limit} cycles");
+    }
+
+    #[test]
+    fn control_store_banks_follow_swmode_and_s_register_selection() {
+        for system in SystemType::ALL {
+            let mut c = test_system(system, &[Micro { f1: 0o15, rsel: 1, ..Micro::default() }]);
+            c.r[1] = 14;
+            c.step();
+            c.step();
+            let large = system == SystemType::Ram3K;
+            assert_eq!(c.ram.len(), if large { 3072 } else { 1024 });
+            assert_eq!(c.srb[0], if large { 7 } else { 0 });
+            assert_eq!(c.swmode_target(ROM0, 0), RAM0);
+            assert_eq!(c.swmode_target(RAM0, 0), ROM0);
+            match system {
+                SystemType::AltoI | SystemType::Ram1K => {
+                    assert_eq!(c.swmode_target(ROM0, 0x180), RAM0);
+                    assert_eq!(c.swmode_target(RAM0, 0x180), ROM0);
+                }
+                SystemType::Rom2K => {
+                    assert_eq!(c.swmode_target(ROM0, 0x100), ROM1);
+                    assert_eq!(c.swmode_target(RAM0, 0x100), ROM1);
+                    assert_eq!(c.swmode_target(ROM1, 0), ROM0);
+                    assert_eq!(c.swmode_target(ROM1, 0x100), RAM0);
+                }
+                SystemType::Ram3K => {
+                    assert_eq!(c.swmode_target(ROM0, 0x100), RAM1);
+                    assert_eq!(c.swmode_target(RAM0, 0x80), RAM2);
+                    assert_eq!(c.swmode_target(RAM2, 0x80), RAM1);
+                    assert_eq!(c.swmode_target(RAM1, 0x180), RAM0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn swmode_fetches_mesa_after_the_delay_slot() {
+        let mut c = test_system(SystemType::Rom2K, &[Micro { f1: 0o10, ..nop(1) }, nop(0x100)]);
+        c.rom[1024 + 0x100] = nop(0x123);
+        c.step();
+        c.step();
+        assert_eq!(c.mir_addr, (ROM0, 1));
+        c.step();
+        assert_eq!(c.mir_addr, (ROM1, 0x100));
+        assert_eq!(c.mir, nop(0x123));
+    }
+
+    #[test]
+    fn rdram_reads_rom0_at_the_following_instruction_address() {
+        let read = Micro { f1: 0o12, ..nop(1) };
+        let latch = Micro { load_l: true, ..nop(2) };
+        let mut c = test_system(SystemType::Rom2K, &[read, latch, nop(3)]);
+        c.cram_addr = 0o4000;
+        c.step();
+        c.step();
+        c.step();
+        assert_eq!(c.l, (encode(latch) ^ STORED_INVERT) as u16);
+    }
+
+    #[test]
+    fn only_xm_maps_bank_registers_and_missing_banks_do_not_alias() {
+        for system in SystemType::ALL {
+            let mut c = test_system(system, &[]);
+            c.write_word(0o177740, 0b0110);
+            if system == SystemType::AltoI {
+                assert_eq!(c.read_word(0o177740), 0xffff);
+                assert_eq!(c.phys(0, 1, false), 1);
+                assert_eq!(c.phys(0, 1, true), 1);
+            } else {
+                assert_eq!(c.read_word(0o177740), 0xfff6);
+                assert_eq!(c.phys(0, 1, false), 0x10001);
+                assert_eq!(c.phys(0, 1, true), 0x20001);
+                c.mem[1] = 42;
+                c.write_word(c.phys(0, 1, true), 5);
+                assert_eq!(c.read_word(c.phys(0, 1, true)), 0xffff);
+                assert_eq!(c.mem[1], 42);
+            }
+        }
+    }
+
+    #[test]
+    fn alto_i_samples_on_four_and_five_and_releases_md_after_six() {
+        let mut c = test_system(SystemType::AltoI, &[
+            Micro { rsel: 1, f1: 1, next: 1, ..Micro::default() },
+            Micro { bs: 5, load_l: true, ..nop(2) },
+            Micro { bs: 5, load_t: true, ..nop(3) },
+            Micro { bs: 5, load_l: true, ..nop(4) },
+        ]);
+        c.r[1] = 101;
+        c.step();
+        let mar = step_until(&mut c, 0, 10);
+        c.step();
+        c.step();
+        c.mem[101] = 42;
+        c.step();
+        c.mem[101] = 43;
+        assert_eq!(step_until(&mut c, 1, 10) - mar, 4);
+        assert_eq!(c.l, 42);
+        assert_eq!(step_until(&mut c, 2, 10) - mar, 5);
+        assert_eq!(c.t, 43);
+        step_until(&mut c, 3, 10);
+        assert_eq!(c.l, 0xffff);
+    }
+
+    #[test]
+    fn alto_i_writes_on_five_and_six_then_allows_mar_on_seven() {
+        let mut c = test_system(SystemType::AltoI, &[
+            Micro { rsel: 1, f1: 1, next: 1, ..Micro::default() },
+            Micro { rsel: 2, f2: 6, next: 2, ..Micro::default() },
+            Micro { rsel: 3, f2: 6, next: 3, ..Micro::default() },
+            Micro { rsel: 31, f1: 1, next: 4, ..Micro::default() },
+        ]);
+        c.r[1] = 101;
+        c.r[2] = 42;
+        c.r[3] = 43;
+        c.step();
+        let mar = step_until(&mut c, 0, 10);
+        assert_eq!(step_until(&mut c, 1, 10) - mar, 4);
+        assert_eq!(c.mem[101], 42);
+        assert_eq!(step_until(&mut c, 2, 10) - mar, 5);
+        assert_eq!(&c.mem[100..102], &[0, 43]);
+        c.mir_task = T_MRT;
+        c.dev.display.wake_mrt = true;
+        assert_eq!(step_until(&mut c, 3, 10) - mar, 6);
+        assert!(!c.dev.display.wake_mrt);
     }
 
     #[test]

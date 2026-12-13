@@ -11,7 +11,7 @@ Dunnock is a multisystem emulator for the Xerox **8010/1108** ("Dandelion"), **6
 | 6085-2 (Duke) | Working under Mesa. Same as 6085, but 386 PCX (PC Companion) is pending investigation and software. |
 | 1132 (Dorado) | Boots Alto software and Interlisp-D. Cedar 6.1 reaches Iago over Ethernet on a blank T-300. [Software and setup](docs/dorado-software.md) |
 | 1100 (Dolphin) | Boots AltoD0, Othello, Tajo, CoPilot and Interlisp-D through Intermezzo. JCAI enters Raid with 303Q. [Software and setup](docs/dolphin-software.md) |
-| Alto II | Boots the Executive, Mesa and Smalltalk-80. Supports Diablo disks, 3 Mb Ethernet, Trident TFS packs and the Orbit controller. |
+| Alto I and Alto II XM | Both boot the Executive from Diablo disks. Alto II XM also runs Mesa and Smalltalk-80. Supports 3 Mb Ethernet, Trident TFS packs and the Orbit controller. |
 
 ### Screenshots
 
@@ -33,6 +33,19 @@ rigid disk controller w/ 36 drive types, on-the-fly EEPROM generation and modifi
 ## Running
 
 Grab a release from the releases page for your platform!
+
+### Alto hardware
+
+Select **Xerox Alto** in **New Machine**, then choose **Hardware**. Change it later under **Settings → System**. For headless runs use `--type alto --set alto.system_type=AltoI` or another value below.
+
+| System type | Processor | Control ROM | Control RAM |
+|---|---|---|---|
+| `AltoI` | Alto I | 1K | 1K |
+| `OneKRom` | Alto II XM | 1K | 1K |
+| `TwoKRom` | Alto II XM | 2K including Mesa 5.0 | 1K |
+| `ThreeKRam` (default) | Alto II XM | 1K | 3K |
+
+Alto I has 64K words of main memory. Alto II XM accepts one to four 64K banks (`--set alto.memory_banks=4`). Choose `ThreeKRam` for Smalltalk-80 and later Mesa microcode.
 
 ### Boot media
 

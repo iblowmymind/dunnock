@@ -1,0 +1,3 @@
+# Some 4-bit PROM dumps contain no NUL bytes. Preserve them on CRLF checkouts.
+roms/alto/alto1/*.BIN binary
+roms/alto/rom1/U* binary

@@ -1,8 +1,7 @@
-//! The Alto II's read-only memories: the 1K x 32 microinstruction ROM
-//! (eight 1K x 4 PROMs) and the 256 x 16 constant ROM (four 256 x 4 PROMs).
+//! The Alto's microinstruction and constant PROMs.
 //!
-//! The PROM images are the dumps of the version-3 (Alto II, "AltoCode23/24")
-//! parts.  The chips hold their data inverted and are addressed with the
+//! ROM0 on the Alto II uses the version-3 ("AltoCode23/24") dumps.
+//! Both generations hold their data inverted and are addressed with the
 //! complement of the microinstruction address; in three of the
 //! nibbles one bit is stored true rather than inverted.  The constant PROMs are wired with
 //! their address lines permuted and their data lines in reverse order.
@@ -11,6 +10,7 @@
 //! 0 must be NOVEM: `IR_L_MAR_0, :INXB, SAD_ L`) and against the constants
 //! declared in AltoConsts23.mu.
 
+use super::SystemType;
 use std::io;
 use std::path::Path;
 
@@ -56,9 +56,10 @@ const MI_PROMS: [(&str, u8); 8] = [
 ];
 
 pub fn microcode_from(proms: &[Vec<u8>; 8]) -> Vec<u32> {
-    (0..1024)
+    let len = proms[0].len();
+    (0..len)
         .map(|a: usize| {
-            let i = !a & 0x3ff;
+            let i = len - 1 - a;
             MI_PROMS.iter().enumerate().fold(0u32, |w, (k, &(_, x))| {
                 w | ((((!proms[k][i]) & 0xf) ^ x) as u32) << (28 - 4 * k)
             })
@@ -95,20 +96,69 @@ fn read(dir: &Path, name: &str, len: usize) -> io::Result<Vec<u8>> {
 
 /// Load (microcode ROM, constant ROM) from a directory of PROM dumps.
 pub fn load(dir: &Path) -> io::Result<(Vec<u32>, Vec<u16>)> {
+    load_for(dir, SystemType::default())
+}
+
+pub fn load_for(dir: &Path, system: SystemType) -> io::Result<(Vec<u32>, Vec<u16>)> {
     let mut mi: [Vec<u8>; 8] = Default::default();
-    for (k, (n, _)) in MI_PROMS.iter().enumerate() {
-        mi[k] = read(dir, n, 1024)?;
-    }
     let mut c: [Vec<u8>; 4] = Default::default();
-    for k in 0..4 {
-        c[k] = read(dir, &format!("c{k}.3"), 256)?;
+    let mut words = Vec::new();
+    if system == SystemType::AltoI {
+        // The high two address bits select one of four 256-word rows.
+        let dir = dir.join("alto1");
+        for row in 0..4 {
+            for (k, chip) in mi.iter_mut().enumerate() {
+                *chip = read(&dir, &format!("{row}{k}_23.BIN"), 256)?;
+            }
+            words.extend(microcode_from(&mi));
+        }
+        for (k, chip) in c.iter_mut().enumerate() {
+            *chip = read(&dir, &format!("C{k}_23.BIN"), 256)?;
+            // The Alto I constant dumps have the opposite data polarity.
+            for b in chip {
+                *b = !*b;
+            }
+        }
+    } else {
+        for (k, (name, _)) in MI_PROMS.iter().enumerate() {
+            mi[k] = read(dir, name, 1024)?;
+        }
+        words = microcode_from(&mi);
+        if system == SystemType::Rom2K {
+            let dir = dir.join("rom1");
+            let mesa = ["U54", "U74", "U75", "U73", "U52", "U70", "U71", "U72"];
+            for (chip, name) in mi.iter_mut().zip(mesa) {
+                *chip = read(&dir, name, 1024)?;
+            }
+            words.extend(microcode_from(&mi));
+        }
+        for (k, chip) in c.iter_mut().enumerate() {
+            *chip = read(dir, &format!("c{k}.3"), 256)?;
+        }
     }
-    Ok((microcode_from(&mi), constants_from(&c)))
+    Ok((words, constants_from(&c)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alto_i_rows_and_mesa_bank_match_contralto() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("roms/alto");
+        let (first, constants) = load_for(&dir, SystemType::AltoI).unwrap();
+        assert_eq!(first.len(), 1024);
+        assert_eq!(
+            [first[0], first[256], first[512], first[768]],
+            [0x2811c54a, 0x201000da, 0x00700a01, 0x304022fc]
+        );
+        assert_eq!(&constants[..8], &[0, 1, 2, 0xfffe, 0xffff, 0xffff, 15, 0xffff]);
+        let (mesa, _) = load_for(&dir, SystemType::Rom2K).unwrap();
+        assert_eq!(mesa.len(), 2048);
+        assert_eq!(&mesa[..1024], load(&dir).unwrap().0);
+        assert_eq!(mesa[1024], 0x40004001);
+        assert_eq!(mesa[1792], 0x6b820403);
+    }
 
     #[test]
     fn decode_roms() {

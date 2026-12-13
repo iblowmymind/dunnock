@@ -12,6 +12,7 @@ fn alto_session() {
     cfg.model = crate::machine::Model::Alto;
     for (env, key) in [
         ("ALRAM", "alto.ram"),
+        ("ALSYSTEM", "alto.system_type"),
         ("ALBANKS", "alto.memory_banks"),
         ("ALBOOTDIR", "alto.boot_dir"),
         ("ALKEYS", "alto.boot_keys"),

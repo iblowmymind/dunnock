@@ -702,6 +702,15 @@ impl Config {
         match (section, key_l.as_str()) {
             ("system", "type") => self.model = Model::from_name(v).ok_or_else(bad)?,
             ("system", "name") => self.name = v.to_string(),
+            ("alto", "system_type") => {
+                crate::machine::alto::SystemType::parse(v).ok_or_else(bad)?.store(self);
+            }
+            ("alto", "ram") => {
+                // A legacy command-line override can also select the original
+                // 1K or 3K machine on a profile saved with system_type.
+                self.options.remove("alto.system_type");
+                self.options.insert("alto.ram".into(), v.to_string());
+            }
             ("dolphin", "import_alto") => {
                 self.options.insert("dolphin.import_alto".into(), parse_bool(v).ok_or_else(bad)?.to_string());
             }
@@ -904,9 +913,17 @@ impl Config {
         self.options.get(key).map(String::as_str)
     }
 
+    pub fn model_label(&self) -> &'static str {
+        if self.model == Model::Alto {
+            crate::machine::alto::SystemType::from_config(self).name()
+        } else {
+            self.model.label()
+        }
+    }
+
     /// The machine's name, or its model's when it has none.
     pub fn display_name(&self) -> String {
-        if self.name.trim().is_empty() { self.model.label().to_string() } else { self.name.clone() }
+        if self.name.trim().is_empty() { self.model_label().to_string() } else { self.name.clone() }
     }
 
     /// Write the configuration back to the file it came from (or `path`).
@@ -987,6 +1004,29 @@ mod tests {
         let back = ClockOffset::Y2K.apply(t);
         assert_eq!(back.div_euclid(86_400).rem_euclid(7), t.div_euclid(86_400).rem_euclid(7));
         assert_eq!(ClockOffset::parse("3x"), None);
+    }
+
+    #[test]
+    fn alto_system_types_round_trip_and_accept_legacy_ram_settings() {
+        use crate::machine::alto::SystemType;
+        let mut cfg = Config { model: Model::Alto, ..Default::default() };
+        assert_eq!(SystemType::from_config(&cfg), SystemType::Ram3K);
+        let file = std::env::temp_dir().join(format!("dunnock-alto-{}.cfg", std::process::id()));
+        for ty in SystemType::ALL {
+            cfg.set("alto", "system_type", ty.key()).unwrap();
+            cfg.save(Some(&file)).unwrap();
+            let (loaded, warnings) = Config::load(&file);
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(SystemType::from_config(&loaded), ty);
+            assert_eq!(loaded.model_label(), ty.name());
+            assert_eq!(ty.memory_banks(&loaded), if ty == SystemType::AltoI { 1 } else { 4 });
+        }
+        std::fs::remove_file(file).unwrap();
+        assert!(cfg.set("alto", "system_type", "unknown").is_err());
+        cfg.set("alto", "ram", "1k").unwrap();
+        assert_eq!(SystemType::from_config(&cfg), SystemType::Ram1K);
+        cfg.set("alto", "ram", "3k").unwrap();
+        assert_eq!(SystemType::from_config(&cfg), SystemType::Ram3K);
     }
 
     #[test]

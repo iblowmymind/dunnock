@@ -1,10 +1,11 @@
-//! The Alto II as a whole machine, driven by a front end through the
+//! The Alto as a whole machine, driven by a front end through the
 //! `Machine` trait.
 
 use std::io;
 
-use super::cpu::{Cpu, RamConfig, CYCLE_NS};
+use super::cpu::{Cpu, CYCLE_NS};
 use super::io::Devices;
+use super::SystemType;
 use crate::config::Config;
 use crate::input::{Key, MouseButton};
 use crate::machine::Machine;
@@ -47,11 +48,11 @@ fn opt(cfg: &Config, k: &str, d: &str) -> String {
 impl Alto {
     pub fn new(cfg: &Config) -> io::Result<Alto> {
         let dir = crate::config::rom_dir().join("alto");
-        let (mi, k) = super::rom::load(&dir)?;
-        let ram = if opt(cfg, "ram", "3k") == "1k" { RamConfig::Ram1K } else { RamConfig::Ram3K };
-        let banks: usize = opt(cfg, "memory_banks", "4").parse().unwrap_or(4).clamp(1, 4);
+        let system = SystemType::from_config(cfg);
+        let (mi, k) = super::rom::load_for(&dir, system)?;
+        let banks = system.memory_banks(cfg);
         let dev = Devices::new(cfg)?;
-        let cpu = Cpu::new(mi, k, ram, banks * 65536, dev);
+        let cpu = Cpu::new(mi, k, system, banks * 65536, dev);
         let mut a = Alto { cpu, fb: Framebuffer::new(WIDTH, HEIGHT), now_ns: 0, boot_keys: boot_keys(&opt(cfg, "boot_keys", "")), held: Vec::new(), release_at: 0 };
         a.hold_boot_keys();
         Ok(a)
@@ -82,7 +83,7 @@ impl Alto {
 
 impl Machine for Alto {
     fn name(&self) -> &'static str {
-        "Xerox Alto II"
+        self.cpu.system.name()
     }
     fn run_for(&mut self, ns: u64) {
         self.run_for_deferred(ns);
