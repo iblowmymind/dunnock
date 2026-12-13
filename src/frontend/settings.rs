@@ -212,10 +212,12 @@ impl Settings {
                 self.edit.options.insert(key.into(), path.display().to_string());
             }
             Pick::PupFile(index) => {
-                let mut rows = crate::localnet::services::custom_boot_rows(&self.edit.options);
+                let mut rows = crate::localnet::presets::boot_rows(&self.edit);
                 if let Some(row) = rows.get_mut(index) {
-                    let number = row.split_whitespace().nth(1).unwrap_or("0");
-                    *row = format!("pup {number} {}", path.display());
+                    let mut fields = row.split_whitespace();
+                    let kind = fields.next().unwrap_or("pup");
+                    let number = fields.next().unwrap_or("0");
+                    *row = format!("{kind} {number} {}", path.display());
                     crate::localnet::services::set_boot_rows(&mut self.edit.options, &rows);
                 }
             }
@@ -274,8 +276,8 @@ impl Settings {
                 self.dialog = FileDialog::new().initial_directory(self.disk_dir.clone()).default_file_name("disk.rd");
                 self.dialog.save_file();
             }
-            Pick::BootFolder(_) => {
-                self.dialog = FileDialog::new().title("Pup boot files");
+            Pick::BootFolder(key) => {
+                self.dialog = FileDialog::new().title(if key == "localnet.archive_dir" { "PARC mirror root" } else { "Pup boot files" });
                 self.dialog.pick_directory();
             }
             Pick::FtpDir(row) => {
@@ -369,7 +371,29 @@ impl Settings {
         }
     }
 
+    fn archive_folder(&mut self, ui: &mut egui::Ui) {
+        const KEY: &str = "localnet.archive_dir";
+        widgets::card(ui, "PARC archive", |ui| {
+            ui.label(self.edit.option(KEY).unwrap_or("Use the mirror containing a shared volume"));
+            ui.horizontal(|ui| {
+                if ui.button("Choose mirror root…").clicked() {
+                    self.open(Pick::BootFolder(KEY));
+                }
+                if self.edit.option(KEY).is_some() && ui.button("Clear").clicked() {
+                    self.edit.options.remove(KEY);
+                }
+            });
+            let hint = if self.edit.model == Model::Dorado {
+                "Power-on needs Bootstrap.mb and Initial.mb. Mirror a 1132 preset, then choose the output folder here or add a mirrored volume in Connectivity."
+            } else {
+                "Importing an Alto disk needs InitialAltoD0.eb from the 1100-alto preset. Choose the output folder here or add a mirrored volume in Connectivity."
+            };
+            widgets::hint(ui, hint);
+        });
+    }
+
     fn dolphin_system(&mut self, ui: &mut egui::Ui) {
+        self.archive_folder(ui);
         let opts = &mut self.edit.options;
         let get = |o: &std::collections::BTreeMap<String, String>, k: &str, d: &str| o.get(&format!("dolphin.{k}")).cloned().unwrap_or_else(|| d.to_string());
         let mut boards = get(opts, "storage_boards", "6");
@@ -440,6 +464,7 @@ impl Settings {
     }
 
     fn dorado_system(&mut self, ui: &mut egui::Ui) {
+        self.archive_folder(ui);
         let opts = &mut self.edit.options;
         let get = |o: &std::collections::BTreeMap<String, String>, k: &str, d: &str| o.get(&format!("dorado.{k}")).cloned().unwrap_or_else(|| d.to_string());
         let mut mem = get(opts, "memory_mw", "1");
@@ -774,12 +799,12 @@ impl Settings {
                     Model::Dolphin => "dolphin.boot_dir",
                     _ => "alto.boot_dir",
                 };
-                ui.add(egui::Label::new(self.edit.option(key).unwrap_or("Bundled boot files")).wrap());
+                ui.add(egui::Label::new(self.edit.option(key).unwrap_or("Optional numbered boot folder")).wrap());
                 ui.horizontal(|ui| {
                     if ui.button("Choose folder…").clicked() {
                         self.open(Pick::BootFolder(key));
                     }
-                    if ui.add_enabled(self.edit.option(key).is_some(), egui::Button::new("Use bundled files")).clicked() {
+                    if ui.add_enabled(self.edit.option(key).is_some(), egui::Button::new("Clear folder")).clicked() {
                         self.edit.options.remove(key);
                     }
                 });
@@ -787,13 +812,21 @@ impl Settings {
             if ten {
                 flag(&mut self.edit.options, ui, "xns_boot", "XNS boot server");
             }
-            if ten || self.edit.model == Model::Dorado {
-                let mut rows = if ten {
-                    services::boot_rows(&self.edit.options)
-                } else {
-                    services::custom_boot_rows(&self.edit.options)
-                };
+            {
+                let mut rows = crate::localnet::presets::boot_rows(&self.edit);
                 let before = rows.clone();
+                egui::ComboBox::from_id_salt("network_boot_presets")
+                    .selected_text("Network boot presets…")
+                    .show_ui(ui, |ui| {
+                        for preset in crate::localnet::presets::for_model(self.edit.model) {
+                            let help = format!("Add boot files and keep custom rows. Mirror with python3 scripts/parc-mirror.py -o archive --preset {}", preset.id);
+                            if ui.selectable_label(false, preset.label).on_hover_text(help).clicked() {
+                                preset.add_to(self.edit.model, &mut rows);
+                                self.boot_sel = None;
+                                ui.close();
+                            }
+                        }
+                    });
                 let mut sel = self.boot_sel.filter(|&k| k < rows.len());
                 style::group_frame(ui.visuals()).show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -832,23 +865,10 @@ impl Settings {
                             rows.remove(k);
                         }
                     }
-                    if !ten && ui.add_enabled(sel.is_some(), egui::Button::new("Choose file…")).clicked() {
+                    if ui.add_enabled(sel.is_some(), egui::Button::new("Choose file…")).clicked() {
                         if let Some(index) = sel {
                             self.open(Pick::PupFile(index));
                         }
-                    }
-                    if ui.button("Cedar 6.1").on_hover_text("Put back Cedar 6.1's boot files").clicked() {
-                        rows = if ten {
-                            crate::localnet::BootFile::cedar_defaults().iter().map(crate::localnet::BootFile::spec).collect()
-                        } else {
-                            vec![
-                                "pup 200 NetCedar.boot".into(),
-                                "pup 45102 [Cyan]<Cedar6.1>Germ>CedarDorado.eg".into(),
-                                "pup 45103 [Cyan]<Cedar6.1>Top>BasicCedarDorado.pb".into(),
-                                "pup 3113 [Cyan]<Cedar6.1>Top>CedarDorado.eb".into(),
-                            ]
-                        };
-                        sel = if ten { None } else { Some(0) };
                     }
                 });
                 if rows != before {
@@ -861,10 +881,8 @@ impl Settings {
                         "xns NUMBER FILE answers an Ethernet boot for the 48-bit boot file number (hexadecimal); pup NUMBER FILE answers an EFTP boot file request (octal). FILE is a shared file such as [Cyan]<Cedar6.1>Top>DLion.germ (highest version) or a path on this computer. Germs are sent with their checksum set, as BootSmash did.",
                     );
                 } else {
-                    widgets::hint(ui, "pup NUMBER FILE overrides one octal number in the boot folder. The first row for each number wins. For Cedar 6.1 choose NetCedar.boot for 200 and share the kit’s cedar6.1 folder as [Cyan]<Cedar6.1>.");
+                    widgets::hint(ui, "pup NUMBER FILE uses an octal number and a shared IFS name or local file. The first row wins. Mirror the preset and add a volume from that mirror below.");
                 }
-            } else {
-                widgets::hint(ui, "Answers the machine's microcode and boot file requests from the bundled boot files.");
             }
         });
 

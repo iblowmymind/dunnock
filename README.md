@@ -34,6 +34,14 @@ rigid disk controller w/ 36 drive types, on-the-fly EEPROM generation and modifi
 
 Grab a release from the releases page for your platform!
 
+### Boot media
+
+Dunnock includes hardware ROM images. Use the [network boot presets](docs/local-network-services.md#network-boot-presets)
+to mirror loadable microcode, germs and boot files. **Every Dorado needs
+Bootstrap and Initial**, including for disk boot. For example, run
+`python3 scripts/parc-mirror.py -o archive --preset 1132-cedar61` and
+select `archive` under System. [Dorado setup](docs/dorado-software.md#cedar)
+
 ### Build from source
 
 ```

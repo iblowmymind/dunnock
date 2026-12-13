@@ -25,15 +25,14 @@ Initial region, and if the disk has none, asks the Ethernet for 110.
 Choose the keys held at power-on in the machine settings (Boot ▸ Power-on
 keys, `dorado.boot_keys`).
 
-Ethernet boots need a boot server on the wire. Dunnock has one built in,
-among the shared [local network services](local-network-services.md): set
-the Ethernet to Local network services, turn on the Pup boot server and
-leave it selected for the machine. It serves `roms/1132/boot` (110-114, the
-Alto boot files DMT (0) and NetExec (10), and `BootDirectory`). The Pup File
-server publishes the shared folders the machine selected, each as a volume
-of the name given: `{Dunnock}<NAME>sub>file` is `folder/sub/file`, with
-names compared without regard to case as on an IFS, and nothing else is
-looked up. With any other Ethernet setting the wire is silent.
+For every Dorado, including a disk-only machine, mirror Bootstrap and
+Initial. Run `python3 scripts/parc-mirror.py -o archive --preset 1132-alto`
+or use another 1132 preset below. Select the output folder under System
+or add a volume from the mirror to the Pup File server table.
+For Ethernet boots choose Local network services, enable Pup boot and pick
+the matching [network boot preset](local-network-services.md#network-boot-presets).
+The server builds the directory from the numbered files. The Smalltalk
+preset needs a separately supplied DSemu Ethernet image for 3111.
 
 An Alto pack (raw `.dsk` or `.diablo`, or a `.bfs` or `.disk` CopyDisk dump) mounted as the hard disk is
 copied once into a T-300 image beside it (`<name>.dorado`), into the Alto
@@ -48,8 +47,8 @@ three files and set Lisp.VirtualMem to `max`. The equivalent options are
 `--set dorado.alto_disks=2 --set dorado.alto_add=LISP.RUN,DORADOLISPMC.EB,AltoD1MC.eb --set dorado.alto_vmem=max`.
 Use 4 MW and the large-format monitor. With Pup boot enabled and the
 sysout shared as LISP, type `lisp {DUNNOCK}<LISP>LISP.SYSOUT` at the
-Executive. The Boot server folder in Connectivity (`dorado.boot_dir`) selects
-an alternative to the bundled boot directory.
+Executive. The Boot server folder in Connectivity (`dorado.boot_dir`) accepts
+a manually prepared directory of numbered boot files.
 
 ## Results
 
@@ -152,11 +151,14 @@ Cedar 6.1's Cedar.mb), as the real microcode does.
 
 For a Cedar 6.1 Ethernet boot, use 4 MW, DispY + DispM, Large format,
 a new T-300 and Power-on keys **NetExec (Backspace + quote)**. Enable
-Local network services and Pup boot, leaving the bundled folder selected.
-Share the unpacked kit's `parcnet/fs/archive/cedar6.1` as
-`[Cyan]<Cedar6.1>`. Press **Cedar 6.1**, select row 200 and use **Choose
-file** to supply a copy of [CedarNetExec.boot!1](https://xeroxparcarchive.computerhistory.org/io/murray/CedarNetExec.boot!1)
-named `NetCedar.boot` so its name won't collide with the Cedar command.
+Local network services and Pup boot. Run
+`python3 scripts/parc-mirror.py -o archive --preset 1132-cedar61`,
+add `archive/Cyan/Cedar6.1` as an enabled `[Cyan]<Cedar6.1>` share and
+choose **Network boot presets → Cedar 6.1**. Dunnock advertises
+`CedarNetExec.boot` as `NetCedar.boot` so the Cedar command is unambiguous.
+The preset supplies startup and boot files. For installation files add
+`cyan/cedar6.1 cyan/cedarchest6.1 cyan/cedarfonts` to the mirror command
+and share each volume with Pup File server enabled.
 
 ```ini
 [dorado]
@@ -168,11 +170,8 @@ boot_keys = BS QUOTE
 pup_boot = true
 file_share.1.server = Cyan
 file_share.1.name = Cedar6.1
-file_share.1.dir = /path/to/parcnet/fs/archive/cedar6.1
-boot_file.1 = pup 200 /path/to/NetCedar.boot
-boot_file.2 = pup 45102 [Cyan]<Cedar6.1>Germ>CedarDorado.eg
-boot_file.3 = pup 45103 [Cyan]<Cedar6.1>Top>BasicCedarDorado.pb
-boot_file.4 = pup 3113 [Cyan]<Cedar6.1>Top>CedarDorado.eb
+file_share.1.dir = /path/to/archive/Cyan/Cedar6.1
+boot_preset = 1132-cedar61
 ```
 
 At the BCPL Net Executive prompt enter `NetCedar`, then at Cedar Net
@@ -186,7 +185,7 @@ and the login prompt.
 ```
 cargo test --release --lib --no-run
 B=target/release/deps/dunnock-<hash>
-D1CTL=<dir> D1DISK=Mesa6.bfs $B --ignored dorado_session --nocapture
+D1ARCHIVE=archive D1CTL=<dir> D1DISK=Mesa6.bfs $B --ignored dorado_session --nocapture
 ```
 
 Commands are appended to `<dir>/cmd` (`type TEXT`, `key NAME down|up`,

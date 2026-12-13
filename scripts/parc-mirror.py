@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""Copy explicitly named PARC IFS directory listings into Dunnock archive volumes.
+
+Example:
+    python3 scripts/parc-mirror.py -o archive cyan/cedar6.1/top cyan/cedar6.1/germ
+
+Select the resulting archive/Cyan/Cedar6.1 as volume Cedar6.1 on Cyan.
+Selections include their subdirectories. Use --shallow for just one level.
+"""
+
+import argparse
+import fnmatch
+import hashlib
+import html
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+import zlib
+from datetime import datetime, timedelta, timezone
+from urllib.parse import quote, unquote, urlsplit
+from urllib.request import urlopen
+
+HOST = "xeroxparcarchive.computerhistory.org"
+ZONES = {"PST": -8, "PDT": -7, "GMT": 0, "UTC": 0}
+MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+CATALOG_ENTRY = re.compile(
+    r'<a href="([^"]+)/.index.html">(.*?)</a>(.*?) (\d+) ([\da-fA-F]+) '
+    r'(\d+-\w+-\d{4} \d+:\d+:\d+ \w+) (\S+) (.*?) \d+ \d+ .*?</li>'
+)
+ORIGINAL = re.compile(
+    r'<a href="([^"]+)">\(Original\)</a>\s+(\d+)\s+'
+    r'(\d+-\w+-\d{4} \d+:\d+:\d+ (\w+))\s*(.*?)</li>'
+)
+
+
+def component(name):
+    if not name or name in {".", ".."} or re.search(r"[/\\:\x00-\x1f]", name):
+        raise ValueError(f"Invalid name {name!r}")
+    return name
+
+
+def directory_url(selection):
+    if selection.startswith("["):
+        server, sep, body = selection[1:].partition("]<")
+        if not sep:
+            raise ValueError(f"Invalid IFS directory {selection}")
+        selection = "/".join([server, *body.rstrip(">").split(">")]).lower()
+    url = urlsplit(selection)
+    if (url.scheme or url.netloc) and (url.scheme, url.netloc) != ("https", HOST):
+        raise ValueError(f"Expected a directory at https://{HOST}/")
+    path = url.path.removesuffix(".index.html").strip("/")
+    parts = [component(unquote(s)) for s in path.split("/")]
+    if len(parts) < 2:
+        raise ValueError("Select a volume or a directory within a volume")
+    return f"https://{HOST}/" + "/".join(quote(s, safe="!$+") for s in parts) + "/"
+
+
+def parse_index(page):
+    title = re.search(r"<title>Directory \[([^\]]+)\]&lt;(.+?)></title>", page)
+    if not title:
+        raise ValueError("Expected an IFS directory index")
+    server = component(html.unescape(title[1]))
+    parts = [component(p) for p in html.unescape(title[2]).split(">")]
+    entries = []
+    for line in page.splitlines():
+        if "(Original)" not in line:
+            continue
+        label = re.search(r"<a [^>]*>([^<]+)</a>\s+(\S+)", line)
+        match = ORIGINAL.search(line)
+        if not label or not match:
+            raise ValueError(f"Unrecognized file record: {line.strip()}")
+        name = component(html.unescape(label[1]))
+        leaf = component(unquote(html.unescape(match[1])))
+        if name != leaf:
+            raise ValueError(f"Original name mismatch: {name} and {leaf}")
+        size, date, author = match.group(2, 3, 5)
+        entries.append((name, label[2], int(size), date, html.unescape(author), None))
+    return server, parts, entries
+
+
+def timestamp(date):
+    calendar, time, zone = date.split()
+    if zone not in ZONES:
+        raise ValueError(f"Unknown time zone in {date}")
+    day, month, year = calendar.split("-")
+    clock = [int(s) for s in time.split(":")]
+    offset = timezone(timedelta(hours=ZONES[zone]))
+    return int(datetime(int(year), MONTHS.index(month) + 1, int(day), *clock, tzinfo=offset).timestamp())
+
+
+def descendants(selections):
+    """Select raw files from CHM's single published catalogue by path prefix."""
+    directories = {}
+    prefixes = tuple(urlsplit(base).path.lstrip("/") for base in selections)
+    if not prefixes:
+        return directories
+    print("Reading PARC file catalogue…", flush=True)
+    with urlopen(f"https://{HOST}/cross_reference.html", timeout=90) as catalog:
+        for raw in catalog:
+            line = raw.decode("utf-8").strip()
+            if not line.removeprefix('<li><a href="').startswith(prefixes):
+                continue
+            match = CATALOG_ENTRY.search(line)
+            if not match:
+                raise ValueError(f"Unrecognized catalogue entry: {line}")
+            path, folder_name, name, size, crc, date, kind, author = match.groups()
+            base = directory_url(html.unescape(path))
+            if base in selections:
+                continue  # The selected directory's own listing has more precise file types.
+            server, sep, body = html.unescape(folder_name).removeprefix("[").partition("]<")
+            parts = [component(p) for p in body.rstrip(">").split(">")]
+            if not sep or len(parts) != path.count("/"):
+                raise ValueError(f"Invalid catalogue directory: {folder_name}")
+            _, _, entries = directories.setdefault(base, (component(server), parts, {}))
+            name = component(html.unescape(name))
+            entry = (name, kind, int(size), date, html.unescape(author), int(crc, 16))
+            if entries.setdefault(name, entry) != entry:
+                raise ValueError(f"Conflicting catalogue records for {path}/{name}")
+    return directories
+
+
+def folder(parent, name):
+    path = parent / name
+    if path.is_symlink():
+        raise ValueError(f"Refusing symlink {path}")
+    path.mkdir(exist_ok=True)
+    return path
+
+
+def read_table(path):
+    if path.is_symlink():
+        raise ValueError(f"Refusing symlink {path}")
+    if not path.exists():
+        return {}
+    return dict(line.split("\t", 1) for line in path.read_text(encoding="utf-8").splitlines() if line)
+
+
+def write_table(path, rows):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8", newline="\n") as tmp:
+        for key, value in sorted(rows.items()):
+            tmp.write(f"{key}\t{value}\n")
+    try:
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+def download(url, path, size, stamp, expected_crc):
+    with urlopen(url, timeout=60) as response:
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+            temp = Path(tmp.name)
+            try:
+                digest = hashlib.sha256()
+                crc = 0
+                while chunk := response.read(65536):
+                    tmp.write(chunk)
+                    digest.update(chunk)
+                    crc = zlib.crc32(chunk, crc)
+                if tmp.tell() != size:
+                    raise ValueError(f"{path}: expected {size} bytes, received {tmp.tell()}")
+                if expected_crc is not None and expected_crc != crc:
+                    raise ValueError(f"{path}: CRC mismatch")
+                tmp.close()
+                os.utime(temp, (stamp, stamp))
+                temp.chmod(0o444)
+                # An interrupted or concurrent run must never replace a user's file.
+                os.link(temp, path)
+                return digest.hexdigest()
+            finally:
+                temp.unlink(missing_ok=True)
+
+
+def listing(base):
+    with urlopen(base + ".index.html", timeout=30) as index:
+        page = index.read().decode("utf-8")
+    return parse_index(page), '/.index.html">' in page
+
+
+def mirror(base, args, listing_data, required=None):
+    server, parts, entries = listing_data
+    if required is None and args.match:
+        entries = [entry for entry in entries if any(fnmatch.fnmatchcase(entry[0], pat) for pat in args.match)]
+        if not entries:
+            return 0
+    volume = parts[0]
+    root = folder(folder(args.output, server), volume)
+    manifest = read_table(root / "MANIFEST.tsv")
+    cases = read_table(root / "dircase.tsv")
+    target = root
+    for depth in range(len(parts)):
+        if depth:
+            target = folder(target, parts[depth])
+        rel = "/".join(parts[1:depth + 1])
+        cases[rel] = f"[{server}]<" + ">".join(parts[:depth + 1]) + ">"
+    write_table(root / "dircase.tsv", cases)
+    copied = reused = 0
+    missing = set(required or ())
+    for name, kind, size, date, author, crc in entries:
+        if required is not None:
+            leaf = name.split("!")[0]
+            if leaf not in required:
+                continue
+            missing.discard(leaf)
+        stamp = timestamp(date)
+        path = target / name
+        rel = path.relative_to(root).as_posix()
+        metadata = f"{size}\t{date}\t{author}\t{size}\tok"
+        if path.is_symlink():
+            raise ValueError(f"Refusing symlink {path}")
+        if path.exists():
+            if rel not in manifest or path.stat().st_size != size:
+                raise ValueError(f"Existing file outside this mirror or wrong size: {path}")
+            with path.open("rb") as stream:
+                data = stream.read()
+            digest = hashlib.sha256(data).hexdigest()
+            if crc is not None and zlib.crc32(data) != crc:
+                raise ValueError(f"{path}: CRC mismatch")
+            # The catalogue labels converted Tioga files as Binary.
+            previous = manifest[rel].partition("\t")[2]
+            if previous != f"{metadata}\t{digest}":
+                raise ValueError(f"Local contents or source metadata changed: {path}")
+            os.utime(path, (stamp, stamp))
+            path.chmod(0o444)
+            reused += 1
+            continue
+        digest = download(base + quote(name, safe="!$+"), path, size, stamp, crc)
+        manifest[rel] = f"{kind}\t{metadata}\t{digest}"
+        write_table(root / "MANIFEST.tsv", manifest)
+        copied += 1
+    if copied or reused or required:
+        print(f"{target}: {copied} copied, {reused} verified", flush=True)
+    if missing:
+        raise ValueError(f"{base}: missing {', '.join(sorted(missing))}")
+    return copied + reused
+
+
+def preset_files(preset):
+    catalogue = Path(__file__).with_name("boot-presets.txt").read_text(encoding="utf-8")
+    blocks = {block.split()[0]: block.splitlines()[1:] for block in catalogue.strip().split("\n\n")}
+    if preset not in blocks:
+        raise ValueError("Choose a preset from " + ", ".join(blocks))
+    files = [line.split(maxsplit=2)[2] for line in blocks[preset]]
+    if preset.startswith(("alto-", "1132-", "1100-")):
+        files.append("[Indigo]<PupGateway>Calaveras>Private>EtherBoot.mesa")
+    if preset.startswith("1132-"):
+        files.extend(["[_CD8_]<dorado>bootstrap.dm!20>Bootstrap.mb",
+                      "[_CD8_]<dorado>bootstrap.dm!20>Initial.mb"])
+    if preset == "1100-alto":
+        files.append("[Cyan]<D0>Klamath>InitialAltoD0.eb")
+    for path in files:
+        if path.startswith("<"):
+            print(f"Supply separately from your media: {path}", file=sys.stderr)
+            continue
+        directory, leaf = path.rsplit(">", 1)
+        url = directory_url(directory)
+        if ".dm!" in url:
+            url = url.rstrip("/") + "_/"
+        yield url, leaf
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("-o", "--output", type=Path, required=True, help="local mirror root")
+    parser.add_argument("--shallow", action="store_true", help="exclude files in subdirectories")
+    parser.add_argument("--match", action="append", help="optional filename glob, including !version (repeatable)")
+    parser.add_argument("--preset", action="append", default=[], help="fetch the named boot files and startup dependencies, e.g. 1132-cedar61")
+    parser.add_argument("directories", nargs="*", help="server/volume/subdir, [Server]<Volume>Subdir> or full .index.html URL")
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    required = {}
+    for preset in args.preset:
+        for url, leaf in preset_files(preset):
+            required.setdefault(url, set()).add(leaf)
+    count = sum(mirror(url, args, listing(url)[0], names) for url, names in required.items())
+    selected = {directory_url(directory) for directory in args.directories}
+    trees = set()
+    for base in sorted(selected):
+        data, has_children = listing(base)
+        count += mirror(base, args, data)
+        if has_children and not args.shallow:
+            trees.add(base)
+    nested = descendants(trees)
+    for base in sorted(nested.keys() - selected):
+        server, parts, entries = nested[base]
+        count += mirror(base, args, (server, parts, entries.values()))
+    if not count:
+        parser.error("No original files matched the selected directories and filters.")
+    print(f"{count} files copied or verified")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError) as error:
+        sys.exit(str(error))

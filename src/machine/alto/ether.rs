@@ -72,11 +72,15 @@ impl Ether {
             .options
             .get("alto.boot_dir")
             .map(PathBuf::from)
-            .unwrap_or_else(|| crate::config::rom_dir().join("alto").join("boot"));
+            .unwrap_or_default();
         let host = (cfg.host_id & 0o377) as u8;
         // 0 is broadcast, 1 the built-in server, 377 unusable.
         let host = if host == 0 || host == 1 || host == 0o377 { 0o100 } else { host };
-        Ether::with_node(host, Box::new(BootServer::configured(1, dir, boot, files)))
+        let mut server = BootServer::configured(1, dir, boot, files);
+        if boot {
+            server.configure_boot_files(cfg);
+        }
+        Ether::with_node(host, Box::new(server))
     }
 
     pub fn with_node(host: u8, node: Box<dyn Ether3Node>) -> Ether {

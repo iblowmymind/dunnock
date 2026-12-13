@@ -117,12 +117,13 @@ impl Sa4000 {
 
     /// Prepare a new, separate disk for the boot PROM. Never re-import over
     /// changes made by the guest on a previous run.
-    pub fn from_alto(path: &Path, initial: &Path, cfg: &crate::config::Config) -> io::Result<Self> {
+    pub fn from_alto(path: &Path, cfg: &crate::config::Config) -> io::Result<Self> {
         let image = path.with_added_extension("sa4000");
         if image.try_exists()? {
             return Self::load(&image);
         }
         let pack = super::altopack::AltoPack::prepare(path, cfg, "dolphin").map_err(io::Error::other)?;
+        let initial = crate::localnet::presets::startup_file(cfg, "InitialAltoD0.eb")?;
         let bytes = std::fs::read(initial)?;
         if bytes.is_empty() || bytes.len() % 2 != 0 || bytes.len() > (HEADS - 1) * SECTORS * 512 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid InitialAltoD0 boot file length"));

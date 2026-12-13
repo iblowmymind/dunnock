@@ -88,16 +88,7 @@ pub fn set_share_rows(m: &mut Options, rows: &[ShareRow]) {
     }
 }
 
-/// The boot table as stored (`localnet.boot_file.<n>`), or Cedar 6.1's.
-pub fn boot_rows(m: &Options) -> Vec<String> {
-    let mut rows = custom_boot_rows(m);
-    if rows.is_empty() && !m.contains_key(&format!("{PREFIX}.boot_files_set")) {
-        rows = BootFile::cedar_defaults().iter().map(BootFile::spec).collect();
-    }
-    rows
-}
-
-/// The Dorado defaults to its own boot directory, without DLion entries.
+/// Explicit rows in their configured order.
 pub fn custom_boot_rows(m: &Options) -> Vec<String> {
     let mut rows = Vec::new();
     for n in 1.. {
@@ -124,6 +115,7 @@ pub struct Services {
     pub pup_boot: bool,
     pub xns_boot: bool,
     pub boot_files: Vec<BootFile>,
+    pub boot_shares: Vec<super::store::Share>,
     pub file_server: bool,
     pub shares: Vec<super::store::Share>,
     pub grapevine: bool,
@@ -139,11 +131,13 @@ impl Services {
         if cfg.net_interface != NetInterface::Local {
             return Services::default();
         }
-        Services::from_options(&cfg.options)
+        let mut services = Services::from_options(&cfg.options);
+        services.boot_files = super::presets::boot_rows(cfg).iter().filter_map(|r| BootFile::parse(r)).collect();
+        services
     }
 
     pub fn from_options(o: &Options) -> Services {
-        let shares = share_rows(o)
+        let shares: Vec<_> = share_rows(o)
             .into_iter()
             .filter(|r| r.on && !r.dir.trim().is_empty())
             .map(|r| {
@@ -155,7 +149,8 @@ impl Services {
         Services {
             pup_boot: flag(o, "pup_boot"),
             xns_boot: flag(o, "xns_boot"),
-            boot_files: boot_rows(o).iter().filter_map(|r| BootFile::parse(r)).collect(),
+            boot_shares: super::presets::boot_shares(o, &shares),
+            boot_files: custom_boot_rows(o).iter().filter_map(|r| BootFile::parse(r)).collect(),
             file_server: flag(o, "file_server"),
             shares,
             grapevine: flag(o, "grapevine"),

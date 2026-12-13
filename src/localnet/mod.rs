@@ -27,6 +27,7 @@ pub mod ftp;
 pub mod gv;
 pub mod services;
 pub mod store;
+pub mod presets;
 
 use crate::config::Config;
 use std::collections::HashMap;
@@ -331,11 +332,15 @@ impl BootFile {
     /// Resolve both direct host paths and versioned IFS names, even when
     /// the volume is available only to the boot server.
     pub(crate) fn path(&self, store: &store::FileStore) -> Option<PathBuf> {
-        if !self.file.starts_with(['[', '<']) {
-            return Some(PathBuf::from(&self.file));
+        Self::resolve(&self.file, store)
+    }
+
+    pub(crate) fn resolve(file: &str, store: &store::FileStore) -> Option<PathBuf> {
+        if !file.starts_with(['[', '<']) {
+            return Some(PathBuf::from(file));
         }
-        let server = self.file.strip_prefix('[').and_then(|r| r.split_once(']')).map(|x| x.0);
-        let req = store::Request::parse(None, &self.file, None, None)?;
+        let server = file.strip_prefix('[').and_then(|r| r.split_once(']')).map(|x| x.0);
+        let req = store::Request::parse(None, file, None, None)?;
         Some(store.lookup(server, &req).pop()?.path)
     }
 
@@ -361,22 +366,6 @@ impl BootFile {
         } else {
             format!("pup {:o} {}", self.number, self.file)
         }
-    }
-
-    /// Cedar 6.1's: the Initial microcode, the Cedar microcode and the germ
-    /// by XNS boot file number, and BasicCedar for the PARC sub-boot PROM's
-    /// and the standard IOP PROM's EFTP requests (5060b, 5200b-5207b).
-    pub fn cedar_defaults() -> Vec<BootFile> {
-        let top = "[Cyan]<Cedar6.1>Top>";
-        let mut v = vec![
-            BootFile { xns: true, number: 0xAA00_0001, file: format!("{top}CedarEtherInitialDLion.db") },
-            BootFile { xns: true, number: 0xAA00_0008, file: format!("{top}CedarDLion.db") },
-            BootFile { xns: true, number: 0xAA00_0010, file: format!("{top}DLion.germ") },
-        ];
-        for n in std::iter::once(0o5060).chain(0o5200..0o5210) {
-            v.push(BootFile { xns: false, number: n, file: format!("{top}BasicCedarDLion.pb") });
-        }
-        v
     }
 }
 
@@ -479,7 +468,7 @@ impl LocalLink {
         }
 
         // Boot files.
-        let boot = Arc::new(Boot { files: s.boot_files.iter().filter(|b| if b.xns { s.xns_boot } else { s.pup_boot }).cloned().collect(), store: store.clone(), shares: s.shares.clone(), busy: Mutex::new(Vec::new()) });
+        let boot = Arc::new(Boot { files: s.boot_files.iter().filter(|b| if b.xns { s.xns_boot } else { s.pup_boot }).cloned().collect(), store: store.clone(), shares: s.boot_shares.clone(), busy: Mutex::new(Vec::new()) });
 
         // Gateway information and misc services on every host.
         let clock = clock_offset;

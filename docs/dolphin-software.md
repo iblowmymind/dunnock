@@ -6,7 +6,14 @@ written from Xerox's hardware documentation, logic drawings and microcode
 sources (CHM `cyan/d0docs`, `cyan/d0logic`, `cyan/d0source`, `cyan/d0`), not
 from another emulator.
 
-The examples use the headless test harness, which shows the machine without
+For normal use, [mirror a network boot preset](local-network-services.md#network-boot-presets)
+and select the mirror root under System. Use `1100-alto` for Alto or Lisp
+(including the InitialAltoD0 file for disk imports), `1100-pilot` for
+Othello or `1100-cedar52` for BasicCedar. Select Local network services,
+enable Pup boot and add the matching preset under Boot server.
+At BCPL Net Executive use `NetCedar` for Cedar Net Executive.
+
+The examples below use the headless test harness, which shows the machine without
 the UI:
 
 ```
@@ -19,7 +26,7 @@ choose what is mounted:
 
 | Variable | Meaning |
 | --- | --- |
-| `D0ROMDIR` | ROM and boot-server directory. Default `roms/1100`. Boot server files are `boot/<octal BFN>.eb` (512-byte header, then the file). |
+| `D0ROMDIR` | The harness defaults to `roms/1100` for EPROMs. For network boots supply a separate directory containing copies of the EPROMs and your own `boot/<octal BFN>.eb` (512-byte header, then the file). |
 | `D0BOOT` | Keyboard boot selection: `alto-disk`, `alto-disk-2`, `pilot-disk`, `pilot-ether`, `alto-ether`, `alphamesa-ether`, `storage-test`. |
 | `D0BOOTFILE` | Mount an SA4000 whose boot chain is this `.eb` microcode file (for example `InitialAltoD0.eb`). |
 | `D0ALTODISK` | Install an Alto disk image (`.dsk`/`.bfs`) as Alto partition 1 of that SA4000. |

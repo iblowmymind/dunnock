@@ -15,7 +15,7 @@ pub fn attach(cpu: &mut Cpu, cfg: &Config) -> std::io::Result<()> {
     // D1BOOTDIR: boot-server files from there instead (debugging aid).
     let dir = cfg.option("dorado.boot_dir").filter(|s| !s.is_empty()).map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("D1BOOTDIR").map(Into::into))
-        .unwrap_or_else(|| crate::config::rom_dir().join("1132/boot"));
+        .unwrap_or_default();
     let (boot, files) = crate::machine::dolphin::ether3::servers_from_config(cfg);
     let host = (cfg.host_id & 0o377) as u8;
     let mut server = crate::machine::dolphin::ether3::BootServer::configured(1, dir, boot, files);

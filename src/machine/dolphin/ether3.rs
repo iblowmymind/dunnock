@@ -632,7 +632,7 @@ const CHUNK: usize = 3 * 84;
 
 impl BootServer {
     pub fn new(host: u8, dir: PathBuf) -> BootServer {
-        let bol = std::fs::read(dir.join("BreathOfLife")).ok().map(|b| b.chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect());
+        let bol = dir.is_dir().then(|| std::fs::read(dir.join("BreathOfLife")).ok()).flatten().map(|b| b.chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect());
         BootServer {
             host, dir, overrides: BTreeMap::new(), boot_store: None,
             pending: VecDeque::new(), log: Vec::new(), eftp: None, ftp: None,
@@ -642,22 +642,40 @@ impl BootServer {
 
     pub fn configure_boot_files(&mut self, cfg: &crate::config::Config) {
         use crate::localnet::{services, store::FileStore, BootFile};
-        for row in services::custom_boot_rows(&cfg.options) {
-            let Some(file) = BootFile::parse(&row) else { continue };
+        let services = services::Services::for_machine(cfg);
+        for file in services.boot_files {
             if !file.xns {
                 if let Ok(number) = u16::try_from(file.number) {
                     self.overrides.entry(number).or_insert(file);
                 }
             }
         }
-        if !self.overrides.is_empty() {
-            let shares = if self.overrides.values().any(|f| f.file.starts_with(['[', '<'])) {
-                services::Services::for_machine(cfg).shares
-            } else {
-                Vec::new()
-            };
-            self.boot_store = Some(FileStore::new(shares));
+        let store = FileStore::new(services.boot_shares);
+        if self.boot && self.bol.is_none() {
+            let source = "[Indigo]<PupGateway>Calaveras>Private>EtherBoot.mesa";
+            self.bol = BootFile::resolve(source, &store)
+                .and_then(|path| std::fs::read(path).ok())
+                .and_then(|bytes| Self::ether_boot(&bytes));
         }
+        self.boot_store = Some(store);
+    }
+
+    /// EtherBoot.mesa's bootLoaderProgram is an octal array with a
+    /// commented address before each word. Check every address so an
+    /// incomplete source cannot put a truncated loader on the wire.
+    fn ether_boot(bytes: &[u8]) -> Option<Vec<u16>> {
+        let mut packet = Vec::new();
+        let text = String::from_utf8_lossy(bytes);
+        for line in text.split(['\r', '\n']) {
+            let Some((address, data)) = line.trim().strip_prefix("--").and_then(|s| s.split_once("--")) else { continue };
+            let Ok(index) = usize::from_str_radix(address.trim(), 8) else { continue };
+            if index != 0o31 + packet.len() {
+                return None;
+            }
+            let (word, _) = data.trim().split_once('B')?;
+            packet.push(u16::from_str_radix(word, 8).ok()?);
+        }
+        (packet.len() == 0o426 - 0o31 + 1 && packet.starts_with(&[0, 0o602])).then_some(packet)
     }
 
     /// The built-in Pup host as configured: the boot service if `boot`,
@@ -784,7 +802,11 @@ impl BootServer {
     fn boot_directory(&self) -> Vec<Vec<u16>> {
         let mut packets = Vec::new();
         let mut out = Vec::new();
-        let text = std::fs::read_to_string(self.dir.join("BootDirectory")).unwrap_or_default();
+        let text = if self.dir.is_dir() {
+            std::fs::read_to_string(self.dir.join("BootDirectory")).unwrap_or_default()
+        } else {
+            String::new()
+        };
         let mut entries = Vec::new();
         for line in text.lines() {
             let line = line.split(';').next().unwrap_or("").split("--").next().unwrap_or("");
@@ -798,6 +820,8 @@ impl BootServer {
         for (&bfn, file) in &self.overrides {
             let leaf = file.file.rsplit(['>', '/', '\\']).next().unwrap_or_default();
             let name = leaf.split('!').next().unwrap_or_default();
+            // CedarNetExec's name would also match its "Cedar" command.
+            let name = if bfn == 0o200 && name.eq_ignore_ascii_case("CedarNetExec.boot") { "NetCedar.boot" } else { name };
             entries.push((bfn, name));
         }
         for (bfn, name) in entries {
@@ -811,7 +835,8 @@ impl BootServer {
                 packets.push(std::mem::take(&mut out));
             }
             let unix = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-            let t = unix.saturating_sub(PERIOD_SHIFT_SECS) + EPOCH_1901_TO_1970;
+            // Mirrored archive dates are already in the guest's era.
+            let t = if unix < PERIOD_SHIFT_SECS { unix } else { unix - PERIOD_SHIFT_SECS } + EPOCH_1901_TO_1970;
             out.extend_from_slice(&[bfn, (t >> 16) as u16, t as u16]);
             let mut b = vec![name.len() as u8];
             b.extend_from_slice(name);
@@ -829,6 +854,9 @@ impl BootServer {
     fn path(&self, bfn: u16) -> Option<std::path::PathBuf> {
         if let Some(file) = self.overrides.get(&bfn) {
             return file.path(self.boot_store.as_ref()?);
+        }
+        if self.dir.as_os_str().is_empty() {
+            return None;
         }
         ["eb", "boot"].iter().map(|x| self.dir.join(format!("{bfn:o}.{x}"))).find(|p| p.is_file())
     }
@@ -1087,7 +1115,7 @@ mod boot_tests {
     use crate::config::{Config, NetInterface};
 
     #[test]
-    fn pup_overrides_coexist_with_bundled_files_and_resolve_versions() {
+    fn pup_overrides_coexist_with_folder_files_and_resolve_versions() {
         let dir = std::env::temp_dir().join(format!("dunnock-boot-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("BootDirectory"), "10 NetExec.boot\n200 Old.boot\n").unwrap();

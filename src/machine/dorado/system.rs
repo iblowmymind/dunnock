@@ -8,7 +8,7 @@
 //! page 76) into the control store and starts Initial.  The real baseboard
 //! jams Bootstrap through Midas's path and streams Initial to it over CPReg;
 //! here both come straight from the archive's MicroD files
-//! (roms/1132/Bootstrap.mb, Initial.mb) and Initial is entered at
+//! (Bootstrap.mb, Initial.mb) and Initial is entered at
 //! InitialDebug (InitialLoc+3), the entry for "Initial loaded by other
 //! means", which skips only the CPReg checksum word.  Initial then chooses
 //! the microcode itself: a software-boot parameter left in the stack, else
@@ -140,9 +140,8 @@ impl Dorado {
     }
 
     pub fn new(cfg: &Config) -> io::Result<Dorado> {
-        let dir = crate::config::rom_dir().join("1132");
         let load = |n: &str| -> io::Result<mb::Mb> {
-            let p = dir.join(n);
+            let p = crate::localnet::presets::startup_file(cfg, n)?;
             mb::parse(&read(&p)?).map_err(|e| bad(&p, e))
         };
         // dorado.boot_keys: keys held down at power-on ("M", "S", ...;

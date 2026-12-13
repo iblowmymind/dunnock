@@ -607,7 +607,7 @@ pub fn relative_to(p: &Path, dir: Option<&Path>) -> PathBuf {
 fn map_option_paths(key: &str, value: &str, map: impl Fn(&Path) -> PathBuf) -> String {
     let one = |path: &str| map(Path::new(path)).display().to_string();
     match key {
-        "alto.disk1" | "alto.boot_dir" | "dorado.boot_dir" | "dolphin.boot_dir" if !value.is_empty() => one(value),
+        "localnet.archive_dir" | "alto.disk1" | "alto.boot_dir" | "dorado.boot_dir" | "dolphin.boot_dir" if !value.is_empty() => one(value),
         "dorado.alto_add" | "dolphin.alto_add" => value.split(',').map(str::trim).filter(|s| !s.is_empty()).map(one).collect::<Vec<_>>().join(","),
         _ => value.to_owned(),
     }

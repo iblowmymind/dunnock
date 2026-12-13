@@ -137,6 +137,13 @@ fn altomesa_initmap_runs() {
 fn dorado_session() {
     let mut cfg = crate::config::Config::default();
     cfg.model = crate::machine::Model::Dorado;
+    if let Ok(dir) = std::env::var("D1ARCHIVE") {
+        cfg.options.insert("localnet.archive_dir".into(), dir);
+        cfg.options.insert("localnet.boot_preset".into(), std::env::var("D1PRESET").unwrap_or_else(|_| "1132-alto".into()));
+    }
+    if let Ok(dir) = std::env::var("D1BOOTDIR") {
+        cfg.options.insert("dorado.boot_dir".into(), dir);
+    }
     // D1NOBOOTSERVER: no built-in boot server on the wire.
     if std::env::var_os("D1NOBOOTSERVER").is_none() {
         cfg.net_interface = crate::config::NetInterface::Local;
@@ -337,7 +344,7 @@ fn dorado_session() {
 #[test]
 #[ignore]
 fn initial_symbols() {
-    let p = crate::config::rom_dir().join("1132").join(std::env::var("D1MB").unwrap_or_else(|_| "Initial.mb".into()));
+    let p = std::path::PathBuf::from(std::env::var("D1MB").expect("set D1MB to the mirrored .mb file"));
     let mb = super::mb::parse(&std::fs::read(p).unwrap()).unwrap();
     let want = std::env::var("D1SYMS").ok();
     let mut v: Vec<(u16, String)> = mb.symbols.iter().filter(|s| s.1 == 1).filter(|s| want.as_ref().is_none_or(|w| w.split(',').any(|x| x == s.0))).filter_map(|s| Some((mb.im_symbol(&s.0)?, s.0.clone()))).collect();

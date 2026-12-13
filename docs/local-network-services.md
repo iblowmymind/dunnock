@@ -26,11 +26,11 @@ whether the services are on or off.
 
 | Service | Machines | What it answers |
 |---|---|---|
-| Pup boot server | Alto, Dolphin, Dorado (3 Mb), 8010, 6085 (EFTP) | The 3 Mb machines serve microcode and boot files from the selected or bundled folder. Dorado also accepts individual overrides. The 10 Mb machines answer EFTP `bootFileSend` (244b) from the boot file table. |
-| XNS boot server | 8010, 6085 | The Ethernet ("6") boot: Boot protocol SimpleRequest/SimpleData, a boot file by its 48-bit number in 512-byte pages, germs with their checksum set as BootSmash did. |
+| Pup boot server | Alto, Dolphin, Dorado (3 Mb), 8010, 6085, 6085-II (EFTP) | The 3 Mb machines serve the Pup rows and an optional numbered folder. The 10 Mb machines answer EFTP `bootFileSend` (244b) from the boot file table. |
+| XNS boot server | 8010, 6085, 6085-II | The Ethernet ("6") boot: Boot protocol SimpleRequest/SimpleData, a boot file by its 48-bit number in 512-byte pages, germs with their checksum set as BootSmash did. |
 | Pup File server | all | Pup FTP (socket 3: Retrieve, Store, Enumerate, New-Enumerate, Delete) and LookupFile (61b) over the shared folders. |
-| Grapevine | 8010, 6085 | RSPoll and the registration server enquiries: authenticates the one user given, and answers which host holds each file server's registry. |
-| Names and time | 8010, 6085 (always on) | Pup host numbers for the workstation (over XNS socket 9 and 10 Mb Pup address translation), name and address lookup, the time (from the machine's clock setting, Pacific time), gateway information. |
+| Grapevine | 8010, 6085, 6085-II | RSPoll and the registration server enquiries: authenticates the one user given, and answers which host holds each file server's registry. |
+| Names and time | 8010, 6085, 6085-II (always on) | Pup host numbers for the workstation (over XNS socket 9 and 10 Mb Pup address translation), name and address lookup, the time (from the machine's clock setting, Pacific time), gateway information. |
 
 On the 10 Mb machines every server name in the shared folders table is a
 Pup host of its own (Cyan is 5#1#, Ivy 5#2#, ...), so `[Cyan]<Cedar6.1>`
@@ -54,21 +54,49 @@ Dunnock's own name. Names match without regard to case, as on an IFS.
   `dircase/<folder>.tsv` (or `dircase.tsv` inside the folder), so
   `top/dlion.germ!9` is `[Cyan]<Cedar6.1>Top>DLion.germ!9`.
 
-## The Dorado Pup boot file table
+## Network boot presets
 
-In Connectivity, select Local network services and enable the Pup boot
-server. Each `pup NUMBER FILE` row replaces one octal boot file number
-in the selected folder. The first row for a number wins. The rest of
-the folder, including Breath of Life and NetExec, stays available.
-Choose a file on this computer or type a shared name. An enabled share
-can supply boot files even when Pup FTP is off.
+1. In **Connectivity → Local network services → Boot server** open
+   **Network boot presets**. Hover over a choice to see the mirror command.
+   The [catalogue](../scripts/boot-presets.txt) contains the same paths and
+   numbers used by the GUI, CLI and [mirror tool](../scripts/parc-mirror.py).
+2. Run the command from the source tree with Python 3.9 or later. For
+   example, `python3 scripts/parc-mirror.py -o archive --preset 1132-cedar61`
+   fetches Dorado Bootstrap, Initial, the EtherBoot loader and the files
+   requested by both Net Executives. To mirror full trees run
+   `python3 scripts/parc-mirror.py -o archive cyan/cedar6.1 cyan/cedarchest6.1 cyan/cedarfonts`.
+   Selections include subdirectories from the museum's file catalogue.
+   Use `--shallow` for one level or `--match '*.germ!*'` for a filename filter.
+   Rerunning verifies existing downloads. Files retain original names,
+   versions and dates. The museum omits IFS access lists, so the mirror sets
+   files read-only and records the author, type, size, date and SHA-256.
+3. Add an enabled volume in **Pup File server**, e.g. server `Cyan`, volume
+   `Cedar6.1`, folder `archive/Cyan/Cedar6.1`. A volume also identifies
+   its mirror root for local boot dependencies. Only explicitly shared
+   volumes reach FTP. Dolphin and Dorado also accept the root directly
+   under **System** (`localnet.archive_dir`) for offline startup.
+4. Choose the preset to add its editable rows. Stock mappings with the
+   same protocol and number switch to the selected OS. Custom rows take
+   precedence. Enable Pup boot or XNS boot as needed. Enable FTP separately
+   for guest file transfers. The CLI equivalent is
+   `--net local --set localnet.pup_boot=true --set localnet.boot_preset=1132-cedar61`
+   with the same share or mirror root. Explicit boot rows take priority.
+   A `<Boot>` entry requires your own file in a volume named Boot or a
+   replacement via **Choose file**. The 6085 and 6085-II presets use
+   Xerox's XNS number ranges and require additional media.
+
+### Pup boot on Alto, Dolphin and Dorado
+
+Each `pup NUMBER FILE` row overrides a number in the optional boot folder.
+The first row for a number wins. Dunnock reads the Breath of Life words
+from the archived EtherBoot.mesa source.
 
 NetExec lists each file by its leaf name without the `!version`.
 An EFTP request sends the file intact. An Initial microcode request
 uses the number plus 3000 octal and skips the .eb overhead page.
 For an example see [Cedar on the Dorado](dorado-software.md#cedar).
 
-## The boot file table (8010, 6085)
+## The boot file table (8010, 6085, 6085-II)
 
 One line per boot file:
 
@@ -77,8 +105,7 @@ One line per boot file:
 
 `FILE` is a file of a shared folder, written as Cedar writes it
 (`[Cyan]<Cedar6.1>Top>DLion.germ`, highest version unless one is given), or
-a path on this computer. The table starts with Cedar 6.1's, which the
-"Cedar 6.1" button puts back:
+a path on this computer. Choose **Network boot presets → Cedar 6.1** on the 8010 to add these entries.
 
 ```text
 xns AA000001 [Cyan]<Cedar6.1>Top>CedarEtherInitialDLion.db
