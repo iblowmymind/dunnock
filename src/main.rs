@@ -49,9 +49,9 @@ runs without either use dunnock.cfg in the current directory or
   --list-disk-types    list the rigid disk types for each system and exit
   --new-disk TYPE PATH create a new, formatted rigid disk image and exit
   --alto-pack N PACK DISK
-                       1100: install a 14-sector Alto pack (a Dolphin or Dorado
-                       Alto partition, raw or CopyDisk dump; not a 12-sector
-                       Diablo .dsk) as AltoD0 partition N (1 or 2) of SA4000 DISK
+                       1100: install a 12- or 14-sector Alto pack into partition
+                       N (1 or 2) of SA4000 DISK. For a new disk use --hd PACK
+                       --set dolphin.import_alto=true (creates PACK.sa4000).
 
 headless / automation:
   --headless           no window

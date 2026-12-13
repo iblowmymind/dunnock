@@ -602,6 +602,17 @@ pub fn relative_to(p: &Path, dir: Option<&Path>) -> PathBuf {
     }
 }
 
+/// File selectors stored in the machine-specific option map. Like the
+/// rigid disk, paths inside the machine folder travel with its profile.
+fn map_option_paths(key: &str, value: &str, map: impl Fn(&Path) -> PathBuf) -> String {
+    let one = |path: &str| map(Path::new(path)).display().to_string();
+    match key {
+        "alto.disk1" | "alto.boot_dir" | "dorado.boot_dir" | "dolphin.boot_dir" if !value.is_empty() => one(value),
+        "dorado.alto_add" | "dolphin.alto_add" => value.split(',').map(str::trim).filter(|s| !s.is_empty()).map(one).collect::<Vec<_>>().join(","),
+        _ => value.to_owned(),
+    }
+}
+
 fn parse_bool(v: &str) -> Option<bool> {
     match v.to_ascii_lowercase().as_str() {
         "true" | "yes" | "on" | "1" => Some(true),
@@ -675,6 +686,9 @@ impl Config {
         match (section, key_l.as_str()) {
             ("system", "type") => self.model = Model::from_name(v).ok_or_else(bad)?,
             ("system", "name") => self.name = v.to_string(),
+            ("dolphin", "import_alto") => {
+                self.options.insert("dolphin.import_alto".into(), parse_bool(v).ok_or_else(bad)?.to_string());
+            }
             ("dorado" | "dolphin" | "alto" | "localnet", k) => {
                 self.options.insert(format!("{section}.{k}"), v.to_string());
             }
@@ -817,7 +831,8 @@ impl Config {
                 let _ = writeln!(s, "\n[{sec}]");
                 last = sec;
             }
-            let _ = writeln!(s, "{key} = {v}");
+            let value = map_option_paths(k, v, |path| relative_to(path, dir.as_deref()));
+            let _ = writeln!(s, "{key} = {value}");
         }
         s
     }
@@ -834,13 +849,20 @@ impl Config {
     /// that finds nothing) to the current directory.
     fn resolve_paths(&mut self) {
         let Some(dir) = self.dir() else { return };
-        for p in [&mut self.hard_disk, &mut self.floppy, &mut self.eeprom, &mut self.boot_rom].into_iter().flatten() {
+        let resolve = |p: &Path| {
             if p.is_relative() {
-                let joined = dir.join(&*p);
+                let joined = dir.join(p);
                 if joined.exists() || !p.exists() {
-                    *p = joined;
+                    return joined;
                 }
             }
+            p.to_path_buf()
+        };
+        for p in [&mut self.hard_disk, &mut self.floppy, &mut self.eeprom, &mut self.boot_rom].into_iter().flatten() {
+            *p = resolve(p);
+        }
+        for (key, value) in &mut self.options {
+            *value = map_option_paths(key, value, resolve);
         }
     }
 
@@ -947,9 +969,15 @@ mod tests {
         c.hard_disk = Some("vp.img".into());
         let dir = std::env::temp_dir().join(format!("dunnock-cfg-{}", std::process::id()));
         let f = dir.join("t.cfg");
+        c.options.insert("alto.disk1".into(), "drive1.dsk".into());
+        c.options.insert("dorado.alto_add".into(), "Lisp.run,My Files/AltoD1MC.eb".into());
+        c.options.insert("dolphin.boot_dir".into(), "boot".into());
         c.save(Some(&f)).unwrap();
         let (d, w) = Config::load(&f);
         assert!(w.is_empty(), "{w:?}");
+        assert_eq!(Path::new(d.option("alto.disk1").unwrap()), dir.join("drive1.dsk"));
+        assert_eq!(Path::new(d.option("dolphin.boot_dir").unwrap()), dir.join("boot"));
+        assert_eq!(d.option("dorado.alto_add").unwrap(), format!("{},{}", dir.join("Lisp.run").display(), dir.join("My Files/AltoD1MC.eb").display()));
         assert_eq!(d.to_text(), c.to_text());
         let _ = std::fs::remove_dir_all(dir);
     }

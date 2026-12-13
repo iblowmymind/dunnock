@@ -375,8 +375,25 @@ impl DiskDrive {
 
     /// Write the whole image to `path` (sparse: only non-empty tracks).
     pub fn save(&mut self, path: &Path) -> Result<(), String> {
+        self.write_image(path, File::create(path).map_err(|e| format!("{}: {e}", path.display()))?)
+    }
+
+    pub(super) fn save_import(&mut self, path: &Path, rebuild: bool) -> Result<(), String> {
+        if rebuild {
+            self.save(path)?;
+        } else {
+            let file = File::create_new(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            if let Err(e) = self.write_image(path, file) {
+                let _ = std::fs::remove_file(path);
+                return Err(e);
+            }
+        }
+        self.path = Some(path.to_path_buf());
+        Ok(())
+    }
+
+    fn write_image(&mut self, path: &Path, mut f: File) -> Result<(), String> {
         let err = |e: std::io::Error| format!("{}: {e}", path.display());
-        let mut f = File::create(path).map_err(err)?;
         let hb: Vec<u8> = self.header().iter().flat_map(|w| w.to_le_bytes()).collect();
         f.write_all(&hb).map_err(err)?;
         let tw = self.track_words() as u64 * 2;
@@ -508,6 +525,15 @@ impl DiskDrive {
             }
         }
         Ok(pack.pages.len())
+    }
+
+    /// Both Diablo drives share one Trident head. A blank boot page alone
+    /// doesn't imply the rest of the partition is available for import.
+    pub(super) fn diablo_partition_empty(&self, partition: u16) -> bool {
+        let first = DIABLO_CYL_OFFSET as usize;
+        let end = (first + 2 * DIABLO_CYLINDERS as usize).min(self.cylinders);
+        let head = partition as usize - 1;
+        head < self.heads && (first..end).all(|c| self.tracks[c * self.heads + head].is_none())
     }
 
     /// Read an AEmu partition back as an Alto pack of the given shape
@@ -1509,6 +1535,10 @@ mod tests {
             pack.pages.push(p);
         }
         let mut d = DiskDrive::new(DriveKind::T80, Format::STANDARD);
+        assert!(d.diablo_partition_empty(1));
+        assert!(d.put_diablo_page(2, 1, (1, 0, 4), &pack.pages[1]));
+        assert!(!d.diablo_partition_empty(2));
+        assert!(d.diablo_partition_empty(1));
         assert_eq!(d.import_diablo(1, 0, &pack).unwrap(), 48);
         // Page 0 data word 255 is the first word AEmu reads from the disk.
         assert_eq!(d.read_block(3, 0, 0, 2, 1)[0], 10 + 255);

@@ -39,7 +39,8 @@ choose what is mounted:
 | --- | --- |
 | Interlisp-D Chorus, Carol, Fugue 4/5/6, Harmony, Intermezzo | Boots to the Lisp top level. |
 | Interlisp-D JCAI sysout | Falls into Raid, "Called from uCode 303Q" (open). |
-| Interlisp-D Koto, Lyric, Medley | Not supported on the Dolphin by Xerox (Koto's Lisp.run says "Dolphin not supported"). |
+| Interlisp-D Koto | The early loaders reach Raid, "Called from uCode 42524Q". Later loaders say "Dolphin not supported". |
+| Interlisp-D Lyric, Medley | No working Dolphin release found. |
 | Alto emulation, Mesa 6 (AltoD0/AMesa microcode) | Alto Executive; the Mesa compiler compiles programs. |
 | Pilot Othello 11.0i (Apr-84) and 11.0 (Sep-84), ether boot | Reaches MP 990. Online, Create Physical Volume, List Logical Volumes, Open/Fetch Boot File/Germ Fetch over the emulated Pup FTP server all work. |
 | Pilot Othello 10.0 (Sierra, Jun-83), via Alto NetExec and MesaNetExec 8.0 | Sets its clock from the emulated time server. Create Physical Volume, Fetch Boot File, Germ Fetch, Initial and Pilot Microcode Fetch, Set Physical Volume Boot Files and Boot all work. Needs 512K words (`D0CARDS=128,128,128,128`); with 384K, Create Physical Volume calls the debugger (MP 915). |
@@ -59,6 +60,36 @@ The Dorado hardware notes gathered for the next emulator are in
 [`dorado/`](dorado/): processor, memory and IFU, I/O and boot.
 
 ## Interlisp-D
+
+In Settings, Storage, choose a fresh copy of `Mesa6-14.bfs` as the rigid
+disk and tick "Build an SA4000 from the selected Alto pack". The three
+import fields below are Keep only, Add files and Lisp.VirtualMem. For
+[Harmony](https://xeroxparcarchive.computerhistory.org/eris/lisp/harmony/basics/.index.html)
+use the 21-Dec-84 sysout, with the version suffix removed. Share its folder
+as LISP on the local Pup File server.
+
+```sh
+dunnock --type 1100 --hd Mesa6-14.bfs --set dolphin.import_alto=true \
+  --set dolphin.storage_boards=4 --set dolphin.storage_card_kwords=128 \
+  --set dolphin.alto_keep=Sys.Boot,Executive.Run,Swat,Swatee,Sys.Errors,SysFont.al,User.cm,Ftp.Run,Com.cm,Rem.cm \
+  --set dolphin.alto_add=LISP.RUN,DOLPHINLISPMC.EB,AltoD0MC.eb --set dolphin.alto_vmem=max \
+  --net local --set localnet.file_server=true --set localnet.file_share.1.on=true \
+  --set localnet.file_share.1.name=LISP --set localnet.file_share.1.dir=/path/to/sysouts
+```
+
+At the Executive type `lisp {DUNNOCK}<LISP>LISP.SYSOUT`. Harmony reaches
+the system init file prompt. The first start writes InitialAltoD0 and the
+Alto partition to `Mesa6-14.bfs.sa4000`. Later starts use that disk, so
+use another pack name to try a different release. Remove files by name
+with `dolphin.alto_del`. The import also accepts single-drive 12-sector
+packs. BasicMesa.disk and MesaProg.BFS both reach the Executive.
+
+With the [Koto sysout of 7-Feb-86](https://xeroxparcarchive.computerhistory.org/eris/lisp/koto/basics/.index.html)
+and its DolphinLispMC.eb, both Lisp.run!1 and Lisp.run!2 enter Raid after
+the transfer. The [Phylum copies](https://xeroxparcarchive.computerhistory.org/phylum/lisp/koto/basics/.index.html)
+of Lisp.run!3 through !5 contain the explicit Dolphin rejection.
+
+### Test harness
 
 Each Lisp release is an Alto-emulator program (`Lisp.run`), its Lisp
 microcode (`DolphinLispMC.eb`) and a sysout. The harness builds an SA4000
@@ -245,4 +276,3 @@ D0 off; the TMS1000 turns it back on a minute later, and `D0DIAGRESTART`
 does what `EDTMP2.midas` does (Boot, load EDTMP, start at `D0POWERON`). The
 TMS1000 model follows the protocol in EDTMP's own comments. Its firmware is
 not in the archives.
-

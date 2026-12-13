@@ -35,11 +35,21 @@ of the name given: `{Dunnock}<NAME>sub>file` is `folder/sub/file`, with
 names compared without regard to case as on an IFS, and nothing else is
 looked up. With any other Ethernet setting the wire is silent.
 
-An Alto pack (`.dsk` or `.bfs` CopyDisk dump) mounted as the hard disk is
+An Alto pack (raw `.dsk` or `.diablo`, or a `.bfs` or `.disk` CopyDisk dump) mounted as the hard disk is
 copied once into a T-300 image beside it (`<name>.dorado`), into the Alto
 partition chosen in Storage (`dorado.alto_partition`, default 19, the
 partition AltoMesaDorado boots from by default). The mapping from
 Diablo addresses to Trident sectors is AltoDiabloDisk.mc's.
+
+Storage also offers "All empty partitions" (`dorado.alto_partition=all`).
+The import options apply when filling an empty partition. For example,
+to run Harmony on a fresh Mesa 6 pack, choose the second drive, add the
+three files and set Lisp.VirtualMem to `max`. The equivalent options are
+`--set dorado.alto_disks=2 --set dorado.alto_add=LISP.RUN,DORADOLISPMC.EB,AltoD1MC.eb --set dorado.alto_vmem=max`.
+Use 4 MW and the large-format monitor. With Pup boot enabled and the
+sysout shared as LISP, type `lisp {DUNNOCK}<LISP>LISP.SYSOUT` at the
+Executive. The Boot server folder in Connectivity (`dorado.boot_dir`) selects
+an alternative to the bundled boot directory.
 
 ## Results
 

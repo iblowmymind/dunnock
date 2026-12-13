@@ -550,6 +550,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn paired_copydisk_saves_both_drives_and_preserves_source() {
+        let dir = std::env::temp_dir().join(format!("dunnock-alto-pair-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pair.bfs");
+        let source: Vec<u8> = [7u16, 3, 10, 1, 2, 12, 2, 2, 7].into_iter().flat_map(u16::to_be_bytes).collect();
+        std::fs::write(&path, &source).unwrap();
+        let mut cfg = Config::default();
+        cfg.hard_disk = Some(path.clone());
+        let mut disk = Disk::new(&cfg).unwrap();
+        disk.drives[1].pack.as_mut().unwrap().pages[0][10] = 123;
+        disk.drives[1].dirty = true;
+        disk.flush();
+        assert_eq!(std::fs::read(&path).unwrap(), source);
+        cfg.options.insert("alto.disk1".into(), dir.join("pair.1.dsk").display().to_string());
+        assert!(Disk::new(&cfg).is_err());
+        cfg.hard_disk = Some(dir.join("pair.dsk"));
+        let reopened = Disk::new(&cfg).unwrap();
+        for (orig, saved) in disk.drives.iter().zip(reopened.drives.iter()) {
+            assert_eq!(orig.pack.as_ref().unwrap().pages, saved.pack.as_ref().unwrap().pages);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn cell_boundaries_stay_in_phase_across_sectors() {
         for rev_ns in [25_000_000, 40_000_000] {
             let mut disk = Disk::new(&Config::default()).unwrap();

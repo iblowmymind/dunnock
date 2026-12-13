@@ -48,6 +48,9 @@ impl Page {
 enum Pick {
     Rigid,
     RigidNew(&'static str),
+    Diablo1,
+    BootFolder(&'static str),
+    AltoFile(&'static str),
     Floppy,
     Eeprom,
     /// A folder for a machine's Pup File server (the machine's option
@@ -197,8 +200,27 @@ impl Settings {
                 self.edit.hard_disk = Some(path);
                 self.edit.daybreak.disk_auto = true;
             }
+            Pick::Diablo1 => {
+                self.edit.options.insert("alto.disk1".into(), path.display().to_string());
+            }
+            Pick::BootFolder(key) => {
+                self.edit.options.insert(key.into(), path.display().to_string());
+            }
+            Pick::AltoFile(prefix) => {
+                let name = path.display().to_string();
+                if name.contains(',') {
+                    self.error = Some("Please choose a file whose path contains no commas.".into());
+                    return;
+                }
+                let list = self.edit.options.entry(format!("{prefix}.alto_add")).or_default();
+                if !list.is_empty() {
+                    list.push(',');
+                }
+                list.push_str(&name);
+            }
             Pick::RigidNew(kind) => match machine::new_disk(self.edit.model, kind, &path, self.edit.host_id) {
                 Ok(_) => {
+                    self.edit.options.remove("dolphin.import_alto");
                     self.edit.hard_disk = Some(path);
                     self.edit.daybreak.disk_auto = true;
                 }
@@ -235,6 +257,10 @@ impl Settings {
                 let _ = std::fs::create_dir_all(&self.disk_dir);
                 self.dialog = FileDialog::new().initial_directory(self.disk_dir.clone()).default_file_name("disk.rd");
                 self.dialog.save_file();
+            }
+            Pick::BootFolder(_) => {
+                self.dialog = FileDialog::new().title("Pup boot files");
+                self.dialog.pick_directory();
             }
             Pick::FtpDir(row) => {
                 let rows = crate::localnet::services::share_rows(&self.edit.options);
@@ -484,7 +510,6 @@ impl Settings {
         let mut banks = get(opts, "memory_banks", "4");
         let mut ram = get(opts, "ram", "3k");
         let mut keys = get(opts, "boot_keys", "").trim().to_ascii_uppercase();
-        let mut pkey = get(opts, "partition_key", "").trim().to_string();
         widgets::card(ui, "Processor", |ui| {
             widgets::form(ui, "altosys", |ui| {
                 widgets::row(ui, "Memory", |ui| {
@@ -542,6 +567,46 @@ impl Settings {
         });
     }
 
+    fn alto_import(&mut self, ui: &mut egui::Ui, prefix: &'static str) {
+        widgets::card(ui, "Alto pack import", |ui| {
+            if prefix == "dolphin" {
+                let mut import = self.edit.option("dolphin.import_alto") == Some("true");
+                if ui.checkbox(&mut import, "Build an SA4000 from the selected Alto pack").changed() {
+                    self.edit.options.insert("dolphin.import_alto".into(), import.to_string());
+                }
+                if !import {
+                    return;
+                }
+                widgets::hint(ui, "The first boot creates a .sa4000 beside the pack with InitialAltoD0 and partition 1. Later boots reuse that disk.");
+            } else {
+                let mut two = self.edit.option("dorado.alto_disks") == Some("2");
+                if ui.checkbox(&mut two, "Extend the Alto file system onto a second drive").changed() {
+                    self.edit.options.insert("dorado.alto_disks".into(), if two { "2" } else { "1" }.into());
+                }
+            }
+            widgets::hint(ui, "These options apply once, when importing into an empty partition. Leave them blank to copy the pack as supplied.");
+            widgets::form(ui, "altoimport", |ui| {
+                for (key, label, hint) in [
+                    ("keep", "Keep only", "Alto file names, comma separated"),
+                    ("del", "Remove", "Alto file names, comma separated"),
+                    ("add", "Add files", "Host paths, comma separated"),
+                    ("vmem", "Lisp.VirtualMem", "Pages or max"),
+                ] {
+                    widgets::row(ui, label, |ui| {
+                        let option = format!("{prefix}.alto_{key}");
+                        let mut value = self.edit.option(&option).unwrap_or_default().to_owned();
+                        if ui.add(widgets::text_edit(&mut value).hint_text(hint)).changed() {
+                            self.edit.options.insert(option, value);
+                        }
+                        if key == "add" && ui.button("Choose…").clicked() {
+                            self.open(Pick::AltoFile(prefix));
+                        }
+                    });
+                }
+            });
+        });
+    }
+
     fn storage(&mut self, ui: &mut egui::Ui) {
         let name = |p: &Option<PathBuf>| p.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "None".into());
         let model = self.edit.model;
@@ -577,7 +642,9 @@ impl Settings {
                 let mut part = opts.get("dorado.alto_partition").cloned().unwrap_or_else(|| "19".into());
                 widgets::form(ui, "d1part", |ui| {
                     widgets::row(ui, "Alto pack goes in", |ui| {
-                        egui::ComboBox::from_id_salt("d1altopart").width(200.0).selected_text(format!("Partition {part}")).show_ui(ui, |ui| {
+                        let label = if part == "all" { "All empty partitions".to_owned() } else { format!("Partition {part}") };
+                        egui::ComboBox::from_id_salt("d1altopart").width(200.0).selected_text(label).show_ui(ui, |ui| {
+                            ui.selectable_value(&mut part, "all".to_owned(), "All empty partitions");
                             for n in 1..=19 {
                                 ui.selectable_value(&mut part, n.to_string(), format!("Partition {n}"));
                             }
@@ -588,6 +655,23 @@ impl Settings {
                 opts.insert("dorado.alto_partition".into(), part);
             }
         });
+        match model {
+            Model::Alto => widgets::card(ui, "Diablo drive 1", |ui| {
+                ui.add(egui::Label::new(self.edit.option("alto.disk1").unwrap_or("None")).wrap());
+                ui.horizontal(|ui| {
+                    if ui.button("Choose…").clicked() {
+                        self.open(Pick::Diablo1);
+                    }
+                    if ui.add_enabled(self.edit.option("alto.disk1").is_some(), egui::Button::new("Remove")).clicked() {
+                        self.edit.options.remove("alto.disk1");
+                    }
+                });
+                widgets::hint(ui, "For a two-drive CopyDisk dump, choose the dump as the rigid disk and leave drive 1 empty.");
+            }),
+            Model::Dolphin => self.alto_import(ui, "dolphin"),
+            Model::Dorado => self.alto_import(ui, "dorado"),
+            _ => {}
+        }
         if model.has_floppy() {
             widgets::card(ui, "Floppy disk", |ui| {
                 ui.add(egui::Label::new(name(&self.edit.floppy)).wrap());
@@ -664,6 +748,22 @@ impl Settings {
 
         widgets::card(ui, "Boot server", |ui| {
             flag(&mut self.edit.options, ui, "pup_boot", "Pup boot server");
+            if !ten && services::flag(&self.edit.options, "pup_boot") {
+                let key = match self.edit.model {
+                    Model::Dorado => "dorado.boot_dir",
+                    Model::Dolphin => "dolphin.boot_dir",
+                    _ => "alto.boot_dir",
+                };
+                ui.add(egui::Label::new(self.edit.option(key).unwrap_or("Bundled boot files")).wrap());
+                ui.horizontal(|ui| {
+                    if ui.button("Choose folder…").clicked() {
+                        self.open(Pick::BootFolder(key));
+                    }
+                    if ui.add_enabled(self.edit.option(key).is_some(), egui::Button::new("Use bundled files")).clicked() {
+                        self.edit.options.remove(key);
+                    }
+                });
+            }
             if ten {
                 flag(&mut self.edit.options, ui, "xns_boot", "XNS boot server");
             }

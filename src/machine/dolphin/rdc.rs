@@ -102,13 +102,43 @@ impl Sa4000 {
     }
 
     pub fn save_as(&self, path: &Path) -> io::Result<()> {
+        self.write_image(std::fs::File::create(path)?)
+    }
+
+    fn write_image(&self, mut file: std::fs::File) -> io::Result<()> {
         let mut out = Vec::with_capacity(self.sectors.len() * SECTOR_WORDS * 2);
         for sec in self.sectors.iter() {
             for w in sec.iter() {
                 out.extend_from_slice(&w.to_be_bytes());
             }
         }
-        std::fs::File::create(path)?.write_all(&out)
+        file.write_all(&out)
+    }
+
+    /// Prepare a new, separate disk for the boot PROM. Never re-import over
+    /// changes made by the guest on a previous run.
+    pub fn from_alto(path: &Path, initial: &Path, cfg: &crate::config::Config) -> io::Result<Self> {
+        let image = path.with_added_extension("sa4000");
+        if image.try_exists()? {
+            return Self::load(&image);
+        }
+        let pack = super::altopack::AltoPack::prepare(path, cfg, "dolphin").map_err(io::Error::other)?;
+        let bytes = std::fs::read(initial)?;
+        if bytes.is_empty() || bytes.len() % 2 != 0 || bytes.len() > (HEADS - 1) * SECTORS * 512 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid InitialAltoD0 boot file length"));
+        }
+        let words: Vec<_> = bytes.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        let mut disk = Self::formatted();
+        disk.install_boot_file(&words);
+        disk.install_alto_partition(1, &pack).map_err(io::Error::other)?;
+        let file = std::fs::File::create_new(&image)?;
+        if let Err(err) = disk.write_image(file) {
+            let _ = std::fs::remove_file(&image);
+            return Err(err);
+        }
+        disk.set_path(&image);
+        disk.dirty = false;
+        Ok(disk)
     }
 
     pub fn set_path(&mut self, path: &Path) {
@@ -160,21 +190,22 @@ impl Sa4000 {
     /// (the label must be checked by microcode before the data transfer may
     /// start).
     ///
-    /// Partitions are 14-sector disks, as on the Dorado: Alto OS on a
-    /// Dolphin fails to run programs from a 12-sector Diablo pack placed
-    /// sector for sector, so such packs are refused (they were moved to
-    /// Dolphins file by file).
+    /// EraseDisk.bcpl offers both 12 and 14 sectors on drives that can
+    /// read sector 13. Leave the last two sectors free on 12-sector media.
     pub fn install_alto_partition(&mut self, partition: usize, pack: &super::altopack::AltoPack) -> Result<usize, String> {
         if !(1..=2).contains(&partition) {
             return Err("AltoD0 partitions are numbered 1 and 2".into());
         }
-        if pack.heads != 2 || pack.sectors != 14 || pack.cylinders > 406 {
+        if pack.heads != 2 || !matches!(pack.sectors, 12 | 14) || pack.cylinders > 406 {
             return Err(format!(
-                "an AltoD0 partition is a 14-sector pack of up to 406 x 2 x 14 pages (a Dolphin or Dorado Alto partition dump), not {}x{}x{}",
+                "an AltoD0 partition takes up to 406 cylinders, 2 heads and 12 or 14 sectors, not {}x{}x{}",
                 pack.cylinders, pack.heads, pack.sectors
             ));
         }
         let base = 8 + 812 * (partition - 1);
+        if pack.pages() > pack.cylinders * pack.heads * pack.sectors {
+            return Err("this SA4000 import takes a single Alto drive".into());
+        }
         // Format the partition as AltoD0 sees it: every Shugart sector
         // carries the header of its 14-sector Alto address (the data
         // transfer verifies the header of the sector after the label even

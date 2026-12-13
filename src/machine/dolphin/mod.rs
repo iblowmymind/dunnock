@@ -420,11 +420,15 @@ impl Dolphin {
         let dir = crate::config::rom_dir().join("1100");
         let rom = load_boot_rom(&dir)?;
         let disk = match &cfg.hard_disk {
+            Some(p) if cfg.option("dolphin.import_alto") == Some("true") => {
+                Some(rdc::Sa4000::from_alto(p, &dir.join("boot/InitialAltoD0.eb"), cfg)?)
+            }
             Some(p) => Some(rdc::Sa4000::load(p).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", p.display())))?),
             None => None,
         };
         let (boot_on, files) = ether3::servers_from_config(cfg);
-        let server = ether3::BootServer::configured(0o1, dir.join("boot"), boot_on, files);
+        let boot_dir = cfg.option("dolphin.boot_dir").filter(|s| !s.is_empty()).map_or_else(|| dir.join("boot"), Into::into);
+        let server = ether3::BootServer::configured(0o1, boot_dir, boot_on, files);
         let host = (cfg.host_id & 0o377) as u8;
         let boards: Vec<Box<dyn Controller>> = vec![
             Box::new(ether3::Ether3::new(if host == 0 || host == 0o1 || host == 0o377 { 0o100 } else { host }, Box::new(server))),
@@ -655,8 +659,6 @@ mod trace_tests {
             }
             let Some((k, shift)) = (match c {
                 '|' => Some((crate::input::Key::Return, false)),
-                // The Alto keyboard's own ← key (host Backquote).
-                '←' => Some((crate::input::Key::Backquote, false)),
                 _ => crate::input::Key::from_char(c),
             }) else {
                 eprintln!("cannot type {c:?}");
