@@ -147,6 +147,25 @@ fn dorado_session() {
     crate::machine::ctl::run(&mut d, &dir, secs * 1_000_000_000, |d: &mut super::system::Dorado, cmd, arg| {
         match cmd {
             "pc" => Some(format!("task {} pc {:04o} ready {:o} recent {:?}", d.cpu.ctask, d.cpu.pc, d.cpu.ready, d.cpu.recent().iter().rev().take(12).map(|(t, p)| format!("{t}:{p:o}")).collect::<Vec<_>>())),
+            "dev" => {
+                let mut out = String::new();
+                for x in d.cpu.io.iter_mut() {
+                    if let Some(c) = x.as_any().downcast_mut::<super::disk::DiskController>() {
+                        out += &format!("disk transfers {} last {:?}; ", c.transfers, c.last_sector);
+                    } else if let Some(c) = x.as_any().downcast_mut::<super::display::Display>() {
+                        out += &format!("display {}; ", c.debug_state());
+                    }
+                }
+                Some(out)
+            }
+            "mem" => {
+                let a = u32::from_str_radix(arg.trim(), 8).ok()?;
+                Some((0..8).map(|i| format!("{:06o}", d.cpu.mem.storage.get((a + i) as usize).copied().unwrap_or(0))).collect::<Vec<_>>().join(" "))
+            }
+            "va" => {
+                let a = u32::from_str_radix(arg.trim(), 8).ok()?;
+                Some((0..8u32).map(|i| { let v = a + i; let e = d.cpu.mem.map[(v >> 8) as usize & 0xFFFF]; format!("{:06o}", d.cpu.mem.storage.get(((e.rp as usize) << 8) | (v as usize & 255)).copied().unwrap_or(0)) }).collect::<Vec<_>>().join(" "))
+            }
             "boot" => {
                 if let Some(x) = super::devices::display(&mut d.cpu) {
                     x.push_boot_button();

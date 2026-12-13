@@ -34,8 +34,9 @@ pub fn attach(cpu: &mut Cpu, cfg: &Config) -> std::io::Result<()> {
 }
 
 /// Open a Trident image; an Alto Diablo pack (.dsk/.bfs) is imported into a
-/// T-300 image beside it (`<name>.dorado`, created on first use), as Alto
-/// partition 1, the way AltoDiabloDisk.mc maps Diablo addresses.
+/// T-300 image beside it (`<name>.dorado`, created on first use), as the
+/// highest Alto partition (19), which AEmu boots from by default (AEm0.mc
+/// 155-156, AltoDiabloDisk.mc 96), mapped the way AltoDiabloDisk.mc does.
 fn open_drive(p: &Path) -> Result<DiskDrive, String> {
     let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     if ext != "dsk" && ext != "bfs" && ext != "diablo" {
@@ -48,7 +49,7 @@ fn open_drive(p: &Path) -> Result<DiskDrive, String> {
     let bytes = std::fs::read(p).map_err(|e| e.to_string())?;
     let pack = AltoPack::parse(&bytes)?;
     let mut d = DiskDrive::create(&img, DriveKind::T300)?;
-    d.import_diablo(1, 0, &pack)?;
+    d.import_diablo(DriveKind::T300.heads() as u16, 0, &pack)?;
     d.flush()?;
     Ok(d)
 }
