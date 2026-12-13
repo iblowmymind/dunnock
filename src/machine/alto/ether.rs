@@ -23,7 +23,7 @@ use std::path::PathBuf;
 
 use super::cpu::CYCLE_NS;
 use crate::config::Config;
-use crate::machine::dolphin::ether3::{servers_from_config, BootServer, Ether3Node};
+use crate::machine::dolphin::ether3::{BootServer, Ether3Node};
 
 /// One 16-bit word at 3 Mb/s.
 const WORD_NS: u64 = 5_400;
@@ -67,7 +67,6 @@ pub struct Ether {
 
 impl Ether {
     pub fn new(cfg: &Config) -> Ether {
-        let (boot, files) = servers_from_config(cfg);
         let dir = cfg
             .options
             .get("alto.boot_dir")
@@ -76,10 +75,7 @@ impl Ether {
         let host = (cfg.host_id & 0o377) as u8;
         // 0 is broadcast, 1 the built-in server, 377 unusable.
         let host = if host == 0 || host == 1 || host == 0o377 { 0o100 } else { host };
-        let mut server = BootServer::configured(1, dir, boot, files);
-        if boot {
-            server.configure_boot_files(cfg);
-        }
+        let server = BootServer::for_machine(cfg, dir);
         Ether::with_node(host, Box::new(server))
     }
 

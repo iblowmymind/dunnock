@@ -2,7 +2,7 @@
 
 A Xerox workstation of the 1980s found its boot files, file servers, time
 and names on the Ethernet. Dunnock can be that Ethernet. In a machine's
-Settings > Network, choose **Local network services** as the Ethernet
+Settings > Connectivity, choose **Local network services** as the Ethernet
 attachment; the cards for the services then appear under it. With "Not
 attached" or a Dodo NetHub the machine sees none of them, and the cards are
 hidden.
@@ -29,7 +29,7 @@ whether the services are on or off.
 | Pup boot server | Alto, Dolphin, Dorado (3 Mb), 8010, 6085, 6085-II (EFTP) | The 3 Mb machines serve the Pup rows and an optional numbered folder. The 10 Mb machines answer EFTP `bootFileSend` (244b) from the boot file table. |
 | XNS boot server | 8010, 6085, 6085-II | The Ethernet ("6") boot: Boot protocol SimpleRequest/SimpleData, a boot file by its 48-bit number in 512-byte pages, germs with their checksum set as BootSmash did. |
 | Pup File server | all | Pup FTP (socket 3: Retrieve, Store, Enumerate, New-Enumerate, Delete) and LookupFile (61b) over the shared folders. |
-| Grapevine | 8010, 6085, 6085-II | RSPoll and the registration server enquiries: authenticates the one user given, and answers which host holds each file server's registry. |
+| Grapevine | all | RSPoll and registration enquiries. Authenticates enabled accounts and locates file servers. |
 | Names and time | 8010, 6085, 6085-II (always on) | Pup host numbers for the workstation (over XNS socket 9 and 10 Mb Pup address translation), name and address lookup, the time (from the machine's clock setting, Pacific time), gateway information. |
 
 On the 10 Mb machines every server name in the shared folders table is a
@@ -54,17 +54,34 @@ Dunnock's own name. Names match without regard to case, as on an IFS.
   `dircase/<folder>.tsv` (or `dircase.tsv` inside the folder), so
   `top/dlion.germ!9` is `[Cyan]<Cedar6.1>Top>DLion.germ!9`.
 
+## Grapevine accounts
+
+Under **Connectivity → Local network services → Grapevine**, enable
+**Grapevine registration server**. Click **+** for each account, check
+**On** and enter the full name (for example `CedarUser.pa`) and password.
+Select a row and click **−** to remove it. The first enabled row for a
+name wins. Grapevine folds ASCII case in both names and passwords.
+
+Passwords are masked in Settings and stored in plain text in this
+machine's configuration. Each row uses `account.1.on`, `account.1.user`
+and `account.1.password` in `[localnet]`, then `account.2.on` and so on.
+Earlier `user` and `password` settings appear as one row. Editing the table
+converts them to numbered entries. The registration service can run
+independently of boot and FTP. Add writable home folders separately
+under **Pup File server**.
+
 ## Network boot presets
 
 1. In **Connectivity → Local network services → Boot server** open
-   **Network boot presets**. Hover over a choice to see the mirror command.
+   **Network boot presets**. Hover over a choice to see its mirror command
+   or the instructions for supplying your own files.
    The [catalogue](../scripts/boot-presets.txt) contains the same paths and
    numbers used by the GUI, CLI and [mirror tool](../scripts/parc-mirror.py).
 2. Run the command from the source tree with Python 3.9 or later. For
    example, `python3 scripts/parc-mirror.py -o archive --preset 1132-cedar61`
    fetches Dorado Bootstrap, Initial, the EtherBoot loader and the files
    requested by both Net Executives. To mirror full trees run
-   `python3 scripts/parc-mirror.py -o archive cyan/cedar6.1 cyan/cedarchest6.1 cyan/cedarfonts`.
+   `python3 scripts/parc-mirror.py -o archive --preset 1132-cedar61 cyan/cedar6.1 cyan/cedarchest6.1 cyan/cedarfonts`.
    Selections include subdirectories from the museum's file catalogue.
    Use `--shallow` for one level or `--match '*.germ!*'` for a filename filter.
    Rerunning verifies existing downloads. Files retain original names,
@@ -145,8 +162,9 @@ file_share.1.name = Cedar6.1
 file_share.1.dir = parcnet/fs/archive/cedar6.1
 (file_share.2 to .5 the same way)
 grapevine = true
-user = CedarUser.pa
-password = cedar
+account.1.on = true
+account.1.user = CedarUser.pa
+account.1.password = cedar
 ```
 
 ```sh

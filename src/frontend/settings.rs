@@ -86,6 +86,7 @@ pub struct Settings {
     share_sel: Option<usize>,
     /// The selected row of the boot file table.
     boot_sel: Option<usize>,
+    account_sel: Option<usize>,
     trident_unit: usize,
 }
 
@@ -104,6 +105,7 @@ impl Settings {
             error: None,
             share_sel: None,
             boot_sel: None,
+            account_sel: None,
             trident_unit: 0,
         }
     }
@@ -861,7 +863,11 @@ impl Settings {
                     .selected_text("Network boot presets…")
                     .show_ui(ui, |ui| {
                         for preset in crate::localnet::presets::for_model(self.edit.model) {
-                            let help = format!("Add boot files and keep custom rows. Mirror with python3 scripts/parc-mirror.py -o archive --preset {}", preset.id);
+                            let help = if preset.requires_own_media_only() {
+                                "Add boot numbers and keep custom rows. Select each <Boot> row and use Choose file to provide your own media.".to_owned()
+                            } else {
+                                format!("Add boot files and keep custom rows. Mirror with python3 scripts/parc-mirror.py -o archive --preset {}", preset.id)
+                            };
                             if ui.selectable_label(false, preset.label).on_hover_text(help).clicked() {
                                 preset.add_to(self.edit.model, &mut rows);
                                 self.edit.options.insert("localnet.boot_preset".into(), preset.id.into());
@@ -1018,21 +1024,61 @@ impl Settings {
             self.open(Pick::FtpDir(row));
         }
 
-        if ten {
-            widgets::card(ui, "Grapevine", |ui| {
-                flag(&mut self.edit.options, ui, "grapevine", "Grapevine registration server");
-                widgets::form(ui, "gv", |ui| {
-                    for (label, k, secret) in [("User", "user", false), ("Password", "password", true)] {
-                        widgets::row(ui, label, |ui| {
-                            let mut v = self.edit.options.get(&key(k)).cloned().unwrap_or_default();
-                            if ui.add(widgets::text_edit(&mut v).password(secret)).changed() {
-                                self.edit.options.insert(key(k), v);
-                            }
-                        });
+        widgets::card(ui, "Grapevine", |ui| {
+            flag(&mut self.edit.options, ui, "grapevine", "Grapevine registration server");
+            let mut rows = services::accounts(&self.edit.options);
+            let before = rows.clone();
+            let mut sel = self.account_sel.filter(|&k| k < rows.len());
+            style::group_frame(ui.visuals()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if rows.is_empty() {
+                    widgets::quiet(ui, "No accounts. Press + to add one.");
+                    return;
+                }
+                egui::Grid::new("gv_accounts").num_columns(4).spacing([6., 4.]).show(ui, |ui| {
+                    ui.label("");
+                    widgets::quiet(ui, "On");
+                    widgets::quiet(ui, "User");
+                    widgets::quiet(ui, "Password");
+                    ui.end_row();
+                    for (k, row) in rows.iter_mut().enumerate() {
+                        let number = ui.selectable_label(sel == Some(k), (k + 1).to_string());
+                        let enabled = ui.checkbox(&mut row.on, "");
+                        let user = ui.add_sized([165., style::CONTROL], widgets::text_edit(&mut row.user).hint_text("CedarUser.pa"));
+                        let password = ui.add_sized([165., style::CONTROL], widgets::text_edit(&mut row.password).password(true));
+                        if number.clicked() || enabled.clicked() || user.gained_focus() || password.gained_focus() {
+                            sel = Some(k);
+                        }
+                        ui.end_row();
                     }
                 });
-                widgets::hint(ui, "Authenticates this one user (such as CedarUser.pa) for logins and answers which server holds each file server's registry. The password is kept in the machine's configuration as typed.");
             });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.;
+                if ui.button(" + ").on_hover_text("Add an account").clicked() {
+                    sel = Some(rows.len());
+                    rows.push(services::Account { on: true, ..Default::default() });
+                }
+                if ui.add_enabled(sel.is_some(), egui::Button::new(" − ")).on_hover_text("Remove the selected account").clicked() {
+                    if let Some(k) = sel.take() {
+                        rows.remove(k);
+                    }
+                }
+            });
+            let mut names = std::collections::HashSet::new();
+            for row in rows.iter().filter(|r| r.on && !r.user.trim().is_empty()) {
+                if !names.insert(row.user.trim().to_ascii_lowercase()) {
+                    widgets::warning(ui, &format!("{} appears twice. The first enabled account is used.", row.user.trim()));
+                }
+            }
+            widgets::hint(ui, "Use full names such as CedarUser.pa. Passwords are stored in plain text in this machine’s configuration.");
+            if rows != before {
+                services::set_accounts(&mut self.edit.options, &rows);
+            }
+            self.account_sel = sel;
+        });
+
+        if ten {
             widgets::card(ui, "Names and time", |ui| {
                 widgets::form(ui, "names", |ui| {
                     widgets::row(ui, "Workstation name", |ui| {

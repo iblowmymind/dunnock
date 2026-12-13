@@ -185,8 +185,10 @@ the three Cyan volumes above, the kit's reconstructed `fonts-recon` as
 `[Cyan]<Fonts>`, and an ordinary writable directory as `[Ivy]<CedarUser>`.
 Volumes with `MANIFEST.tsv` are read-only.
 
-1. Log in as `CedarUser.pa` with the kit password. When Grapevine is
-   unavailable Cedar proceeds. Answer **N** to automatic initialization.
+1. In Connectivity enable **Grapevine registration server**. Use **+**
+   to add an enabled `CedarUser.pa` row with the kit password. Log in
+   with that account. Cedar displays `GV...ok`. Answer **N** to automatic
+   initialization.
 2. At Iago, enter `set p`, then `Cedar Cyan Cyan` at the next prompt.
    Repeat with `User Ivy Ivy` and `Fonts $ Cyan`. Check all three with
    `list p`. Iago keeps them in memory until a system volume exists.

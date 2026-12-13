@@ -15,8 +15,9 @@
 //! file_share.1.name = Cedar6.1
 //! file_share.1.dir = /archive/cedar6.1
 //! grapevine = true
-//! user = CedarUser.pa
-//! password = cedar
+//! account.1.on = true
+//! account.1.user = CedarUser.pa
+//! account.1.password = cedar
 //! client_name = Workstation
 //! ```
 
@@ -88,6 +89,56 @@ pub fn set_share_rows(m: &mut Options, rows: &[ShareRow]) {
     }
 }
 
+/// One registration in the machine's Grapevine table.
+#[derive(Clone, Default, PartialEq)]
+pub struct Account {
+    pub on: bool,
+    pub user: String,
+    pub password: String,
+}
+
+pub fn accounts(m: &Options) -> Vec<Account> {
+    let mut rows = Vec::new();
+    for n in 1.. {
+        let get = |field: &str| m.get(&format!("{PREFIX}.account.{n}.{field}"));
+        let (user, password, on) = (get("user"), get("password"), get("on"));
+        if user.is_none() && password.is_none() && on.is_none() {
+            break;
+        }
+        rows.push(Account {
+            on: on.is_none() || yes(on),
+            user: user.cloned().unwrap_or_default(),
+            password: password.cloned().unwrap_or_default(),
+        });
+    }
+    // Existing profiles have a single, unnumbered registration.
+    if rows.is_empty() {
+        let user = m.get("localnet.user");
+        let password = m.get("localnet.password");
+        if user.is_some() || password.is_some() {
+            rows.push(Account {
+                on: true,
+                user: user.cloned().unwrap_or_default(),
+                password: password.cloned().unwrap_or_default(),
+            });
+        }
+    }
+    rows
+}
+
+pub fn set_accounts(m: &mut Options, rows: &[Account]) {
+    let head = format!("{PREFIX}.account.");
+    m.retain(|k, _| !k.starts_with(&head));
+    m.remove("localnet.user");
+    m.remove("localnet.password");
+    for (index, row) in rows.iter().enumerate() {
+        let n = index + 1;
+        m.insert(format!("{head}{n}.on"), row.on.to_string());
+        m.insert(format!("{head}{n}.user"), row.user.clone());
+        m.insert(format!("{head}{n}.password"), row.password.clone());
+    }
+}
+
 /// Explicit rows in their configured order.
 pub fn custom_boot_rows(m: &Options) -> Vec<String> {
     let mut rows = Vec::new();
@@ -110,7 +161,7 @@ pub fn set_boot_rows(m: &mut Options, rows: &[String]) {
 }
 
 /// The services a machine sees.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Services {
     pub pup_boot: bool,
     pub xns_boot: bool,
@@ -119,8 +170,7 @@ pub struct Services {
     pub file_server: bool,
     pub shares: Vec<super::store::Share>,
     pub grapevine: bool,
-    pub user: String,
-    pub password: String,
+    pub accounts: Vec<Account>,
     pub client_name: String,
 }
 
@@ -154,8 +204,7 @@ impl Services {
             file_server: flag(o, "file_server"),
             shares,
             grapevine: flag(o, "grapevine"),
-            user: get("user"),
-            password: get("password"),
+            accounts: accounts(o),
             client_name: Some(get("client_name")).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "Workstation".into()),
         }
     }
@@ -237,6 +286,21 @@ mod tests {
         assert!(!Services::for_machine(&cfg).any());
         cfg.net_interface = NetInterface::Local;
         assert!(Services::for_machine(&cfg).pup_boot);
+    }
+
+    #[test]
+    fn editing_legacy_registration_preserves_rows_and_allows_removing_the_last_user() {
+        let mut o = Options::new();
+        o.insert("localnet.user".into(), "First.pa".into());
+        o.insert("localnet.password".into(), "first".into());
+        let mut rows = accounts(&o);
+        assert!(rows.len() == 1 && rows[0].on && rows[0].user == "First.pa" && rows[0].password == "first");
+        rows[0].on = false;
+        rows.push(Account { on: true, user: "Second.pa".into(), password: "second".into() });
+        set_accounts(&mut o, &rows);
+        assert!(Services::from_options(&o).accounts == rows);
+        set_accounts(&mut o, &[]);
+        assert!(accounts(&o).is_empty());
     }
 
     #[test]

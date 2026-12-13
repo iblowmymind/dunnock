@@ -268,11 +268,14 @@ def main():
     parser.add_argument("--preset", action="append", default=[], help="fetch the named boot files and startup dependencies, e.g. 1132-cedar61")
     parser.add_argument("directories", nargs="*", help="server/volume/subdir, [Server]<Volume>Subdir> or full .index.html URL")
     args = parser.parse_args()
-    args.output.mkdir(parents=True, exist_ok=True)
     required = {}
     for preset in args.preset:
         for url, leaf in preset_files(preset):
             required.setdefault(url, set()).add(leaf)
+    if args.preset and not required and not args.directories:
+        print("All selected boot files require your own media. Select each <Boot> row in Dunnock and click Choose file.")
+        return
+    args.output.mkdir(parents=True, exist_ok=True)
     count = sum(mirror(url, args, listing(url)[0], names) for url, names in required.items())
     selected = {directory_url(directory) for directory in args.directories}
     trees = set()

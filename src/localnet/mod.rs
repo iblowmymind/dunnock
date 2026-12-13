@@ -15,8 +15,8 @@
 //! - **Pup FTP** (socket 3) and **LookupFile** (socket 61b) over the shared
 //!   folders, each published as a volume of a named server (Cyan, Ivy, ...),
 //!   every server a Pup host of its own;
-//! - **Grapevine** (RSPoll 52b, RSEnquiry 50b), authenticating the one user
-//!   the settings give.
+//! - **Grapevine** (RSPoll 52b, RSEnquiry 50b), authenticating configured
+//!   users on both 3 Mb and 10 Mb Ethernet.
 //!
 //! The protocol behaviour follows the Cedar 6.1 sources these were written
 //! against (PupStreamImpl, STPImpl, GVLocateImpl, GVNamesImpl,
@@ -157,16 +157,21 @@ fn parse_pup(b: &[u8]) -> Option<Pup> {
     })
 }
 
+#[derive(Default)]
 struct NetState {
     hosts: HashMap<[u8; 6], u8>,
     macs: HashMap<u8, [u8; 6]>,
     handlers: HashMap<(u8, u32), Handler>,
 }
 
-/// Pup on the 10 Mb Ethernet: the server hosts' sockets and the frames to
-/// and from the workstation.
+enum Output {
+    Ethernet10(Sender<Vec<u8>>),
+    Ethernet3(Sender<Vec<u16>>),
+}
+
+/// Local Pup sockets shared by both Ethernet transports.
 pub struct PupNet {
-    out: Mutex<Sender<Vec<u8>>>,
+    out: Output,
     pub pup_net: u8,
     /// Host numbers answered here; the first answers broadcasts.
     pub ours: Vec<u8>,
@@ -203,16 +208,24 @@ impl PupNet {
         if self.trace {
             self.log(format!("out {} > {} {:02x}{:02x} {} bytes {}", hex(&f[6..12]), hex(&f[0..6]), f[12], f[13], f.len(), hex(&f[14..f.len().min(40)])));
         }
-        let _ = self.out.lock().unwrap().send(f);
+        if let Output::Ethernet10(tx) = &self.out {
+            let _ = tx.send(f);
+        }
     }
 
     pub fn send(&self, ptype: u8, id: u32, dst: PupAddr, src_host: u8, src_socket: u32, data: &[u8]) {
+        let p = Pup { ptype, id, dst, src: PupAddr { net: self.pup_net, host: src_host, socket: src_socket }, data: data.to_vec() };
+        if let Output::Ethernet3(tx) = &self.out {
+            let mut frame = vec![u16::from_be_bytes([dst.host, src_host]), u16::from_be_bytes(ET_PUP)];
+            frame.extend(words(&make_pup(&p)));
+            let _ = tx.send(frame);
+            return;
+        }
         let mac = if dst.host == 0 { Some([0xff; 6]) } else { self.st.lock().unwrap().macs.get(&dst.host).copied() };
         let Some(mac) = mac else {
             self.log(format!("pup: no route to {:o}#{:o}#", dst.net, dst.host));
             return;
         };
-        let p = Pup { ptype, id, dst, src: PupAddr { net: self.pup_net, host: src_host, socket: src_socket }, data: data.to_vec() };
         self.frame(mac, ET_PUP, &make_pup(&p));
     }
 
@@ -423,10 +436,10 @@ impl LocalLink {
         }
         let ours: Vec<u8> = (1..=servers.len() as u8).collect();
         let net = Arc::new(PupNet {
-            out: Mutex::new(tx_out),
+            out: Output::Ethernet10(tx_out),
             pup_net: PUP_NET,
             ours: ours.clone(),
-            st: Mutex::new(NetState { hosts: HashMap::new(), macs: HashMap::new(), handlers: HashMap::new() }),
+            st: Mutex::new(NetState::default()),
             logging,
             trace: std::env::var("DUNNOCK_NETLOG").is_ok_and(|v| v.trim() == "2"),
         });
@@ -451,20 +464,7 @@ impl LocalLink {
 
         // Grapevine.
         if s.grapevine {
-            let mut individuals = HashMap::new();
-            if !s.user.trim().is_empty() {
-                individuals.insert(s.user.trim().to_ascii_lowercase(), gv::make_key(&s.password));
-            }
-            let connects = servers.iter().zip(&ours).map(|(n, h)| (format!("{}.pa", n.to_ascii_lowercase()), format!("{:o}#{:o}#", PUP_NET, h))).collect();
-            let g = Arc::new(gv::Grapevine { individuals, groups: HashMap::new(), connects, stamp: [PUP_NET, primary, 0x7f, 0, 0, 0] });
-            let net2 = net.clone();
-            bsp::listen(&net, primary, 0o50, Arc::new(move |c| g.serve(c, &|l| net2.log(l))));
-            let net2 = net.clone();
-            net.listen(primary, 0o52, Arc::new(move |p: &Pup| {
-                if p.ptype == 1 {
-                    net2.send(2, p.id, p.src, primary, 0o52, &p.data);
-                }
-            }));
+            gv::listen(&net, &s.accounts, servers.iter().zip(&ours).map(|(name, &host)| (name.as_str(), host)));
         }
 
         // Boot files.
@@ -730,7 +730,7 @@ mod tests {
     /// Name lookup and the time over the 10 Mb Ethernet, as Cedar asks.
     #[test]
     fn names_and_time() {
-        let s = services::Services { grapevine: true, user: "CedarUser.pa".into(), password: "cedar".into(), client_name: "Workstation".into(), ..Default::default() };
+        let s = services::Services { grapevine: true, client_name: "Workstation".into(), ..Default::default() };
         let me = [0, 0, 0xaa, 1, 2, 3];
         let mut l = LocalLink::start(s, 0, me);
         use crate::net::PacketLink;

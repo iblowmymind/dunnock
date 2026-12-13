@@ -426,12 +426,8 @@ impl Dolphin {
             Some(p) => Some(rdc::Sa4000::load(p).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", p.display())))?),
             None => None,
         };
-        let (boot_on, files) = ether3::servers_from_config(cfg);
         let boot_dir = cfg.option("dolphin.boot_dir").filter(|s| !s.is_empty()).map(Into::into).unwrap_or_default();
-        let mut server = ether3::BootServer::configured(0o1, boot_dir, boot_on, files);
-        if boot_on {
-            server.configure_boot_files(cfg);
-        }
+        let server = ether3::BootServer::for_machine(cfg, boot_dir);
         let host = (cfg.host_id & 0o377) as u8;
         let boards: Vec<Box<dyn Controller>> = vec![
             Box::new(ether3::Ether3::new(if host == 0 || host == 0o1 || host == 0o377 { 0o100 } else { host }, Box::new(server))),

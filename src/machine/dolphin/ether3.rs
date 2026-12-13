@@ -492,23 +492,6 @@ pub fn legacy_share_rows(opts: &std::collections::BTreeMap<String, String>, pref
     rows
 }
 
-/// The built-in Pup host's services for a 3 Mb machine: the Pup boot server
-/// and the File server's folders, as the machine's local network services
-/// give them (`crate::localnet::services`): nothing unless its Ethernet is
-/// set to Local network services.  D0FTPDIR, a list of
-/// `NAME=folder` (or bare folder) entries separated as in PATH, shares
-/// those whatever the configuration says.  Every server name reaches this
-/// one host, so the folders are told apart by volume alone.
-pub fn servers_from_config(cfg: &crate::config::Config) -> (bool, Vec<super::pupftp::Share>) {
-    let s = crate::localnet::services::Services::for_machine(cfg);
-    let files = match env_shares() {
-        Some(v) => v,
-        None if s.file_server => s.shares.iter().map(|sh| super::pupftp::Share { name: sh.volume.clone(), dir: sh.dir.clone() }).collect(),
-        None => Vec::new(),
-    };
-    (s.pup_boot, files)
-}
-
 /// The shares D0FTPDIR names, if it is set.
 pub fn env_shares() -> Option<Vec<super::pupftp::Share>> {
     let v = std::env::var_os("D0FTPDIR")?;
@@ -530,6 +513,7 @@ pub struct BootServer {
     eftp: Option<Eftp>,
     /// The Pup FTP server, when a directory is shared.
     pub ftp: Option<super::pupftp::FtpServer>,
+    grapevine: Option<crate::localnet::gv::Registration3>,
     /// Name the server answers to in name and address lookups.
     pub name: String,
     /// The Alto Ethernet boot loader (EtherBoot.asm, 254 words starting with
@@ -541,8 +525,7 @@ pub struct BootServer {
     bol_next: u64,
     /// The boot service is switched on: microcode and boot-file requests,
     /// the boot directory and Breath of Life are answered.  Off, the
-    /// server is only the host behind the FTP server (name, time and
-    /// routing answers), or, with no FTP server either, silent.
+    /// host can still serve FTP and Grapevine if enabled.
     pub boot: bool,
 }
 
@@ -635,14 +618,32 @@ impl BootServer {
         let bol = dir.is_dir().then(|| std::fs::read(dir.join("BreathOfLife")).ok()).flatten().map(|b| b.chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect());
         BootServer {
             host, dir, overrides: BTreeMap::new(), boot_store: None,
-            pending: VecDeque::new(), log: Vec::new(), eftp: None, ftp: None,
+            pending: VecDeque::new(), log: Vec::new(), eftp: None, ftp: None, grapevine: None,
             name: "Dunnock".into(), bol, bol_next: BOL_PERIOD_NS, boot: true,
         }
     }
 
-    pub fn configure_boot_files(&mut self, cfg: &crate::config::Config) {
-        use crate::localnet::{services, store::FileStore, BootFile};
-        let services = services::Services::for_machine(cfg);
+    /// All three 3 Mb machines expose the same optional services. D0FTPDIR
+    /// can supply folders independently for the hardware test harness.
+    pub fn for_machine(cfg: &crate::config::Config, dir: PathBuf) -> Self {
+        let services = crate::localnet::services::Services::for_machine(cfg);
+        let files = env_shares().unwrap_or_else(|| {
+            services.shares.iter().filter(|_| services.file_server)
+                .map(|s| super::pupftp::Share { name: s.volume.clone(), dir: s.dir.clone() })
+                .collect()
+        });
+        let mut server = Self::configured(1, dir, services.pup_boot, files);
+        if services.grapevine {
+            server.grapevine = Some(crate::localnet::gv::Registration3::new(PUP_NET as u8, server.host, &services));
+        }
+        if server.boot {
+            server.configure_boot_files(services);
+        }
+        server
+    }
+
+    fn configure_boot_files(&mut self, services: crate::localnet::services::Services) {
+        use crate::localnet::{store::FileStore, BootFile};
         for file in services.boot_files {
             if !file.xns {
                 if let Ok(number) = u16::try_from(file.number) {
@@ -695,7 +696,7 @@ impl BootServer {
 
     /// Whether the host answers anything at all.
     fn on(&self) -> bool {
-        self.boot || self.ftp.is_some()
+        self.boot || self.ftp.is_some() || self.grapevine.is_some()
     }
 
     /// The Breath of Life packet: broadcast, from this host, of type 602b,
@@ -733,7 +734,11 @@ impl BootServer {
             0o220 => {
                 let name = String::from_utf8_lossy(&bytes).into_owned();
                 self.log.push(format!("name lookup {name:?} from {from:o}"));
-                (0o221, vec![self.host as u16, 0, 0], 6)
+                if self.grapevine.is_some() && name.eq_ignore_ascii_case("GrapevineRServer") {
+                    (0o221, vec![PUP_NET << 8 | self.host as u16, 0, crate::localnet::gv::ENQUIRY as u16], 6)
+                } else {
+                    (0o221, vec![self.host as u16, 0, 0], 6)
+                }
             }
             0o257 => {
                 // A directory longer than one Pup goes out as several
@@ -1032,6 +1037,9 @@ impl Ether3Node for BootServer {
         if dst != 0 && dst != self.host {
             return;
         }
+        if self.grapevine.as_ref().is_some_and(|gv| gv.receive(frame)) {
+            return;
+        }
         if let Some(ftp) = &mut self.ftp {
             if dst == self.host && ftp.receive(frame, now) {
                 return;
@@ -1074,6 +1082,9 @@ impl Ether3Node for BootServer {
                 eprintln!("{now}: {l}");
             }
         }
+        if let Some(f) = self.grapevine.as_mut().and_then(|gv| gv.poll(now)) {
+            return Some(f);
+        }
         if let Some(f) = self.ftp.as_mut().and_then(|s| s.poll(now)) {
             return Some(f);
         }
@@ -1105,7 +1116,9 @@ impl Ether3Node for BootServer {
 
     fn next_event(&self) -> u64 {
         let bol = if self.bol.is_some() { self.bol_next } else { u64::MAX };
-        self.pending.front().map_or(u64::MAX, |p| p.0).min(self.ftp.as_ref().map_or(u64::MAX, |s| s.next_event())).min(bol)
+        let gv = self.grapevine.as_ref().map_or(u64::MAX, |s| s.next_poll);
+        let ftp = self.ftp.as_ref().map_or(u64::MAX, |s| s.next_event());
+        self.pending.front().map_or(u64::MAX, |p| p.0).min(ftp).min(gv).min(bol)
     }
 }
 
@@ -1131,8 +1144,8 @@ mod boot_tests {
             "xns 10 missing".into(),
             format!("pup 201 {}", dir.join("New.boot!1").display()),
         ]);
-        let mut server = BootServer::new(1, dir.clone());
-        server.configure_boot_files(&cfg);
+        cfg.options.insert("localnet.pup_boot".into(), "true".into());
+        let server = BootServer::for_machine(&cfg, dir.clone());
         assert_eq!(server.file(0o10), Some(vec![0x0102]));
         assert_eq!(server.file(0o200), Some(vec![0x0708]));
         assert_eq!(server.file(0o201), Some(vec![0x0506]));

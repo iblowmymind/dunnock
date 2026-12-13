@@ -18,6 +18,11 @@ pub struct Preset {
 }
 
 impl Preset {
+    #[cfg(feature = "gui")]
+    pub fn requires_own_media_only(&self) -> bool {
+        self.rows.lines().all(|row| row.contains(" <Boot>"))
+    }
+
     pub fn rows(&self) -> Vec<String> {
         self.rows.lines().map(str::to_owned).collect()
     }
