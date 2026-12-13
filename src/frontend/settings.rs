@@ -495,6 +495,9 @@ impl Settings {
                 });
             });
         });
+        if !self.edit.model.has_serial() {
+            return;
+        }
         let d = self.edit.model == Model::Dandelion;
         widgets::card(ui, "Serial ports", |ui| {
             widgets::form(ui, "serial", |ui| {

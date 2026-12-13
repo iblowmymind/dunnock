@@ -915,7 +915,11 @@ fn storage_rows(c: &Config) -> Rows {
         }
         None => "None".into(),
     };
-    vec![("Rigid disk".into(), disk(&c.hard_disk)), ("Floppy".into(), disk(&c.floppy))]
+    let mut r: Rows = vec![("Rigid disk".into(), disk(&c.hard_disk))];
+    if c.model.has_floppy() {
+        r.push(("Floppy".into(), disk(&c.floppy)));
+    }
+    r
 }
 
 fn network_rows(c: &Config) -> Rows {
@@ -926,6 +930,9 @@ fn network_rows(c: &Config) -> Rows {
             NetInterface::NetHub => format!("NetHub at {}:{}", c.nethub_host, c.nethub_port),
         },
     )];
+    if !c.model.has_serial() {
+        return r;
+    }
     if c.rs232 != "none" {
         r.push(("RS232C".into(), c.rs232.clone()));
     }

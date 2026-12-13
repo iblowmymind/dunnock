@@ -42,6 +42,11 @@ impl Model {
     }
 
     /// Whether the machine has a four-digit maintenance panel to show.
+    /// Whether the host can attach to its serial ports (the Dolphin, Dorado
+    /// and Alto have no host serial connection).
+    pub fn has_serial(self) -> bool {
+        !matches!(self, Model::Dolphin | Model::Dorado | Model::Alto)
+    }
     pub fn has_mp(self) -> bool {
         matches!(self, Model::Dandelion | Model::Dolphin)
     }
