@@ -35,11 +35,56 @@ Diablo addresses to Trident sectors is AltoDiabloDisk.mc's.
 | Alto Ethernet boot (no disk) | AEmu falls back to the Ethernet and boots boot file 0, DMT, which runs its memory test and bouncing logo and broadcasts its status. |
 | Alto Mesa 6 (Mesa Compiler 6.1) | `compiler charIOPack` compiles (660 tokens, 390 code bytes) and returns to the Executive; `type compiler.log` shows the log. |
 
+| Alto boot files over the Ethernet (BCPL Net Executive/13, booted by holding Backspace and `'` with the boot button) | Invaders, Pinball, Boggs, Calculator, Chat, CRTTest, Fly, Galaxian, KeyTest, MazeWar, Neptune, PPong, Reversi, Scavenger, TriEx, What, Johnsson, Messenger, DiEx, EtherWatch, FileStat, BFSTest, PupTest, ShowAIS, Murray (Mesa Net Executive 8.0c) and EDP run. MadTest reports RAM errors (it tests Alto RAM boards). AstroRoids, Clock, Kal, Pool, MissileCommand, StarWars and Trek stop in TeleSwat. |
+| Interlisp-D Fugue.6 (9-Apr-84), DoradoLispMC | Boots to the top level on the large-format display; `(TIMES 6 7)` = 42. |
+| Interlisp-D Harmony (20-Dec-84), DoradoLispMC | Boots to the top level; `(PLUS 3 4)` = 7. |
+| Interlisp-D Koto (7-Feb-86), DoradoLispMC | Boots to the Interlisp-D Executive; `(EXPT 2 40)` = 1099511627776. |
+
+Only Fugue.6, Harmony, Koto and Lyric have Dorado Lisp microcode
+(`DoradoLispMC.eb`) in the archives; Chorus, Carol, Fugue 4/5 and
+Intermezzo survive with Dolphin microcode only.
+
 ![Alto Executive on the Dorado](img/img-d1-alto-exec.png)
 
 ![Bravo on the Dorado](img/img-d1-bravo.png)
 
 ![The Mesa compiler's log on the Dorado](img/img-d1-mesa-compiler.png)
+
+## Interlisp-D
+
+Lisp.run needs the Lisp microcode to be running when it starts: it reads
+the sysout's first pages with the Lisp opcodes (BGetBase, 67404) before it
+would load the microcode itself, and its Alto program has no fallback for
+them. A Lisp user's Dorado therefore already runs `DoradoLispMC.eb`, which
+holds the whole Alto emulator as well; Lisp.run then sees emulator type 4
+and skips the load.
+
+The session reproduces that: boot AltoMesaDorado (its InitMap maps the
+real memory, which DoradoLispMC does not do itself), load DoradoLispMC
+into the control store (`loadmc`), and run Lisp.run on a sysout from the emulated file server. `loadmc`
+switches microcode the way LRJ does: it waits for the emulator task to
+reach an Alto instruction boundary (an IFUJump), so that RestartEmulator
+(1070) resumes the Alto program at the next instruction. (Pushing the boot
+button afterwards also works for Fugue.6 and Harmony, whose display task
+soft-boots the Alto OS; Koto's Lisp display microcode ignores the button.)
+
+```
+D1CTL=<dir> D1DISK=Mesa6.bfs D1MW=4 D1MONITOR=lf D0FTPDIR=<dir with LISP.SYSOUT> \
+D1ALTODISKS=2 D1ALTOADD=Lisp.run,DoradoLispMC.eb D1ALTOVMEM=max \
+$B --ignored dorado_session --nocapture
+# then: loadmc DoradoLispMC.eb / type lisp {DUNNOCK}<LISP>LISP.SYSOUT|
+```
+
+- `D1MW=4`: Lisp places pages up to bank 26, so it needs at least 3 MW of
+  real memory (4 modules of 64K chips; the microcode reads the module and
+  chip-size bits from Config).
+- `D1MONITOR=lf`: Lisp drives the 1024 x 808 large-format monitor.
+- `D1ALTODISKS=2`: the Mesa 6 pack is one Diablo 44 (11368 pages); a sysout
+  of 5000+ pages needs a Lisp.VirtualMem at least that large, so the pack
+  is made a two-disk Alto file system (the second drive of the same AEmu
+  partition) before `D1ALTOVMEM=max` makes the VirtualMem.
+
+![Interlisp-D Harmony on the Dorado](img/img-d1-lisp-harmony.png)
 
 ## Headless sessions
 
@@ -52,7 +97,9 @@ D1CTL=<dir> D1DISK=Mesa6.bfs $B --ignored dorado_session --nocapture
 Commands are appended to `<dir>/cmd` (`type TEXT`, `key NAME down|up`,
 `mouse DX DY`, `click l|m|r`, `shot FILE.png`, `save`, `quit`, and the
 debugging commands `pc`, `hist N`, `until PC RING`, `va ADDR`, `br N OFF`,
-`dev`). `D1MC` picks the microcode, `D1BOOTDIR` the boot server's
+`dev`, `im ADDR`, `ifum SET BYTE`, and `loadmc FILE.eb`, which loads a
+microcode image into the control store and starts it). `boot` pushes the
+boot button. `D1MC` picks the microcode, `D1BOOTDIR` the boot server's
 directory, `D0FTPDIR` the file server's.
 
 ## Cross-check against alanswx/xerox-dorado

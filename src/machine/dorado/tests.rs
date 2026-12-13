@@ -208,6 +208,25 @@ fn dorado_session() {
                 let bytes = std::fs::read(arg.trim()).ok()?;
                 let mut img = super::eb::parse(&bytes).ok()?;
                 img.items.retain(|it| !matches!(it, super::eb::Item::Im { addr, .. } if (addr & 0o7777) >> 6 == 0o76));
+                // Switch at an Alto instruction boundary, as LRJ does: run
+                // until the emulator task is about to IFUJump to the next
+                // opcode, and leave PCX naming the instruction before it,
+                // because RestartEmulator resumes the Alto program at PCX+2.
+                let mut n = 0u64;
+                loop {
+                    let c = &d.cpu;
+                    let j = c.im[(c.pc & 0o7777) as usize].jcn();
+                    if c.ctask == 0 && matches!(j, 0o047 | 0o057 | 0o067 | 0o077) && c.ifu.pc.is_some() {
+                        break;
+                    }
+                    n += 1;
+                    if n > 50_000_000 {
+                        return Some("no Alto instruction boundary found".into());
+                    }
+                    d.cpu.step();
+                }
+                let next = d.cpu.ifu.pc.unwrap();
+                d.cpu.ifu.pcx = next.wrapping_sub(2);
                 super::load_image(&mut d.cpu, &img);
                 d.cpu.ifu.reset();
                 d.cpu.start(img.start);
