@@ -1,5 +1,4 @@
-//! A machine's Settings window: its pages in a list down the left, as in
-//! VSEmu's (General, System, Display, Storage, Network, Time), OK and
+//! A machine's Settings window: its pages in a list down the left, OK and
 //! Cancel at the foot. The machine's configuration is edited as a copy
 //! and saved to its file on OK.
 
@@ -29,7 +28,7 @@ impl Page {
             Page::System => "System",
             Page::Display => "Display",
             Page::Storage => "Storage",
-            Page::Network => "Network",
+            Page::Network => "Connectivity",
             Page::Time => "Time",
         }
     }
@@ -239,11 +238,10 @@ impl Settings {
                     ui.add(widgets::text_edit(&mut self.host_id_text).desired_width(280.0));
                 });
             });
-            widgets::hint(ui, "The host ID is the machine's Ethernet address and processor ID; software licences are often tied to it.");
         });
         widgets::card(ui, "Running", |ui| {
             ui.checkbox(&mut self.edit.start, "Start this machine when Dunnock opens");
-            ui.checkbox(&mut self.edit.throttle, "Run at the real machine's speed");
+            ui.checkbox(&mut self.edit.throttle, "Cap speed to 100%");
         });
     }
 
@@ -301,7 +299,7 @@ impl Settings {
         let mut boot = get(opts, "boot", "default");
         widgets::card(ui, "Processor", |ui| {
             widgets::form(ui, "d0sys", |ui| {
-                widgets::row(ui, "Storage", |ui| {
+                widgets::row(ui, "Memory boards", |ui| {
                     egui::ComboBox::from_id_salt("d0mem").width(240.0).selected_text(format!("{} boards", boards)).show_ui(ui, |ui| {
                         for n in 1..=8 {
                             ui.selectable_value(&mut boards, n.to_string(), format!("{n} boards"));
@@ -323,15 +321,15 @@ impl Settings {
                     });
                 });
             });
-            widgets::hint(ui, "Dolphins were built with 40, 44.5 and 50 MHz crystals; a microinstruction takes four crystal periods. The 1100 shipped with six 96K-word boards; up to eight fit. Smalltalk-80 needs four 128K-word boards.");
+            widgets::hint(ui, "Smalltalk-80 needs four 128K-word boards.");
         });
-        widgets::card(ui, "File server", |ui| {
+        widgets::card(ui, "Pup File server", |ui| {
             widgets::form(ui, "d0ftp", |ui| {
                 widgets::row(ui, "Directory", |ui| {
                     ui.add(widgets::text_edit(&mut files));
                 });
             });
-            widgets::hint(ui, "A host folder served by a Pup FTP server on the Ethernet, under any server name, e.g. Lisp {DUNNOCK}<LISP>LISP.SYSOUT. Subfolders stand for directories.");
+            widgets::hint(ui, "A host folder served by a Pup FTP server on the Ethernet, e.g. {DUNNOCK}<LISP>LISP.SYSOUT");
         });
         widgets::card(ui, "Terminal", |ui| {
             widgets::form(ui, "d0term", |ui| {
@@ -383,7 +381,7 @@ impl Settings {
         let mut start = get(opts, "start", "");
         widgets::card(ui, "Processor", |ui| {
             widgets::form(ui, "d1sys", |ui| {
-                widgets::row(ui, "Storage", |ui| {
+                widgets::row(ui, "Memory", |ui| {
                     egui::ComboBox::from_id_salt("d1mem").width(240.0).selected_text(format!("{mem}M words")).show_ui(ui, |ui| {
                         for n in ["1", "2", "4"] {
                             ui.selectable_value(&mut mem, n.to_string(), format!("{n}M words"));
@@ -420,15 +418,15 @@ impl Settings {
                     });
                 });
             });
-            widgets::hint(ui, "Cedar needs the DispM board. Interlisp-D uses the large-format monitor.");
+            widgets::hint(ui, "Cedar needs the DispM board. Interlisp-D needs the large-format monitor.");
         });
-        widgets::card(ui, "File server", |ui| {
+        widgets::card(ui, "Pup File server", |ui| {
             widgets::form(ui, "d1ftp", |ui| {
                 widgets::row(ui, "Directory", |ui| {
                     ui.add(widgets::text_edit(&mut files));
                 });
             });
-            widgets::hint(ui, "A host folder served by a Pup FTP server on the Ethernet.");
+            widgets::hint(ui, "A host folder served by a Pup FTP server on the Ethernet, e.g. {DUNNOCK}<LISP>LISP.SYSOUT");
         });
         opts.insert("dorado.memory_mw".into(), mem);
         opts.insert("dorado.microcode".into(), mc);
@@ -527,7 +525,6 @@ impl Settings {
         }
         widgets::card(ui, "Timing", |ui| {
             ui.checkbox(&mut self.edit.fast_disks, "Uncap disk and floppy speed");
-            widgets::hint(ui, "Off: seeks, rotation and transfers take as long as on a real drive. On: they finish at once.");
         });
     }
 

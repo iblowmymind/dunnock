@@ -9,8 +9,9 @@ Dunnock is a multisystem emulator for the Xerox **8010/1108** ("Dandelion"), **6
 | 8010/1108/1109 (Dandelion) | Working under Mesa, Lisp, Cedar 6.1. Everything besides Serial and LSEP (which are incomplete) is fully implemented. |
 | 6085/1186 (Dove) | Working under Mesa, Lisp, Smalltalk. Every standard and optional hardware feature (MEB, LPO, SPO, PCE) implemented. |
 | 6085-2 (Duke) | Working under Mesa. Same as 6085, but 386 PCX (PC Companion) is pending investigation and software. |
-| Dorado | Maybe one day... |
+| Dorado | WIP |
 | 1100 (Dolphin) | In progress. Boots the AltoD0 Alto emulator, Pilot (Othello 11.0) and Interlisp-D Chorus, Fugue 4/5/6, Carol, Harmony, Intermezzo and JCAI from microcode. Koto and later releases dropped the Dolphin. |
+| Alto | WIP |
 
 ### Screenshots
 
@@ -200,6 +201,11 @@ board: the IOP's accesses, the PC's traps and IN results),
 
 ## Changelog 
 
+**v1.1.0 (12/13/2026)**
+- Add Dorado
+- Add Dolphin
+- Add Alto I (Unfinished) and Alto II (WIP)
+
 **v1.0.3 (12/11/2026)**
 - Corrections to Dandelion IOP clock speeds, implement dumpmem command
 - Finish up LPO and SPO
@@ -218,6 +224,7 @@ board: the IOP's accesses, the PC's traps and IN results),
 - SPO: scanning software to test with (none found yet) and the second part of the diagnostics scanner loopback
 - Npcap networking
 - Add Tempest 80/300MB drive support to 8010, opens the way up for a Services File Service
+- Finish up Alto, Dorado and Dolphin
 
 ## Acknowledgments
 

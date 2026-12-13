@@ -665,7 +665,6 @@ impl App {
                         });
                     });
                 });
-                widgets::hint(ui, model_blurb(n.model));
                 if let Some(e) = &n.error {
                     ui.colored_label(ui.visuals().error_fg_color, e);
                 }
@@ -856,18 +855,6 @@ fn state_text(s: Option<&Session>) -> &'static str {
     }
 }
 
-/// A sentence about each machine type, for the New Machine dialog.
-fn model_blurb(m: Model) -> &'static str {
-    match m {
-        Model::Dandelion => "The 8010 Information System, 1108 and 1109: Star, ViewPoint, XDE, Interlisp-D and Cedar.",
-        Model::Daybreak => "The 6085 Professional Computer System and 1186: ViewPoint, GlobalView, XDE, Medley and Smalltalk-80.",
-        Model::Duke => "The 6085-2: a faster 6085 with 4 MB and a 16K control store.",
-        Model::Dolphin => "The 1100 Scientific Information Processor: the Alto world through AltoD0, Pilot and XDE, Smalltalk-80, Interlisp-D.",
-        Model::Dorado => "The 1132 Dorado, PARC's fast ECL workstation: the Alto world through AltoMesa microcode, Cedar, Smalltalk-76, Interlisp-D.",
-        Model::Alto => "The Alto II, the original PARC personal computer: the Alto OS and Executive, Bravo, BCPL and Mesa tools, Smalltalk and games.",
-    }
-}
-
 type Rows = Vec<(String, String)>;
 
 fn system_rows(c: &Config) -> Rows {
@@ -904,7 +891,7 @@ fn system_rows(c: &Config) -> Rows {
         }
     }
     r.push(("Host ID".into(), crate::config::format_host_id(c.host_id)));
-    r.push(("Speed".into(), if c.throttle { "Real machine's".into() } else { "As fast as possible".into() }));
+    r.push(("Speed".into(), if c.throttle { "100%".into() } else { "Unlimited".into() }));
     r
 }
 
