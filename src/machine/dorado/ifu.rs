@@ -106,9 +106,10 @@ impl Ifu {
         let va = mem.va(31, (pc >> 1) as u32);
         let (o, w) = mem.reference(Ref::Ifu, va, 0, 0, 0, 0, now);
         if o.fault {
+            // A map fault is reported at the dispatch (the fault trap); no
+            // munch will arrive to wait for, and a retry would miss again.
             *fault = true;
-        }
-        if o.ready > now + 1 {
+        } else if o.ready > now + 1 {
             *miss = (*miss).max(o.ready);
         }
         let high_first = self.insset < 2;

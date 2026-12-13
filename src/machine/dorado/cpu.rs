@@ -389,6 +389,12 @@ impl Cpu {
             if now < self.ref_at[t] || now < self.mem.busy_until {
                 return (cia, false);
             }
+            // Storage starts one munch per 8 cycles; a reference made while
+            // misses are queued for it waits (the queue cannot grow without
+            // bound, as store misses do not otherwise hold the processor).
+            if self.mem.storage_free > now + 16 {
+                return (cia, false);
+            }
             if (k == Ref::Store || long_fetch) && now < self.dbuf_busy_until {
                 return (cia, false);
             }
@@ -947,6 +953,14 @@ impl Cpu {
     /// are modelled: MapIs64K (1511) is true, MapIs256K (1512) false.
     fn dmux_bit(&self) -> bool {
         matches!(self.dmux_addr, 0o1511)
+    }
+
+    /// Why the current task might be held: its memory timers and the
+    /// stack pointer, against the current cycle (debugging aid).
+    pub fn hold_state(&self) -> String {
+        let t = self.ctask as usize;
+        format!("ifu pc {:?} pcx {:o} insset {} nru {} | cycle {} storage_free {} md_at {} ref_at {} busy_until {} dbuf_busy {} stkp {:o} tasking {}",
+            self.ifu.pc.map(|p| format!("{p:o}")), self.ifu.pcx, self.ifu.insset, self.ifu.not_ready_until, self.cycle, self.mem.storage_free, self.md_at[t], self.ref_at[t], self.mem.busy_until, self.dbuf_busy_until, self.stkp, self.tasking)
     }
 
     /// Recent (task, address) pairs, oldest first.

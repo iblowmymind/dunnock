@@ -121,7 +121,8 @@ pub struct Memory {
     /// Address section busy until this cycle.
     pub busy_until: u64,
     /// The storage pipeline: next cycle a storage reference may start.
-    storage_free: u64,
+    /// Cycle at which storage can start the next munch (8-cycle storage cycles).
+    pub storage_free: u64,
     now: u64,
 }
 
@@ -338,8 +339,11 @@ impl Memory {
         self.evict(r, c);
         self.vnv(r, None);
         let real = self.map_ref(srn, va, store);
+        // A map fault ends the reference before storage starts a cycle.
         let start = now.max(self.storage_free);
-        self.storage_free = start + 8;
+        if real.is_some() {
+            self.storage_free = start + 8;
+        }
         let e = &mut self.rows[r].col[c];
         e.tag = tag;
         e.dirty = false;

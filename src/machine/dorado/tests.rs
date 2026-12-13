@@ -186,7 +186,7 @@ fn dorado_session() {
     };
     crate::machine::ctl::run_with(&mut d, &dir, secs * 1_000_000_000, |d: &mut super::system::Dorado, cmd, arg| {
         match cmd {
-            "pc" => Some(format!("task {} pc {:04o} ready {:o} recent {:?}", d.cpu.ctask, d.cpu.pc, d.cpu.ready, d.cpu.recent().iter().rev().take(12).map(|(t, p)| format!("{t}:{p:o}")).collect::<Vec<_>>())),
+            "pc" => Some(format!("task {} pc {:04o} ready {:o} {} recent {:?}", d.cpu.ctask, d.cpu.pc, d.cpu.ready, d.cpu.hold_state(), d.cpu.recent().iter().rev().take(12).map(|(t, p)| format!("{t}:{p:o}")).collect::<Vec<_>>())),
             "dev" => {
                 let mut out = String::new();
                 for x in d.cpu.io.iter_mut() {
