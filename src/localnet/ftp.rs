@@ -65,7 +65,7 @@ fn quote(v: &str) -> String {
     v.chars().flat_map(|c| if "()'".contains(c) { vec!['\'', c] } else { vec![c] }).collect()
 }
 
-fn plist_for(e: &Entry, desired: &[String]) -> Vec<u8> {
+pub(crate) fn plist_for(e: &Entry, desired: &[String]) -> Vec<u8> {
     let items: Vec<(&str, String)> = vec![
         ("Server-Filename", e.full()),
         ("Directory", e.dirs.join(">")),

@@ -111,12 +111,33 @@ pub(crate) fn startup_file(cfg: &Config, name: &str) -> io::Result<PathBuf> {
     let store = FileStore::new(services.boot_shares);
     let file = format!("{folder}{name}");
     BootFile::resolve(&file, &store).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound,
-        format!("Missing {file}. Run scripts/parc-mirror.py -o archive --preset {preset} and select the archive folder in System.")))
+        format!("Missing {file}. Run python3 scripts/parc-mirror.py -o archive --preset {preset} using the same output folder as your Connectivity volumes. If you have no shares, choose the output folder under System → PARC archive.")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dorado_power_on_finds_sibling_volume_without_system_root_or_ftp() {
+        let root = std::env::temp_dir().join(format!("dunnock-mirror-{}", std::process::id()));
+        let cedar = root.join("Cyan/Cedar6.1");
+        let dorado = root.join("_CD8_/dorado");
+        let path = dorado.join("bootstrap.dm!20/Bootstrap.mb!1");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&cedar).unwrap();
+        std::fs::write(cedar.join("MANIFEST.tsv"), "").unwrap();
+        std::fs::write(&path, [0, 1]).unwrap();
+        std::fs::write(dorado.join("MANIFEST.tsv"),
+            "bootstrap.dm!20/Bootstrap.mb!1\tBinary\t2\t05-Jun-1986 22:03:18 PDT\tUNKNOWN\t2\tok\n").unwrap();
+        let mut cfg = Config { model: Model::Dorado, ..Config::default() };
+        crate::localnet::services::set_share_rows(&mut cfg.options, &[crate::localnet::services::ShareRow {
+            on: true, server: "Cyan".into(), name: "Cedar6.1".into(), dir: cedar.display().to_string(),
+        }]);
+        assert_eq!(startup_file(&cfg, "Bootstrap.mb").unwrap(), path);
+        assert_eq!(Services::from_options(&cfg.options).shares.len(), 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn adding_a_preset_keeps_custom_entries_and_replaces_stock_conflicts() {

@@ -31,6 +31,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use crate::localnet::store::{self, FileStore, Request};
 
 pub type Frame = Vec<u16>;
 
@@ -167,6 +168,7 @@ impl Share {
 pub struct FtpServer {
     host: u8,
     shares: Vec<Share>,
+    archives: Vec<Option<FileStore>>,
     conn: Option<Conn>,
     next_socket: u16,
     out: VecDeque<(u64, Frame)>,
@@ -284,7 +286,12 @@ fn glob(pat: &str, name: &str) -> bool {
 
 impl FtpServer {
     pub fn new(host: u8, shares: Vec<Share>) -> FtpServer {
-        FtpServer { host, shares, conn: None, next_socket: 0o400, out: VecDeque::new(), wire_free: 0, log: Vec::new() }
+        let archives = shares.iter().map(|share| {
+            share.dir.join("MANIFEST.tsv").is_file().then(|| FileStore::new(vec![store::Share {
+                server: String::new(), volume: share.name.clone(), dir: share.dir.clone(),
+            }]))
+        }).collect();
+        FtpServer { host, shares, archives, conn: None, next_socket: 0o400, out: VecDeque::new(), wire_free: 0, log: Vec::new() }
     }
 
     fn frame(&self, dst: u8, dsock: [u16; 2], ssock: u16, ptype: u16, id: u32, data: &[u8]) -> Frame {
@@ -648,8 +655,11 @@ impl FtpServer {
                 self.log.push(format!("ftp: {} {pl:?}", if cmd.mark == M_RETRIEVE { "retrieve" } else { "delete" }));
                 let found = self.lookup(&pl).into_iter().next();
                 match found {
-                    Some((k, p)) => {
-                        let props = self.file_plist(k, &p);
+                    Some((k, _, _)) if cmd.mark == M_DELETE && self.archives[k].is_some() => {
+                        self.put_mark(M_NO, Some(0o101), b"Read-only archive");
+                        self.put_mark(M_EOC, None, &[]);
+                    }
+                    Some((_, p, props)) => {
                         self.put_mark(M_HERE_IS_PLIST, None, &props);
                         self.put_mark(M_EOC, None, &[]);
                         self.conn.as_mut().unwrap().phase =
@@ -668,13 +678,11 @@ impl FtpServer {
                     self.put_mark(M_NO, Some(0o103), b"File not found");
                 } else if cmd.mark == M_NEW_ENUMERATE {
                     self.put_mark(M_HERE_IS_PLIST, None, &[]);
-                    for (k, p) in files {
-                        let props = self.file_plist(k, &p);
+                    for (_, _, props) in files {
                         self.conn.as_mut().unwrap().tx.extend(props.iter().map(|&b| Item::Byte(b)));
                     }
                 } else {
-                    for (k, p) in files {
-                        let props = self.file_plist(k, &p);
+                    for (_, _, props) in files {
                         self.put_mark(M_HERE_IS_PLIST, None, &props);
                     }
                 }
@@ -710,53 +718,14 @@ impl FtpServer {
         }
     }
 
-    /// The file a property list names, as its path on the server: the
-    /// directory (a share's name), any subdirectories, then the name body,
-    /// without version.  It comes from Server-Filename
-    /// (`[dev]<dir>sub>name!ver`), else from Directory and Name-Body; a
-    /// name given without a directory is in the default one, Connect-Name
-    /// or else User-Name, as on an IFS.  None for an unusable name.
-    fn requested_name(pl: &[(String, String)]) -> Option<Vec<String>> {
-        let split = |s: &str| -> Vec<String> { s.split('>').map(str::to_string).collect() };
-        let default_dir = || prop(pl, "connect-name").or_else(|| prop(pl, "user-name")).map(|d| split(d.trim_start_matches('<').trim_end_matches('>')));
-        let mut comps = if let Some(s) = prop(pl, "server-filename") {
-            let s = match s.strip_prefix('[') {
-                Some(r) => r.split_once(']').map_or(r, |x| x.1),
-                None => s,
-            };
-            match s.strip_prefix('<') {
-                Some(r) => split(r),
-                None => {
-                    let mut v = default_dir()?;
-                    v.extend(split(s));
-                    v
-                }
-            }
+    fn requested_name(pl: &[(String, String)]) -> Option<Request> {
+        let default = prop(pl, "connect-name").or_else(|| prop(pl, "user-name"));
+        let version = prop(pl, "version");
+        if let Some(name) = prop(pl, "server-filename") {
+            Request::parse(None, name, version, default)
         } else {
-            let body = prop(pl, "name-body")?;
-            match (prop(pl, "directory"), body.strip_prefix('<')) {
-                (Some(d), _) => {
-                    let mut v = split(d.trim_start_matches('<').trim_end_matches('>'));
-                    v.extend(split(body));
-                    v
-                }
-                // A user (Othello's, for one) that sends the whole name the
-                // person typed as the name body.
-                (None, Some(r)) => split(r),
-                (None, None) => {
-                    let mut v = default_dir()?;
-                    v.extend(split(body));
-                    v
-                }
-            }
-        };
-        let last = comps.last_mut()?;
-        *last = last.split(['!', ';']).next().unwrap_or("").to_string();
-        let bad = |c: &String| c.is_empty() || c == "." || c == ".." || c.contains(['/', '\\', ':', '\0']);
-        if comps.len() < 2 || comps.iter().any(bad) {
-            return None;
+            Request::parse(prop(pl, "directory"), prop(pl, "name-body")?, version, default)
         }
-        Some(comps)
     }
 
     /// The share named `name` (names are compared without regard to case,
@@ -794,15 +763,25 @@ impl FtpServer {
     /// The files a request names, with the share each is in.  A name with
     /// `*` matches every file in the share whose path under it fits, `*`
     /// spanning `>` as on an IFS; any other name is exactly one path.
-    fn lookup(&self, pl: &[(String, String)]) -> Vec<(usize, PathBuf)> {
-        let Some(comps) = Self::requested_name(pl) else { return Vec::new() };
-        let Some(k) = self.share(&comps[0]) else { return Vec::new() };
-        let rest = &comps[1..];
+    fn lookup(&self, pl: &[(String, String)]) -> Vec<(usize, PathBuf, Vec<u8>)> {
+        let Some(request) = Self::requested_name(pl) else { return Vec::new() };
+        let Some(k) = self.share(&request.comps[0]) else { return Vec::new() };
+        if let Some(archive) = &self.archives[k] {
+            return archive.lookup(None, &request).into_iter().map(|entry| {
+                let props = crate::localnet::ftp::plist_for(&entry, &[]);
+                (k, entry.path, props)
+            }).collect();
+        }
+        let plain = |path: PathBuf| {
+            let props = self.file_plist(k, &path);
+            (k, path, props)
+        };
+        let rest = &request.comps[1..];
         if rest.iter().any(|c| c.contains('*')) {
             let pat = rest.join(">");
             let mut all = Vec::new();
             Self::walk(&self.shares[k].dir, "", &mut all);
-            return all.into_iter().filter(|(rel, _)| glob(&pat, rel)).map(|(_, p)| (k, p)).collect();
+            return all.into_iter().filter(|(rel, _)| glob(&pat, rel)).map(|(_, p)| plain(p)).collect();
         }
         let mut p = self.shares[k].dir.clone();
         for d in &rest[..rest.len() - 1] {
@@ -811,15 +790,18 @@ impl FtpServer {
                 None => return Vec::new(),
             }
         }
-        Self::find_entry(&p, &rest[rest.len() - 1], false).map(|p| vec![(k, p)]).unwrap_or_default()
+        Self::find_entry(&p, &rest[rest.len() - 1], false).map(|p| vec![plain(p)]).unwrap_or_default()
     }
 
     /// Where a stored file goes: the path named, under its share, through
     /// subdirectories that exist (matched without regard to case) and then
     /// as given.  Missing subdirectories are made when the file is written.
     fn store_path(&self, pl: &[(String, String)]) -> Option<(usize, PathBuf)> {
-        let comps = Self::requested_name(pl)?;
+        let comps = Self::requested_name(pl)?.comps;
         let k = self.share(&comps[0])?;
+        if self.archives[k].is_some() {
+            return None;
+        }
         let rest = &comps[1..];
         if rest.iter().any(|c| c.contains('*')) {
             return None;
@@ -924,7 +906,16 @@ mod tests {
         std::fs::create_dir_all(dir.join("Current")).unwrap();
         let content: Vec<u8> = (0..3000u32).map(|k| (k * 7) as u8).collect();
         std::fs::write(dir.join("Current").join("Lisp.sysout"), &content).unwrap();
-        let mut s = FtpServer::new(1, vec![Share::new("LISP", dir.clone())]);
+        check_retrieve(&dir, &content);
+        std::fs::rename(dir.join("Current/Lisp.sysout"), dir.join("Current/Lisp.sysout!3")).unwrap();
+        std::fs::write(dir.join("MANIFEST.tsv"),
+            "Current/Lisp.sysout!3\tBinary\t3000\t05-Jun-1986 22:03:18 PDT\tMurray.PA\t3000\tok\n").unwrap();
+        check_retrieve(&dir, &content);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn check_retrieve(dir: &Path, content: &[u8]) {
+        let mut s = FtpServer::new(1, vec![Share::new("LISP", dir.to_owned())]);
         let mut now = 0;
         let conn = 0o12345u32;
         let usock = 0o7777;
@@ -949,7 +940,7 @@ mod tests {
         cmd.push(Item::Mark(M_EOC));
         send(&mut s, now, &cmd);
         let mut rx: Vec<Item> = Vec::new();
-        let mut collect = |s: &mut FtpServer, now: &mut u64, rx: &mut Vec<Item>, rpos: &mut u32| {
+        let collect = |s: &mut FtpServer, now: &mut u64, rx: &mut Vec<Item>, rpos: &mut u32| {
             for _ in 0..200 {
                 let frames = drain(s, now);
                 let mut any = false;
@@ -1009,7 +1000,18 @@ mod tests {
         assert_eq!(got, content);
         assert_eq!(rx[1 + content.len()], Item::Mark(M_YES));
         assert_eq!(*rx.last().unwrap(), Item::Mark(M_EOC));
-        let _ = std::fs::remove_dir_all(dir);
+        if dir.join("MANIFEST.tsv").is_file() {
+            assert!(text.contains("(Version 3)"));
+            for mark in [M_DELETE, M_STORE, M_NEW_STORE] {
+                rx.clear();
+                let mut cmd = vec![Item::Mark(mark)];
+                cmd.extend(b"((Server-Filename <LISP>Current>Lisp.sysout!3))".iter().copied().map(Item::Byte));
+                cmd.push(Item::Mark(M_EOC));
+                send(&mut s, now, &cmd);
+                collect(&mut s, &mut now, &mut rx, &mut rpos);
+                assert_eq!(rx[0], Item::Mark(M_NO));
+            }
+        }
     }
 
     #[test]
@@ -1022,7 +1024,7 @@ mod tests {
         std::fs::write(a.join("top.txt"), b"y").unwrap();
         std::fs::write(b.join("top.txt"), b"z").unwrap();
         let s = FtpServer::new(1, vec![Share::new("TEST1", a.clone()), Share::new("TEST2", b.clone())]);
-        let find = |plist: &str| s.lookup(&parse_plist(plist.as_bytes())).into_iter().map(|(k, p)| (s.shares[k].name.clone(), p)).collect::<Vec<_>>();
+        let find = |plist: &str| s.lookup(&parse_plist(plist.as_bytes())).into_iter().map(|(k, p, _)| (s.shares[k].name.clone(), p)).collect::<Vec<_>>();
         let t1 = |p: PathBuf| vec![("TEST1".to_string(), p)];
         assert_eq!(find("((Server-Filename <TEST1>b>c.txt!1))"), t1(a.join("b").join("c.txt")));
         assert_eq!(find("((Server-Filename <test1>B>C.TXT))"), t1(a.join("b").join("c.txt")));
@@ -1055,6 +1057,29 @@ mod tests {
     }
 
     #[test]
+    fn archive_ftp_uses_ifs_versions_and_metadata() {
+        let dir = std::env::temp_dir().join(format!("dunnock-ftp-archive-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Top")).unwrap();
+        let manifest = [2, 11].map(|n| {
+            format!("Top/Test.pb!{n}\tBinary\t12\t05-Jun-1986 22:03:18 PDT\tMurray.PA\t12\tok\n")
+        }).concat();
+        std::fs::write(dir.join("MANIFEST.tsv"), manifest).unwrap();
+        let server = FtpServer::new(1, vec![Share::new("Cedar6.1", dir.clone())]);
+        let request = parse_plist(b"((Server-Filename <cedar6.1>top>Test.pb))");
+        let (_, path, props) = server.lookup(&request).pop().unwrap();
+        assert_eq!(path, dir.join("Top/Test.pb!11"));
+        let props = parse_plist(&props);
+        assert_eq!(prop(&props, "version"), Some("11"));
+        assert_eq!(prop(&props, "author"), Some("Murray.PA"));
+        assert!(server.store_path(&request).is_none());
+        let old = parse_plist(b"((Server-Filename <Cedar6.1>Top>Test.pb!2))");
+        assert_eq!(server.lookup(&old)[0].1, dir.join("Top/Test.pb!2"));
+        let all = parse_plist(b"((Server-Filename <Cedar6.1>*!*))");
+        assert_eq!(server.lookup(&all).len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn share_specs() {
         assert_eq!(Share::parse("TEST1=/tmp/a"), Some(Share { name: "TEST1".into(), dir: "/tmp/a".into() }));
         assert_eq!(Share::parse("/tmp/stuff"), Some(Share { name: "stuff".into(), dir: "/tmp/stuff".into() }));
@@ -1066,7 +1091,7 @@ mod tests {
         let pl = parse_plist(b"((Server-Filename <LISP>CURRENT>LISP.SYSOUT!3)(Don't 'x)(Type Binary))");
         assert_eq!(prop(&pl, "server-filename"), Some("<LISP>CURRENT>LISP.SYSOUT!3"));
         assert_eq!(prop(&pl, "type"), Some("Binary"));
-        let comps = FtpServer::requested_name(&pl).unwrap();
+        let comps = FtpServer::requested_name(&pl).unwrap().comps;
         assert_eq!(comps, vec!["LISP", "CURRENT", "LISP.SYSOUT"]);
         let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
         assert_eq!(ftp_date(t), "9-Sep-01 01:46:40 GMT");
