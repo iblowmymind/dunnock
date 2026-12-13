@@ -169,6 +169,7 @@ impl Cpu {
         let now = self.cycle;
         for d in self.io.iter_mut() {
             if let Some(v) = d.input(tioa, now) {
+                self.next_io_event = now;
                 return v;
             }
         }
@@ -532,6 +533,9 @@ impl Cpu {
         let q0 = self.q;
         let mut pd = alu;
         let mut new_q: Option<u16> = None;
+        // IOAtten is sampled before an Input in the same instruction
+        // (`T_ Input, Branch[.., IOAtten]` tests the word just read).
+        let atten0 = if !emu { self.ioatten(t as u8) } else { false };
         match fv {
             0o032 | 0o033 => pd = self.input(self.tioa[t]),
             0o072 => {
@@ -587,7 +591,7 @@ impl Cpu {
                     if emu {
                         s.ifu.want_resched
                     } else {
-                        !s.ioatten(t as u8)
+                        !atten0
                     }
                 }
                 _ => s.bc[t].ovf,
@@ -855,6 +859,13 @@ impl Cpu {
                 self.ifu.brk_pending = true;
             }
             0o140 => {
+                // Manifold 2251 asserts IOReset' (AEm0.mc 299; IOReset' is released by 2253).
+                if self.dmux_addr == 0o2251 {
+                    for d in self.io.iter_mut() {
+                        d.reset();
+                    }
+                    self.next_io_event = now;
+                }
                 self.manifold.push(self.dmux_addr);
                 if self.manifold.len() > 64 {
                     self.manifold.remove(0);
