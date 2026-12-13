@@ -315,6 +315,8 @@ pub struct Cpu {
     pub next: u16,
     /// The instruction being executed and its address (for NCIA reads).
     cur: (Inst, u16),
+    /// The previous microinstruction's task, address and decoding (bypass log).
+    prev: (u8, u16, Inst),
     /// Branch condition latched for QWO (5.2.3).
     qwo: bool,
     pipe: [PipeEntry; 2],
@@ -400,6 +402,7 @@ impl Cpu {
             alu_prev: 0,
             next: 0,
             cur: (Inst::default(), 0),
+            prev: (0, 0, Inst::default()),
             qwo: false,
             pipe: [PipeEntry::default(); 2],
             pipe_slot: 0,
@@ -816,6 +819,9 @@ impl Cpu {
         } else {
             cycles += self.normal_inst(addr, &i, htask, bus);
         }
+        if bypass_log() {
+            self.prev = (self.ctask, addr, i);
+        }
         self.cycles += cycles as u64;
         self.tick_misc(cycles as u64, bus);
         cycles
@@ -862,11 +868,22 @@ impl Cpu {
                 // (ALU p15, CS p14): right after a memory reference the
                 // bypass gives the base-register sum (manual 5.2.5 rule 5,
                 // D0 Gotchas #11-13; SA4000Boot.Mc needs a NOP there).
-                // OPEN: taking ALUOUT here (D0BYPASS=alu) crashes Othello
-                // with MP 232 right after it comes up, so until that is
-                // understood the R bypass delivers the value being written;
-                // only T (frozen CTD, 3.3) sees the address sum.
+                // The R bypass here delivers the value being written, and
+                // D0BYPASS=alu selects ALUOUT. With ALUOUT, Klamath Pilot
+                // stops with MP 232 (MC1 fault, display task 12) right after
+                // MP 990. Display.Mc (v444416) and XWTask (XOCountDown) load
+                // T or an R register, then issue memory references and a
+                // Return, and only then read it. On a Dolphin another task
+                // runs a non-memory instruction after that Return, which
+                // completes the H3P write (D0 Gotcha #20). Our UTVFC and
+                // Ethernet wakeups re-dispatch the task at once, so it would
+                // read the address sum. ALUOUT has to wait until wakeup
+                // timing is that exact. D0BYPLOG=1 logs every read whose
+                // two values differ.
                 if self.pw.r == Some(a) {
+                    if self.alu_prev != self.pw.value && bypass_log() {
+                        eprintln!("BYP task {} addr {:04o} r {:03o} alu {:06o} written {:06o} | {} | prev t{} {:04o} {}", self.ctask, addr, a, self.alu_prev, self.pw.value, super::disasm::disasm(i), self.prev.0, self.prev.1, super::disasm::disasm(&self.prev.2));
+                    }
                     if bypass_alu() { self.alu_prev } else { self.pw.value }
                 } else {
                     self.rm[a as usize]
@@ -1320,6 +1337,9 @@ impl Cpu {
         let byp = if bypass_alu() { self.alu_prev } else { self.pw.value };
         let h1 = if self.pw.r == Some(base) { byp } else { self.rm[base as usize] };
         let tval = if self.pw.t == Some(self.ctask) { byp } else { self.t[self.ctask as usize] };
+        if bypass_log() && self.alu_prev != self.pw.value && (self.pw.r == Some(base) || (self.pw.t == Some(self.ctask) && !df2)) {
+            eprintln!("BYPM task {} addr {:04o} base {:03o} r {:?} t {:?} alu {:06o} written {:06o} | {} | prev t{} {:04o} {}", self.ctask, addr, base, self.pw.r, self.pw.t, self.alu_prev, self.pw.value, super::disasm::disasm(i), self.prev.0, self.prev.1, super::disasm::disasm(&self.prev.2));
+        }
         let h2 = if df2 { i.f2 as u16 } else { tval };
         let (sum, carry, ovf) = Self::alu(h1, h2, 0o14, false);
         // The odd base register, read in cycle 1 without bypass.
@@ -1541,14 +1561,17 @@ impl Cpu {
         extra
     }
 
-    /// R as the memory controller sees it (the pending H3P write is done
-    /// before the memory needs the data).
-    fn mem_read_r(&self, a: u8) -> u16 {
+    /// R as the memory controller sees it. A store or Output of the
+    /// register with the pending H3P write completes that write first, so
+    /// the next instruction reads RM and no longer bypasses (the ENX and
+    /// RDC microcode's "Output[foo]; foo_foo" interlocks and stores of a
+    /// just-loaded register depend on this; D0 Gotchas #13 and #18).
+    fn mem_read_r(&mut self, a: u8) -> u16 {
         if self.pw.r == Some(a) {
-            self.pw.value
-        } else {
-            self.rm[a as usize]
+            self.rm[a as usize] = self.pw.value;
+            self.pw.r = None;
         }
+        self.rm[a as usize]
     }
 
     fn mem_write_r(&mut self, a: u8, v: u16) {
@@ -1883,6 +1906,12 @@ mod tests {
 /// the address wraps within its 16-register block (Trinity MesaP.Mc
 /// RSLoadAndGo: "PFetch4 wraps the RM address from 17b back to 0").
 /// D0BYPASS=alu: hardware R/T bypass from ALUOUT across memory references.
+fn bypass_log() -> bool {
+    use std::sync::OnceLock;
+    static V: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| std::env::var_os("D0BYPLOG").is_some())
+}
+
 fn bypass_alu() -> bool {
     use std::sync::OnceLock;
     static V: OnceLock<bool> = OnceLock::new();
