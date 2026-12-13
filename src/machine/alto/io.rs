@@ -1,0 +1,188 @@
+//! The Alto's devices as the microengine sees them: wakeups, the
+//! task-specific bus sources and functions, and the memory-mapped I/O page
+//! (keyboard 177034-177037B, UTILIN 177030B: mouse buttons and keyset).
+
+use std::io;
+
+use super::disk::Disk;
+use super::display::Display;
+use super::ether::Ether;
+use crate::config::Config;
+use crate::input::{Key, MouseButton};
+use crate::video::Framebuffer;
+
+pub const T_KSEC: u8 = 4;
+pub const T_ETHER: u8 = 7;
+pub const T_KWD: u8 = 14;
+
+pub struct Devices {
+    pub display: Display,
+    pub disk: Disk,
+    pub ether: Ether,
+    /// Keyboard words 177034-177037B, active low.
+    pub kb: [u16; 4],
+    /// UTILIN: keyset and mouse buttons, active low.
+    pub utilin: u16,
+    mouse_dx: i32,
+    mouse_dy: i32,
+    last_addr: u16,
+}
+
+impl Devices {
+    pub fn new(cfg: &Config) -> io::Result<Devices> {
+        Ok(Devices {
+            display: Display::new(),
+            disk: Disk::new(cfg)?,
+            ether: Ether::new(cfg),
+            kb: [0xffff; 4],
+            utilin: 0o176777,
+            mouse_dx: 0,
+            mouse_dy: 0,
+            last_addr: 0,
+        })
+    }
+
+    pub fn clock(&mut self, cycle: u64, _mem: &mut [u16]) {
+        self.display.clock();
+        self.disk.clock(cycle);
+        self.ether.clock(cycle);
+    }
+
+    pub fn wakeups(&self) -> u16 {
+        self.display.wakeups() | self.disk.wakeups() | self.ether.wakeups()
+    }
+
+    /// The task switch selected `task`.
+    pub fn task_started(&mut self, task: u8) {
+        self.display.task_started(task);
+    }
+
+    pub fn io_read(&mut self, a: u16) -> u16 {
+        self.last_addr = a;
+        match a {
+            0o177030..=0o177033 => self.utilin,
+            0o177034..=0o177037 => self.kb[(a - 0o177034) as usize],
+            0o177024 => self.last_addr,
+            0o177025 => 0xffff,
+            // EIA line state: marking (idle).
+            0o177701 => 1,
+            _ => 0xffff,
+        }
+    }
+
+    pub fn io_write(&mut self, _a: u16, _v: u16, _cycle: u64) {}
+
+    /// Task-specific bus sources (BS 3 and 4 outside the RAM-related tasks).
+    pub fn bus_source(&mut self, task: u8, bs: u8, cycle: u64) -> u16 {
+        match task {
+            T_KSEC | T_KWD => self.disk.bus_source(bs, cycle),
+            T_ETHER if bs == 4 => self.ether.input_data(cycle),
+            _ => 0xffff,
+        }
+    }
+
+    /// The _MOUSE bus source: one unit step of pending motion, encoded as
+    /// 3*xc + yc (xc, yc: 0 none, 1 minus, 2 plus), as the MRT microcode
+    /// decodes it.  Code 5 (left and down) is never presented: the
+    /// microcode moves Y by 2 for it, so that diagonal goes as two steps.
+    pub fn mouse_bits(&mut self) -> u16 {
+        let xc = match self.mouse_dx.signum() {
+            1 => 2,
+            -1 => 1,
+            _ => 0,
+        };
+        let mut yc = match self.mouse_dy.signum() {
+            1 => 2,
+            -1 => 1,
+            _ => 0,
+        };
+        if xc == 1 && yc == 2 {
+            yc = 0;
+        }
+        if xc == 2 {
+            self.mouse_dx -= 1;
+        } else if xc == 1 {
+            self.mouse_dx += 1;
+        }
+        if yc == 2 {
+            self.mouse_dy -= 1;
+        } else if yc == 1 {
+            self.mouse_dy += 1;
+        }
+        3 * xc + yc
+    }
+
+    pub fn host_address(&self) -> u8 {
+        self.ether.host
+    }
+
+    pub fn f1(&mut self, task: u8, f1: u8, bus: u16, cycle: u64) {
+        match task {
+            T_KSEC | T_KWD => self.disk.f1(task, f1, bus, cycle),
+            T_ETHER => self.ether.f1(f1, bus, cycle),
+            _ => {
+                if f1 == 3 {
+                    self.display.block(task);
+                }
+            }
+        }
+    }
+
+    pub fn f2(&mut self, task: u8, f2: u8, bus: u16, cycle: u64) -> u16 {
+        match task {
+            T_KSEC | T_KWD => self.disk.f2(task, f2, bus, cycle),
+            T_ETHER => self.ether.f2(f2, bus, cycle),
+            _ => self.display.f2(task, f2, bus),
+        }
+    }
+
+    /// STARTF (SIO): returns true when the command asks for a boot.
+    pub fn startf(&mut self, bus: u16, cycle: u64) -> bool {
+        self.ether.startf(bus, cycle);
+        bus & 0x8000 != 0 && self.ether.present()
+    }
+
+    pub fn copy_framebuffer(&mut self, fb: &mut Framebuffer) {
+        let src = &self.display.fb;
+        if src.frames != fb.frames || fb.pixels.len() != src.pixels.len() {
+            fb.width = src.width;
+            fb.height = src.height;
+            fb.pixels.clear();
+            fb.pixels.extend_from_slice(&src.pixels);
+            fb.frames = src.frames;
+        }
+    }
+
+    pub fn key(&mut self, key: Key, down: bool) {
+        if let Some((w, b)) = crate::machine::dorado::display::alto_key(key) {
+            let m = 0x8000 >> b;
+            if down {
+                self.kb[w] &= !m;
+            } else {
+                self.kb[w] |= m;
+            }
+        }
+    }
+
+    pub fn mouse_move(&mut self, dx: i32, dy: i32) {
+        self.mouse_dx = self.mouse_dx.saturating_add(dx);
+        self.mouse_dy = self.mouse_dy.saturating_add(dy);
+    }
+
+    pub fn mouse_button(&mut self, b: MouseButton, down: bool) {
+        let m = match b {
+            MouseButton::Left => 4,
+            MouseButton::Right => 2,
+            MouseButton::Middle => 1,
+        };
+        if down {
+            self.utilin &= !m;
+        } else {
+            self.utilin |= m;
+        }
+    }
+
+    pub fn flush(&mut self) {
+        self.disk.flush();
+    }
+}

@@ -1,5 +1,6 @@
 //! The emulated machines and the interface front ends use to drive them.
 
+pub mod alto;
 pub mod ctl;
 pub mod dandelion;
 pub mod dolphin;
