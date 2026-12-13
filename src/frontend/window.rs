@@ -96,6 +96,8 @@ struct App {
 impl App {
     fn new(cc: &eframe::CreationContext, launch: Launch) -> App {
         style::install(&cc.egui_ctx);
+        // View shortcuts zoom the guest picture, never the entire interface.
+        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         cc.egui_ctx.set_theme(egui::ThemePreference::System);
         let beeps = Arc::new(Mutex::new(Vec::new()));
         let mut app = App {
@@ -191,7 +193,8 @@ impl App {
             self.sessions[s].show();
             return;
         }
-        let s = Session::start(p.id.clone(), p.config.clone());
+        let mut s = Session::start(p.id.clone(), p.config.clone());
+        s.stretch_size = self.library.window_sizes.get(&p.id).copied().map(Into::into);
         if let Some(e) = &s.error {
             self.note(format!("{} cannot start: {e}", s.name()));
         }
@@ -203,6 +206,7 @@ impl App {
     fn power_off(&mut self, id: &str) {
         if let Some(i) = self.session_index(id) {
             let mut s = self.sessions.remove(i);
+            self.remember_window(&s);
             s.power_off();
             self.beeps.lock().unwrap().retain(|b| !Arc::ptr_eq(b, &s.beep));
             if self.active.as_deref() == Some(id) {
@@ -211,8 +215,20 @@ impl App {
         }
     }
 
+    fn remember_window(&mut self, session: &Session) {
+        if let Some(size) = session.stretch_size {
+            let size = [size.x, size.y];
+            if self.library.window_sizes.get(&session.id) != Some(&size) {
+                self.library.window_sizes.insert(session.id.clone(), size);
+                let _ = self.library.save_prefs();
+            }
+        }
+    }
+
     fn open_settings(&mut self, id: &str, page: Page) {
-        if self.settings.as_ref().is_some_and(|s| s.id == id) {
+        if let Some(st) = self.settings.as_mut().filter(|s| s.id == id) {
+            st.page = page;
+            st.raise = true;
             return;
         }
         let Some(i) = self.library.profiles.iter().position(|p| p.id == id) else { return };
@@ -401,6 +417,11 @@ impl App {
                 self.open_settings(&id, Page::General);
             }
             (MenuAction::Configuration, None) => self.tool(ctx, Tool::Settings),
+            (MenuAction::DisplaySettings, None) => {
+                if let Some(id) = self.profile().map(|p| p.id.clone()) {
+                    self.open_settings(&id, Page::Display);
+                }
+            }
             (MenuAction::StorageSettings, Some(i)) => {
                 let id = self.sessions[i].id.clone();
                 self.open_settings(&id, Page::Storage);
@@ -433,6 +454,9 @@ impl App {
             let state = self.menu_state(None);
             let mut picked = None;
             egui::Panel::top("menu").show(root, |ui| picked = super::session::menu_bar(ui, &state));
+            if state.has_machine && ctx.input(|i| i.focused) && self.ask.is_none() && self.new_machine.is_none() && !self.dialog.is_open() {
+                picked = picked.or_else(|| super::session::view_shortcut(&ctx, false));
+            }
             if let Some(a) = picked {
                 self.menu_action(&ctx, a, None);
             }
@@ -731,6 +755,7 @@ impl App {
                 Some(Ask::Remove(id)) if a => self.remove_machine(&id),
                 Some(Ask::Quit) if a => {
                     for mut s in std::mem::take(&mut self.sessions) {
+                        self.remember_window(&s);
                         s.power_off();
                     }
                     self.quitting = true;
@@ -811,6 +836,9 @@ impl eframe::App for App {
             if std::mem::take(&mut self.sessions[i].config_changed) {
                 let (id, cfg) = (self.sessions[i].id.clone(), self.sessions[i].cfg.clone());
                 if let Some(p) = self.library.profiles.iter_mut().find(|p| p.id == id) {
+                    if let Some(st) = self.settings.as_mut().filter(|s| s.id == id) {
+                        st.sync_display(p.config.display, cfg.display);
+                    }
                     p.config = cfg;
                 }
             }
@@ -841,6 +869,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         for mut s in std::mem::take(&mut self.sessions) {
+            self.remember_window(&s);
             s.power_off();
         }
     }

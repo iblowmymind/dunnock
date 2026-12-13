@@ -69,6 +69,8 @@ pub struct Library {
     pub warnings: Vec<String>,
     /// The id selected in the manager when it was last closed.
     pub selected: Option<String>,
+    /// Last normal (windowed) size for each freely resized machine, in points.
+    pub window_sizes: std::collections::BTreeMap<String, [f32; 2]>,
 }
 
 /// A folder name from a machine name: lower case letters, digits and dashes.
@@ -96,7 +98,7 @@ impl Library {
 
     /// Read the library at `root` (missing folders are an empty library).
     pub fn open(root: &Path) -> Library {
-        let mut lib = Library { root: root.to_path_buf(), profiles: Vec::new(), warnings: Vec::new(), selected: None };
+        let mut lib = Library { root: root.to_path_buf(), profiles: Vec::new(), warnings: Vec::new(), selected: None, window_sizes: Default::default() };
         let mut order: Vec<String> = Vec::new();
         if let Ok(t) = std::fs::read_to_string(lib.prefs_path()) {
             for line in t.lines() {
@@ -104,6 +106,15 @@ impl Library {
                 match k.trim() {
                     "order" => order = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
                     "selected" => lib.selected = Some(v.trim().to_string()).filter(|s| !s.is_empty()),
+                    key if key.starts_with("size.") => {
+                        if let Some((w, h)) = v.trim().split_once(',') {
+                            if let (Ok(w), Ok(h)) = (w.parse::<f32>(), h.parse::<f32>()) {
+                                if w.is_finite() && h.is_finite() && w > 0. && h > 0. {
+                                    lib.window_sizes.insert(key[5..].into(), [w, h]);
+                                }
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -142,7 +153,10 @@ impl Library {
     pub fn save_prefs(&self) -> io::Result<()> {
         std::fs::create_dir_all(&self.root)?;
         let order: Vec<&str> = self.profiles.iter().map(|p| p.id.as_str()).collect();
-        let text = format!("# Dunnock manager\n[gui]\norder = {}\nselected = {}\n", order.join(","), self.selected.as_deref().unwrap_or(""));
+        let mut text = format!("# Dunnock manager\n[gui]\norder = {}\nselected = {}\n", order.join(","), self.selected.as_deref().unwrap_or(""));
+        for (id, [width, height]) in &self.window_sizes {
+            text.push_str(&format!("size.{id} = {width},{height}\n"));
+        }
         let tmp = self.prefs_path().with_extension("cfg.tmp");
         std::fs::write(&tmp, text)?;
         std::fs::rename(tmp, self.prefs_path())
@@ -201,6 +215,7 @@ impl Library {
     /// Delete machine `index` and its folder, with everything in it.
     pub fn remove(&mut self, index: usize) -> io::Result<()> {
         let p = self.profiles.remove(index);
+        self.window_sizes.remove(&p.id);
         let dir = p.folder();
         // Only ever a folder of the library.
         if dir.parent() == Some(self.machines_dir().as_path()) {
@@ -266,12 +281,14 @@ mod tests {
         assert_eq!(lib.profiles[b].id, "desk-2");
         lib.reorder(1, 0);
         lib.selected = Some("desk".into());
+        lib.window_sizes.insert("desk".into(), [880., 600.]);
         lib.save_prefs().unwrap();
         let again = Library::open(&root);
         assert!(again.warnings.is_empty(), "{:?}", again.warnings);
         assert_eq!(again.profiles.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["desk-2", "desk"]);
         assert_eq!(again.profiles[0].config.model, Model::Dandelion);
         assert_eq!(again.selected.as_deref(), Some("desk"));
+        assert_eq!(again.window_sizes["desk"], [880., 600.]);
         let mut lib = again;
         let dir = lib.profiles[0].folder();
         lib.remove(0).unwrap();

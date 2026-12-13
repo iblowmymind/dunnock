@@ -411,6 +411,22 @@ pub const MAX_MEMORY_KW: usize = 1792;
 
 const XEROX_EPOCH_OFFSET: i64 = 2_177_452_800;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DisplaySettings {
+    /// Physical pixels per guest pixel in a fixed-size window.
+    pub scale: f32,
+    pub free_stretch: bool,
+    pub preserve_aspect_ratio: bool,
+    pub linear: bool,
+    pub status_bar: bool,
+}
+
+impl Default for DisplaySettings {
+    fn default() -> Self {
+        Self { scale: 1.0, free_stretch: false, preserve_aspect_ratio: true, linear: false, status_bar: true }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     // [machine] (older files: [system])
@@ -460,8 +476,7 @@ pub struct Config {
     pub tod_date_time: DateTime,
 
     // [display]
-    pub display_scale: u32,
-    pub fullscreen_stretch: bool,
+    pub display: DisplaySettings,
     pub slow_phosphor: bool,
 
     // [boot]
@@ -516,8 +531,7 @@ impl Default for Config {
             tod_mode: TodMode::Offset,
             tod_offset: ClockOffset::Y2K,
             tod_date_time: DateTime::new(1979, 12, 10, 0, 0, 0),
-            display_scale: 1,
-            fullscreen_stretch: false,
+            display: DisplaySettings::default(),
             slow_phosphor: false,
             boot: BootDevice::Default,
             daybreak: SysConfig::default(),
@@ -752,10 +766,22 @@ impl Config {
                 self.tod_date_time = DateTime { year: d.year, month: d.month, day: d.day, ..self.tod_date_time };
             }
             ("display", "scale") => {
-                let s: u32 = v.trim_end_matches('x').parse().map_err(|_| bad())?;
-                self.display_scale = s.clamp(1, 4);
+                let scale: f32 = v.trim_end_matches(['x', '×']).parse().map_err(|_| bad())?;
+                if !scale.is_finite() {
+                    return Err(bad());
+                }
+                self.display.scale = scale.clamp(0.5, 5.0);
             }
-            ("display", "fullscreen_stretch") => self.fullscreen_stretch = parse_bool(v).ok_or_else(bad)?,
+            // Older configurations only offered stretching in full screen.
+            ("display", "fullscreen_stretch") => self.display.preserve_aspect_ratio = !parse_bool(v).ok_or_else(bad)?,
+            ("display", "free_stretch") => self.display.free_stretch = parse_bool(v).ok_or_else(bad)?,
+            ("display", "preserve_aspect_ratio") => self.display.preserve_aspect_ratio = parse_bool(v).ok_or_else(bad)?,
+            ("display", "status_bar") => self.display.status_bar = parse_bool(v).ok_or_else(bad)?,
+            ("display", "filter") => self.display.linear = match v.to_ascii_lowercase().as_str() {
+                "nearest" => false,
+                "linear" => true,
+                _ => return Err(bad()),
+            },
             ("display", "slow_phosphor") => self.slow_phosphor = parse_bool(v).ok_or_else(bad)?,
             ("boot", "device") => self.boot = BootDevice::from_key(v).ok_or_else(bad)?,
             ("6085", "eeprom") => self.eeprom = path(v),
@@ -810,8 +836,11 @@ impl Config {
         let _ = writeln!(s, "offset = {}", self.tod_offset);
         let _ = writeln!(s, "date_time = {}", self.tod_date_time);
         let _ = writeln!(s, "\n[display]");
-        let _ = writeln!(s, "scale = {}", self.display_scale);
-        let _ = writeln!(s, "fullscreen_stretch = {}", self.fullscreen_stretch);
+        let _ = writeln!(s, "scale = {}", self.display.scale);
+        let _ = writeln!(s, "free_stretch = {}", self.display.free_stretch);
+        let _ = writeln!(s, "preserve_aspect_ratio = {}", self.display.preserve_aspect_ratio);
+        let _ = writeln!(s, "filter = {}", if self.display.linear { "linear" } else { "nearest" });
+        let _ = writeln!(s, "status_bar = {}", self.display.status_bar);
         let _ = writeln!(s, "slow_phosphor = {}", self.slow_phosphor);
         let _ = writeln!(s, "\n[boot]");
         let _ = writeln!(s, "device = {}", self.boot.key());
@@ -963,6 +992,15 @@ mod tests {
     #[test]
     fn config_round_trips() {
         let mut c = Config::default();
+        c.set("display", "scale", "2x").unwrap();
+        c.set("display", "fullscreen_stretch", "true").unwrap();
+        assert_eq!(c.display.scale, 2.);
+        assert!(!c.display.preserve_aspect_ratio);
+        assert!(c.set("display", "scale", "NaN").is_err());
+        c.set("display", "scale", "1.25").unwrap();
+        c.display.free_stretch = true;
+        c.display.linear = true;
+        c.display.status_bar = false;
         c.model = Model::Daybreak;
         c.host_id = 0x0000_aa00_1234;
         c.net_interface = NetInterface::NetHub;

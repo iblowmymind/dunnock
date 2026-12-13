@@ -13,6 +13,26 @@ use std::time::Duration;
 
 mod instructions;
 
+#[cfg(test)]
+mod display_tests {
+    use super::*;
+
+    #[test]
+    fn display_options_fit_the_narrow_settings_page() {
+        let ctx = egui::Context::default();
+        style::install(&ctx);
+        let mut settings = Settings::new("test".into(), &Config::default(), Page::Display, true, PathBuf::new());
+        for free in [false, true] {
+            settings.edit.display.free_stretch = free;
+            ctx.run_ui(Default::default(), |ui| {
+                ui.set_width(400.);
+                settings.display(ui);
+                assert!(ui.min_size().x <= 401., "{:?}", ui.min_size());
+            }).textures_delta.clear();
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     General,
@@ -78,6 +98,7 @@ pub struct Settings {
     pub id: String,
     pub edit: Config,
     pub page: Page,
+    pub(super) raise: bool,
     /// The machine is running: its type cannot change.
     pub running: bool,
     host_id_text: String,
@@ -96,6 +117,26 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// Reflect menu actions without discarding unrelated edits in the open form.
+    pub(super) fn sync_display(&mut self, old: crate::config::DisplaySettings, new: crate::config::DisplaySettings) {
+        let edit = &mut self.edit.display;
+        if old.scale != new.scale {
+            edit.scale = new.scale;
+        }
+        if old.free_stretch != new.free_stretch {
+            edit.free_stretch = new.free_stretch;
+        }
+        if old.preserve_aspect_ratio != new.preserve_aspect_ratio {
+            edit.preserve_aspect_ratio = new.preserve_aspect_ratio;
+        }
+        if old.linear != new.linear {
+            edit.linear = new.linear;
+        }
+        if old.status_bar != new.status_bar {
+            edit.status_bar = new.status_bar;
+        }
+    }
+
     pub fn new(id: String, cfg: &Config, page: Page, running: bool, disk_dir: PathBuf) -> Settings {
         Settings {
             id,
@@ -103,6 +144,7 @@ impl Settings {
             bad_pages_text: cfg.daybreak.bad_pages().iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", "),
             edit: cfg.clone(),
             page,
+            raise: false,
             running,
             dialog: FileDialog::new(),
             pick: None,
@@ -125,6 +167,10 @@ impl Settings {
 
     fn ui(&mut self, root: &mut egui::Ui) -> Option<Outcome> {
         let ctx = root.ctx().clone();
+        if std::mem::take(&mut self.raise) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
         #[cfg(target_os = "macos")]
         super::macmenu::edit_events(&ctx);
         let mut out = None;
@@ -594,18 +640,26 @@ impl Settings {
     }
 
     fn display(&mut self, ui: &mut egui::Ui) {
+        let display = &mut self.edit.display;
         widgets::card(ui, "Window", |ui| {
             widgets::form(ui, "disp", |ui| {
+                widgets::row(ui, "Sizing", |ui| {
+                    ui.checkbox(&mut display.free_stretch, "Free stretch");
+                    ui.checkbox(&mut display.preserve_aspect_ratio, "Preserve aspect ratio");
+                });
                 widgets::row(ui, "Scale", |ui| {
-                    egui::ComboBox::from_id_salt("scale").selected_text(format!("{}×", self.edit.display_scale)).show_ui(ui, |ui| {
-                        for s in 1..=4 {
-                            ui.selectable_value(&mut self.edit.display_scale, s, format!("{s}×"));
-                        }
+                    ui.add_enabled_ui(!display.free_stretch, |ui| {
+                        super::display::scale_slider(ui, &mut display.scale);
                     });
                 });
+                widgets::row(ui, "Filtering", |ui| {
+                    ui.radio_value(&mut display.linear, false, "Nearest neighbour");
+                    ui.radio_value(&mut display.linear, true, "Linear");
+                });
             });
+            widgets::hint(ui, "Free stretch follows the window size. Whole-number scales always use nearest neighbour.");
+            ui.checkbox(&mut display.status_bar, "Show status bar");
             ui.checkbox(&mut self.edit.slow_phosphor, "Slow phosphor simulation");
-            ui.checkbox(&mut self.edit.fullscreen_stretch, "Stretch the picture in full screen");
         });
     }
 

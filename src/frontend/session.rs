@@ -2,9 +2,11 @@
 //! window. Closing the window hides it while the machine keeps running;
 //! the manager's Show brings it back and Power Off ends the session.
 
+use super::display::{STATUS_HEIGHT, WindowSizing};
+pub use super::display::Zoom;
 use super::settings::Page;
 use super::{style, widgets};
-use crate::config::{BootDevice, Config, DateTime};
+use crate::config::{BootDevice, Config, DateTime, DisplaySettings};
 use crate::frontend::console;
 use crate::input::{Key, MouseButton};
 use crate::machine::daybreak::sysconfig;
@@ -19,9 +21,6 @@ use std::time::{Duration, Instant};
 
 /// On macOS the menu lives in the system menu bar.
 pub const NATIVE_MENU: bool = cfg!(target_os = "macos");
-
-/// The status bar's height in a machine's window.
-const STATUS_BAR_HEIGHT: f32 = 24.0;
 
 /// The in-window menu bar's height (none where the menu is the system's).
 fn menu_bar_height(ctx: &egui::Context) -> f32 {
@@ -131,8 +130,14 @@ pub enum MenuAction {
     Configuration,
     /// The machine's settings, at the Storage page.
     StorageSettings,
+    DisplaySettings,
     FullScreen,
-    Scale(u32),
+    Zoom(Zoom),
+    Scale(u8),
+    FreeStretch,
+    PreserveAspect,
+    Linear(bool),
+    StatusBar,
     Screenshot,
     ShowManager,
     NewMachine,
@@ -199,8 +204,9 @@ pub struct Session {
     captured: bool,
     mods: egui::Modifiers,
     fullscreen: bool,
-    /// The display size the window was last fitted to.
-    fitted: Option<(usize, usize, u32)>,
+    sizing: WindowSizing,
+    pub(super) stretch_size: Option<egui::Vec2>,
+    sampling: egui::TextureOptions,
     dialog: FileDialog,
     pick: Option<Pick>,
     confirm: Option<(String, Confirm)>,
@@ -209,8 +215,6 @@ pub struct Session {
     raise: bool,
     /// The picture a screenshot dialog is open for.
     shot: Option<Vec<u8>>,
-    /// The menu bar's height, for sizing the window to the picture.
-    menu_height: f32,
 }
 
 impl Session {
@@ -254,14 +258,15 @@ impl Session {
             captured: false,
             mods: egui::Modifiers::NONE,
             fullscreen: false,
-            fitted: None,
+            sizing: WindowSizing::default(),
+            stretch_size: None,
+            sampling: egui::TextureOptions::NEAREST,
             dialog: FileDialog::new(),
             pick: None,
             confirm: None,
             keyboard_open: false,
             raise: true,
             shot: None,
-            menu_height: if NATIVE_MENU { 0.0 } else { 24.0 },
         };
         s.power_on();
         s
@@ -297,7 +302,6 @@ impl Session {
         }
         self.wake_runner();
         self.last_frame = u64::MAX;
-        self.fitted = None;
         self.mp = None;
         self.texture = None;
         self.phosphor.clear();
@@ -359,7 +363,6 @@ impl Session {
     pub fn apply_settings(&mut self, cfg: Config) -> bool {
         let restart = super::settings::needs_restart(&self.cfg, &cfg);
         let floppy_changed = cfg.floppy != self.cfg.floppy;
-        self.fitted = None;
         if self.cfg.throttle != cfg.throttle {
             let mut g = self.core.lock();
             g.throttle = cfg.throttle;
@@ -456,7 +459,7 @@ impl Session {
             src.iter().map(|&px| egui::Color32::from_rgb((px >> 16) as u8, (px >> 8) as u8, px as u8)).collect()
         };
         let img = egui::ColorImage::new([w, rows.len()], pixels);
-        let options = egui::TextureOptions::NEAREST;
+        let options = self.sampling;
         match &mut self.texture {
             Some(t) if rows.len() < h => t.set_partial([0, rows.start], img, options),
             Some(t) => t.set(img, options),
@@ -465,10 +468,9 @@ impl Session {
     }
 
     /// The window's size for the picture at the configured scale.
-    fn fit_size(&self) -> egui::Vec2 {
-        let [w, h] = self.texture.as_ref().map(|t| t.size()).unwrap_or([1024, 808]);
-        let s = self.cfg.display_scale.max(1) as f32;
-        egui::vec2(w as f32 * s, h as f32 * s + self.menu_height + STATUS_BAR_HEIGHT)
+    fn fit_size(&self, ctx: &egui::Context) -> egui::Vec2 {
+        let raster = self.texture.as_ref().map(|t| t.size_vec2()).unwrap_or(egui::vec2(1024., 808.));
+        self.cfg.display.window_size(raster, ctx.pixels_per_point(), menu_bar_height(ctx))
     }
 
     /// Draw the machine's window, if it is open.
@@ -480,13 +482,11 @@ impl Session {
         if self.texture.is_none() {
             self.begin_frame(ctx, false);
         }
-        self.menu_height = menu_bar_height(ctx);
         let vid = egui::ViewportId::from_hash_of(("machine", &self.id));
         let title = format!("{} – Dunnock", self.name());
-        let builder = egui::ViewportBuilder::default()
-            .with_title(title)
-            .with_inner_size(self.fit_size())
-            .with_min_inner_size([480.0, 360.0]);
+        let free = self.cfg.display.free_stretch;
+        let opening = self.stretch_size.filter(|_| free).unwrap_or_else(|| self.fit_size(ctx));
+        let builder = self.sizing.builder(opening, free).with_title(title);
         ctx.show_viewport_immediate(vid, builder, |root, _| self.window(root));
     }
 
@@ -503,11 +503,31 @@ impl Session {
                 self.set_capture(&ctx, false);
             }
             self.visible = false;
+            self.sizing = WindowSizing::default();
+            self.fullscreen = false;
+            self.focused = false;
             return;
         }
         self.focused = ctx.input(|i| i.focused);
+        let (fullscreen, expanded) = ctx.input(|i| {
+            let v = i.viewport();
+            let fullscreen = v.fullscreen == Some(true);
+            let expanded = self.sizing.expanded(v);
+            if self.cfg.display.free_stretch && !expanded && v.minimized != Some(true) {
+                if let Some(rect) = v.inner_rect.filter(|r| r.is_positive()) {
+                    self.stretch_size = Some(rect.size());
+                }
+            }
+            (fullscreen, expanded)
+        });
+        self.fullscreen = fullscreen;
         #[cfg(target_os = "macos")]
         super::macmenu::edit_events(&ctx);
+        if self.focused && !NATIVE_MENU && self.confirm.is_none() && !self.dialog.is_open() {
+            if let Some(action) = view_shortcut(&ctx, self.captured) {
+                self.act(&ctx, action);
+            }
+        }
         self.input(&ctx);
         self.dialog.update(&ctx);
         if let Some(path) = self.dialog.take_picked() {
@@ -516,40 +536,32 @@ impl Session {
             }
         }
 
-        if !self.fullscreen {
-            if !NATIVE_MENU {
-                egui::Panel::top("menu").show(root, |ui| self.menu_bar(ui, &ctx));
-            }
-            egui::Panel::bottom("status").exact_size(STATUS_BAR_HEIGHT).show(root, |ui| self.status_bar(ui));
-            // Fit the window to the picture whenever its size or the
-            // scale changes (the guest can switch display sizes).
-            if let Some(tex) = &self.texture {
-                let [w, h] = tex.size();
-                let key = (w, h, self.cfg.display_scale);
-                if self.fitted != Some(key) {
-                    if self.fitted.is_some() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(self.fit_size()));
-                    }
-                    self.fitted = Some(key);
-                }
-            }
+        if !NATIVE_MENU {
+            egui::Panel::top("menu").exact_size(menu_bar_height(&ctx)).show(root, |ui| self.menu_bar(ui, &ctx));
         }
+        let display = self.cfg.display;
+        if display.status_bar {
+            egui::Panel::bottom("status").exact_size(STATUS_HEIGHT).show(root, |ui| self.status_bar(ui));
+        }
+        self.sizing.resize(&ctx, self.fit_size(&ctx), display.free_stretch, expanded);
 
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(egui::Color32::BLACK)).show(root, |ui| {
-            let avail = ui.available_size();
-            if let (Some(tex), None) = (&self.texture, &self.error) {
-                let ts = tex.size_vec2();
-                let size = if self.fullscreen && self.cfg.fullscreen_stretch {
-                    avail
-                } else {
-                    let s = (avail.x / ts.x).min(avail.y / ts.y);
-                    // Whole-number scaling, up to the configured scale (a
-                    // window a pixel or two short still gets it).
-                    let want = self.cfg.display_scale.max(1) as f32;
-                    let s = if self.fullscreen || s < 1.0 { s } else if s + 0.02 >= want { want } else { s.floor().max(1.0) };
-                    ts * s
-                };
-                let resp = ui.centered_and_justified(|ui| ui.add(egui::Image::new((tex.id(), size)).sense(egui::Sense::click()))).inner;
+            if let (Some(tex), None) = (&mut self.texture, &self.error) {
+                let (rect, sampling) = display.picture(ui.max_rect(), tex.size_vec2(), ctx.pixels_per_point(), expanded);
+                if self.sampling != sampling {
+                    // Texture options travel with an upload. Re-send one cached
+                    // pixel so a paused machine also switches filters immediately.
+                    let color = if self.cfg.slow_phosphor {
+                        egui::Color32::from_gray(self.phosphor[0] as u8)
+                    } else {
+                        let px = self.pixels[0];
+                        egui::Color32::from_rgb((px >> 16) as u8, (px >> 8) as u8, px as u8)
+                    };
+                    tex.set_partial([0, 0], egui::ColorImage::filled([1, 1], color), sampling);
+                    self.sampling = sampling;
+                }
+                ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)), egui::Color32::WHITE);
+                let resp = ui.interact(rect, ui.scope_id().with("picture"), egui::Sense::click());
                 if resp.clicked() && !self.captured && self.running {
                     self.set_capture(&ctx, true);
                 }
@@ -580,10 +592,6 @@ impl Session {
         }
         if self.keyboard_open {
             super::keyboard::window(&ctx, &mut self.keyboard_open, self.cfg.model);
-        }
-        if self.fullscreen && !self.captured && ctx.input(|i| i.key_pressed(egui::Key::F11)) {
-            self.fullscreen = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }
     }
 
@@ -701,7 +709,7 @@ impl Session {
             hard_disk: self.cfg.hard_disk.as_ref().map(|p| file_name(p)),
             write_protect: self.cfg.floppy_write_protect,
             fullscreen: self.fullscreen,
-            scale: self.cfg.display_scale,
+            display: self.cfg.display,
             scanner: (self.has_scanner()).then(|| crate::scan::page().map(|p| p.name)),
         }
     }
@@ -712,6 +720,7 @@ impl Session {
 
     /// Carry out a menu command.
     pub(crate) fn act(&mut self, ctx: &egui::Context, a: MenuAction) {
+        let old_display = self.cfg.display;
         match a {
             MenuAction::StartStop => self.set_running(!self.running),
             MenuAction::Reset => self.power_on(),
@@ -743,14 +752,24 @@ impl Session {
             }
             MenuAction::Configuration => self.requests.push(Request::Settings(Page::General)),
             MenuAction::StorageSettings => self.requests.push(Request::Settings(Page::Storage)),
+            MenuAction::DisplaySettings => self.requests.push(Request::Settings(Page::Display)),
             MenuAction::FullScreen => {
-                self.fullscreen = !self.fullscreen;
-                ctx.send_viewport_cmd_to(egui::ViewportId::from_hash_of(("machine", &self.id)), egui::ViewportCommand::Fullscreen(self.fullscreen));
+                if !self.visible {
+                    self.show();
+                }
+                let id = egui::ViewportId::from_hash_of(("machine", &self.id));
+                ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Fullscreen(!self.fullscreen));
             }
-            MenuAction::Scale(s) => {
-                self.cfg.display_scale = s;
-                self.save_config();
+            MenuAction::Zoom(direction) => self.cfg.display.zoom(direction),
+            MenuAction::Scale(scale) => {
+                if !old_display.free_stretch {
+                    self.cfg.display.scale = f32::from(scale);
+                }
             }
+            MenuAction::FreeStretch => self.cfg.display.free_stretch = !old_display.free_stretch,
+            MenuAction::PreserveAspect => self.cfg.display.preserve_aspect_ratio = !old_display.preserve_aspect_ratio,
+            MenuAction::Linear(linear) => self.cfg.display.linear = linear,
+            MenuAction::StatusBar => self.cfg.display.status_bar = !old_display.status_bar,
             MenuAction::Screenshot => self.open(Pick::Screenshot),
             MenuAction::ShowManager => self.requests.push(Request::ShowManager),
             MenuAction::NewMachine => self.requests.push(Request::NewMachine),
@@ -764,6 +783,9 @@ impl Session {
                 crate::scan::place(None);
                 self.note("Scanner glass cleared");
             }
+        }
+        if self.cfg.display != old_display {
+            self.save_config();
         }
     }
 
@@ -870,7 +892,7 @@ pub(crate) struct MenuState {
     pub hard_disk: Option<String>,
     pub write_protect: bool,
     pub fullscreen: bool,
-    pub scale: u32,
+    pub display: DisplaySettings,
     /// With an SPO fitted: the page on the scanner glass, if any.
     pub scanner: Option<Option<String>>,
 }
@@ -889,9 +911,45 @@ impl MenuState {
             hard_disk: None,
             write_protect: false,
             fullscreen: false,
-            scale: 1,
+            display: DisplaySettings::default(),
             scanner: None,
         }
+    }
+}
+
+pub(super) fn view_shortcut(ctx: &egui::Context, captured: bool) -> Option<MenuAction> {
+    use egui::{Key, Modifiers};
+    if captured {
+        return None;
+    }
+    ctx.input_mut(|i| {
+        for (mods, key, action) in [
+            (Modifiers::NONE, Key::F11, MenuAction::FullScreen),
+            (Modifiers::COMMAND, Key::Num0, MenuAction::Zoom(Zoom::Actual)),
+            (Modifiers::COMMAND, Key::Equals, MenuAction::Zoom(Zoom::In)),
+            (Modifiers::COMMAND, Key::Plus, MenuAction::Zoom(Zoom::In)),
+            (Modifiers::COMMAND, Key::Minus, MenuAction::Zoom(Zoom::Out)),
+            (Modifiers::COMMAND | Modifiers::SHIFT, Key::B, MenuAction::StatusBar),
+        ] {
+            if i.consume_key(mods, key) {
+                return Some(action);
+            }
+        }
+        None
+    })
+}
+
+/// Check marks shared with the native View menu.
+impl MenuState {
+    pub(crate) fn view_checks(&self) -> [(MenuAction, &'static str, bool); 5] {
+        let d = self.display;
+        [
+            (MenuAction::FreeStretch, "Free Stretch", d.free_stretch),
+            (MenuAction::PreserveAspect, "Preserve Aspect Ratio", d.preserve_aspect_ratio),
+            (MenuAction::Linear(false), "Nearest-Neighbour Filtering", !d.linear),
+            (MenuAction::Linear(true), "Linear Filtering", d.linear),
+            (MenuAction::StatusBar, "Status Bar", d.status_bar),
+        ]
     }
 }
 
@@ -900,7 +958,13 @@ impl MenuState {
 pub(crate) fn menu_bar(ui: &mut egui::Ui, st: &MenuState) -> Option<MenuAction> {
     let chosen = std::cell::Cell::new(None);
     let pick = |ui: &mut egui::Ui, text: &str, enabled: bool, a: MenuAction| {
-        if ui.add_enabled(enabled, egui::Button::new(text)).clicked() {
+        let shortcut = match a {
+            MenuAction::Zoom(Zoom::Actual) => "Ctrl+0",
+            MenuAction::Zoom(Zoom::In) => "Ctrl+=",
+            MenuAction::Zoom(Zoom::Out) => "Ctrl+−",
+            _ => "",
+        };
+        if ui.add_enabled(enabled, egui::Button::new(text).shortcut_text(shortcut)).clicked() {
             chosen.set(Some(a));
             ui.close();
         }
@@ -983,21 +1047,38 @@ pub(crate) fn menu_bar(ui: &mut egui::Ui, st: &MenuState) -> Option<MenuAction> 
         });
         ui.menu_button("View", |ui| {
             ui.spacing_mut().item_spacing.y = 2.;
-            ui.add_enabled_ui(on, |ui| {
-                for s in 1..=4 {
-                    if ui.radio(on && st.scale == s, format!("{s}×")).clicked() {
-                        chosen.set(Some(MenuAction::Scale(s)));
-                        ui.close();
+            let fixed = on && !st.display.free_stretch;
+            pick(ui, "Actual Size", fixed, MenuAction::Zoom(Zoom::Actual));
+            pick(ui, "Zoom In", fixed, MenuAction::Zoom(Zoom::In));
+            pick(ui, "Zoom Out", fixed, MenuAction::Zoom(Zoom::Out));
+            ui.add_enabled_ui(fixed, |ui| {
+                ui.menu_button("Scale", |ui| {
+                    for s in 1..=4 {
+                        if ui.radio(fixed && st.display.scale == f32::from(s), format!("{s}×")).clicked() {
+                            chosen.set(Some(MenuAction::Scale(s)));
+                            ui.close();
+                        }
                     }
-                }
+                });
             });
+            for (action, label, checked) in st.view_checks() {
+                if matches!(action, MenuAction::Linear(false) | MenuAction::StatusBar) {
+                    ui.separator();
+                }
+                let mut value = on && checked;
+                if ui.add_enabled(on, egui::Checkbox::new(&mut value, label)).clicked() {
+                    chosen.set(Some(action));
+                    ui.close();
+                }
+            }
             ui.separator();
-            let mut fs = st.fullscreen;
-            if ui.add_enabled(on, egui::Checkbox::new(&mut fs, "Full Screen")).clicked() {
+            let label = if st.fullscreen { "Exit Full Screen" } else { "Enter Full Screen" };
+            if ui.add_enabled(on, egui::Button::new(label).shortcut_text("F11")).clicked() {
                 chosen.set(Some(MenuAction::FullScreen));
                 ui.close();
             }
             pick(ui, "Save Screenshot…", on, MenuAction::Screenshot);
+            pick(ui, "Display Settings…", st.selected, MenuAction::DisplaySettings);
         });
         ui.menu_button("Help", |ui| {
             ui.spacing_mut().item_spacing.y = 2.;
@@ -1053,6 +1134,91 @@ fn map_key(k: egui::Key) -> Option<Key> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn view_menu_and_display_settings_share_a_saved_profile() {
+        let ctx = egui::Context::default();
+        let path = std::env::temp_dir().join(format!("dunnock-display-{}.cfg", std::process::id()));
+        let cfg = Config { path: Some(path.clone()), ..Default::default() };
+        let mut session = Session::start("menu-test".into(), cfg);
+        session.set_running(false);
+        session.act(&ctx, MenuAction::Scale(3));
+        session.act(&ctx, MenuAction::Linear(true));
+        session.act(&ctx, MenuAction::FreeStretch);
+        session.act(&ctx, MenuAction::StatusBar);
+        let (mut saved, warnings) = Config::load(&path);
+        std::fs::remove_file(path).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(saved.display.scale, 3.);
+        assert!(saved.display.linear && saved.display.free_stretch && !saved.display.status_bar);
+        assert_eq!(session.menu_state().display, saved.display);
+        saved.display.linear = false;
+        saved.display.free_stretch = false;
+        saved.display.scale = 1.25;
+        let options = saved.display;
+        assert!(!session.apply_settings(saved));
+        assert_eq!(session.menu_state().display, options);
+    }
+
+    #[test]
+    fn window_paints_the_guest_at_physical_scale_and_tracks_native_fullscreen() {
+        use egui::{pos2, vec2, Rect, TextureOptions, ViewportCommand};
+        let ctx = egui::Context::default();
+        style::install(&ctx);
+        let mut session = Session::start("display-test".into(), Config::default());
+        session.set_running(false);
+        session.begin_frame(&ctx, false);
+        let texture = session.texture.as_ref().unwrap();
+        let id = texture.id();
+        let raster = texture.size_vec2();
+        session.cfg.display.linear = true;
+        let draw = |session: &mut Session, dpi, size, fullscreen| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), size)),
+                ..Default::default()
+            };
+            let viewport = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+            viewport.native_pixels_per_point = Some(dpi);
+            viewport.fullscreen = Some(fullscreen);
+            let mut output = ctx.run_ui(input, |ui| session.window(ui));
+            let image = output.shapes.iter().find(|s| s.shape.texture_id() == id).unwrap();
+            let rect = image.shape.visual_bounding_rect();
+            let clip = image.clip_rect;
+            let commands = output.viewport_output[&egui::ViewportId::ROOT].commands.clone();
+            output.textures_delta.clear();
+            assert_eq!(session.fullscreen, fullscreen);
+            (rect, clip, commands)
+        };
+        let menu = menu_bar_height(&ctx);
+        for dpi in [1., 1.25, 2.] {
+            for scale in [0.5, 1., 1.25, 1.5, 2., 3., 4., 5.] {
+                session.cfg.display.scale = scale;
+                let size = session.cfg.display.window_size(raster, dpi, menu);
+                let (picture, clip, _) = draw(&mut session, dpi, size, false);
+                assert!((picture.size() * dpi - (raster * scale).round()).abs().max_elem() < 0.1);
+                assert!(clip.expand(1.0 / dpi).contains_rect(picture), "{clip:?} clips {picture:?}");
+                assert_eq!(session.sampling == TextureOptions::NEAREST, scale.fract() == 0.);
+            }
+        }
+        session.cfg.display.scale = 2.;
+        session.cfg.display.status_bar = false;
+        session.cfg.display.preserve_aspect_ratio = false;
+        let size = vec2(983., 721.);
+        let (picture, _, commands) = draw(&mut session, 1., size, true);
+        assert_eq!(picture.size(), size - vec2(0., menu));
+        assert!(commands.iter().all(|c| !matches!(c, ViewportCommand::InnerSize(_))));
+        let fixed = session.cfg.display.window_size(raster, 1., menu);
+        let (_, _, commands) = draw(&mut session, 1., fixed, false);
+        assert!(commands.contains(&ViewportCommand::InnerSize(fixed)));
+        session.cfg.display.free_stretch = true;
+        let (picture, _, commands) = draw(&mut session, 1., size, false);
+        assert_eq!(picture.size(), size - vec2(0., menu));
+        assert!(commands.contains(&ViewportCommand::Resizable(true)));
+        session.cfg.display.preserve_aspect_ratio = true;
+        let (picture, _, _) = draw(&mut session, 1., size, false);
+        assert!((picture.aspect_ratio() - raster.x / raster.y).abs() < 0.003);
+        assert!((picture.center().x - size.x / 2.).abs() <= 0.5);
+    }
 
     #[test]
     fn runner_progresses_during_a_frame_and_parks_on_pause() {

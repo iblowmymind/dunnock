@@ -4,7 +4,7 @@
 //! Window menus a Mac application has.
 
 pub(crate) use super::session::MenuState;
-use super::session::MenuAction;
+use super::session::{MenuAction, Zoom};
 use crate::config::BootDevice;
 use crate::machine::Model;
 use eframe::egui;
@@ -91,8 +91,12 @@ pub struct NativeMenu {
     machine_items: Vec<MenuItem>,
     boot_menu: Submenu,
     boot: Vec<(BootDevice, CheckMenuItem)>,
-    scales: Vec<(u32, CheckMenuItem)>,
-    fullscreen: CheckMenuItem,
+    zoom: [MenuItem; 3],
+    scale_menu: Submenu,
+    scales: Vec<(u8, CheckMenuItem)>,
+    view_checks: Vec<CheckMenuItem>,
+    display: MenuItem,
+    fullscreen: MenuItem,
     /// The Storage menu, rebuilt whenever the drives or their media change.
     storage: Submenu,
     state: Option<MenuState>,
@@ -145,7 +149,7 @@ impl NativeMenu {
         // machine's window is in front.
         let new_machine = item(&mut actions, "New Machine…", MenuAction::NewMachine, cmd(Code::KeyN));
         let import = item(&mut actions, "Import Configuration…", MenuAction::Import, None);
-        let manager = item(&mut actions, "Show Manager", MenuAction::ShowManager, cmd(Code::Digit0));
+        let manager = item(&mut actions, "Show Manager", MenuAction::ShowManager, cmd_with(Modifiers::SHIFT, Code::Digit0));
         let file = Submenu::with_items("File", true, &[&new_machine, &import, &P::separator(), &manager]).ok()?;
         menu.append(&file).ok()?;
         let start = item(&mut actions, "Start", MenuAction::Start, None);
@@ -186,16 +190,37 @@ impl NativeMenu {
 
         // View.
         let view = Submenu::new("View", true);
+        let zoom = [
+            item(&mut actions, "Actual Size", MenuAction::Zoom(Zoom::Actual), cmd(Code::Digit0)),
+            item(&mut actions, "Zoom In", MenuAction::Zoom(Zoom::In), cmd(Code::Equal)),
+            item(&mut actions, "Zoom Out", MenuAction::Zoom(Zoom::Out), cmd(Code::Minus)),
+        ];
+        for entry in &zoom {
+            view.append(entry).ok()?;
+        }
+        let scale_menu = Submenu::new("Scale", true);
         let mut scales = Vec::new();
         for s in 1..=4 {
             let c = check(&mut actions, &format!("{s}×"), MenuAction::Scale(s), None);
-            view.append(&c).ok()?;
+            scale_menu.append(&c).ok()?;
             scales.push((s, c));
         }
+        view.append(&scale_menu).ok()?;
+        let mut view_checks = Vec::new();
+        for (action, label, _) in MenuState::idle(None).view_checks() {
+            if matches!(action, MenuAction::Linear(false) | MenuAction::StatusBar) {
+                view.append(&P::separator()).ok()?;
+            }
+            let shortcut = if action == MenuAction::StatusBar { cmd_with(Modifiers::SHIFT, Code::KeyB) } else { None };
+            let entry = check(&mut actions, label, action, shortcut);
+            view.append(&entry).ok()?;
+            view_checks.push(entry);
+        }
         view.append(&P::separator()).ok()?;
-        let fullscreen = check(&mut actions, "Full Screen", MenuAction::FullScreen, cmd_with(Modifiers::CONTROL, Code::KeyF));
+        let fullscreen = item(&mut actions, "Enter Full Screen", MenuAction::FullScreen, cmd_with(Modifiers::CONTROL, Code::KeyF));
         let shot = item(&mut actions, "Save Screenshot…", MenuAction::Screenshot, None);
-        view.append_items(&[&fullscreen, &shot]).ok()?;
+        let display = item(&mut actions, "Display Settings…", MenuAction::DisplaySettings, None);
+        view.append_items(&[&fullscreen, &shot, &display]).ok()?;
         menu.append(&view).ok()?;
 
         let window = Submenu::with_items("Window", true, &[&P::minimize(None), &P::maximize(None), &P::separator(), &P::close_window(None)]).ok()?;
@@ -234,7 +259,11 @@ impl NativeMenu {
             machine_items: vec![reset, power_off, shot, keyboard_item],
             boot_menu,
             boot,
+            zoom,
+            scale_menu,
             scales,
+            view_checks,
+            display,
             fullscreen,
             storage,
             state: None,
@@ -261,12 +290,21 @@ impl NativeMenu {
             c.set_checked(m && *b == s.boot);
             c.set_enabled(m && (s.model == Model::Dandelion || !b.dandelion_only()));
         }
-        for (n, c) in &self.scales {
-            c.set_enabled(m);
-            c.set_checked(m && *n == s.scale);
+        let fixed = m && !s.display.free_stretch;
+        for entry in &self.zoom {
+            entry.set_enabled(fixed);
         }
+        self.scale_menu.set_enabled(fixed);
+        for (n, c) in &self.scales {
+            c.set_checked(fixed && f32::from(*n) == s.display.scale);
+        }
+        for (entry, (_, _, checked)) in self.view_checks.iter().zip(s.view_checks()) {
+            entry.set_enabled(m);
+            entry.set_checked(m && checked);
+        }
+        self.display.set_enabled(s.selected);
         self.fullscreen.set_enabled(m);
-        self.fullscreen.set_checked(s.fullscreen);
+        self.fullscreen.set_text(if s.fullscreen { "Exit Full Screen" } else { "Enter Full Screen" });
         if self.state.as_ref().map(storage_key) != Some(storage_key(&s)) {
             self.build_storage(&s);
         }
