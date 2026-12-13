@@ -241,13 +241,22 @@ Single settings can also be given for one run, such as
   user World` in Iago (not formatted before, no password, VM 16000 pages)
   formats and verifies the disk, writes the microcode, germ and boot files
   from Cyan, and boots the new Cedar volume, which then brings over the
-  release (`BringOver`) from Cyan by FTP. The original kit completed
-  BringOver. With the PARC mirror a fresh Q2040 passed both verification
-  passes and booted the new volume. If Ivy is empty, decline the personal
-  profile. BringOver completed BootEssentials, TiogaFonts and PressFonts,
-  then fetched `[Fonts]<CedarFonts>Top>FontMetrics.df`.
+  release (`BringOver`) from Cyan by FTP. If Ivy is empty, decline the
+  personal profile. On a fresh Q2040 the PARC mirror supplied BootEssentials,
+  TiogaFonts, PressFonts and FontMetrics. Cedar continued past the missing
+  `XC1-2-2-Fonts.df` and opened Viewers.
 
   ![The new Cedar volume bringing over its fonts from Cyan](img/8010-cedar61-netboot-install.png)
+
+  Wait for CommandTool to finish running the startup commands. The default
+  profile looks for Clock in `[Cedar]<Cedar6.1>Top>`, but the archive has
+  it in `[Cedar]<CedarChest6.1>Top>`. After `Clock not found`, BootTool
+  still runs. Left-click **Boot** in the top bar, then **Cedar** to boot
+  the installed volume. If the display stays white at MP 0861 (Pup address
+  lookup), power off and start from **Rigid disk** (`--boot rigid`). A cold
+  boot of the new Q2040 reached login and authenticated with Grapevine.
+  Decline the personal profile again if Ivy is empty. When the CommandTool
+  prompt returns, enter `Checkpoint`. Use **Rigid disk** for future starts.
 
 ## Logging
 

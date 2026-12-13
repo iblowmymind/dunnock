@@ -212,8 +212,10 @@ pub(super) const CATEGORIES: &[Category] = &[
                 and decline automatic initialization. In Iago enter set p before each line — Cedar Cyan \
                 Cyan, User Ivy Ivy, Fonts $ Cyan. Verify with list p. Run create u, answer N twice and \
                 accept 16000 pages. Y erases RD0. After the restart, answer No to a personal profile if \
-                Ivy is empty. BringOver fetched TiogaFonts, PressFonts and FontMetrics from the mirror. \
-                The archive lacks XC1-2-2-Fonts.df.",
+                Ivy is empty. Let BringOver finish. Cedar continues past the missing XC1-2-2-Fonts.df \
+                and Clock warnings. Wait for BootTool to run, then click Boot and Cedar in the top bar. \
+                If MP stays at 0861, power off and start from Rigid disk. Log in, decline the personal \
+                profile again and run Checkpoint in CommandTool. Use Rigid disk for subsequent boots.",
             )
                 .network("8010-cedar61"),
             release(
