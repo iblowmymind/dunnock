@@ -90,8 +90,6 @@ pub struct Cpu {
     rdram_pending: Option<u16>,
     /// WRTRAM issued in the previous cycle: (address, high half).
     wrtram_pending: Option<(u16, u16)>,
-    /// SWMODE issued in the previous cycle.
-    swmode_pending: bool,
 
     mem_ref: MemRef,
     pub mem: Vec<u16>,
@@ -104,6 +102,8 @@ pub struct Cpu {
     /// Debug: memory addresses whose writes are logged into `watch_log`.
     pub watch: Vec<u32>,
     pub watch_log: Vec<String>,
+    /// Log every write by a disk task between these cycles (debug).
+    pub wwin: (u64, u64),
     trace_pos: usize,
     pub dev: Devices,
 }
@@ -142,7 +142,6 @@ impl Cpu {
             cram_addr: 0,
             rdram_pending: None,
             wrtram_pending: None,
-            swmode_pending: false,
             mem_ref: MemRef::default(),
             mem: vec![0; mem_words.clamp(65536, 4 * 65536)],
             bank: [0; 16],
@@ -150,6 +149,7 @@ impl Cpu {
             trace: vec![(0, 0, 0); 64],
             watch: Vec::new(),
             watch_log: Vec::new(),
+            wwin: (0, 0),
             trace_pos: 0,
             dev,
         };
@@ -173,7 +173,6 @@ impl Cpu {
         self.mir_task = 0;
         self.rdram_pending = None;
         self.wrtram_pending = None;
-        self.swmode_pending = false;
         self.mem_ref = MemRef::default();
         self.dev.reset();
     }
@@ -228,8 +227,13 @@ impl Cpu {
             self.dev.io_write(a, v, self.cycle);
             return;
         }
+        if self.cycle >= self.wwin.0 && self.cycle < self.wwin.1 && self.watch_log.len() < 4000 {
+            self.watch_log.push(format!("W cyc {} t{} u{:o} [{:o}] {:o}", self.cycle, self.mir_task, self.mir_addr.1, p, v));
+        }
         if !self.watch.is_empty() && self.watch.contains(&p) && self.mem[p as usize] != v && self.watch_log.len() < 400 {
-            self.watch_log.push(format!("cyc {} task {} upc {:o} pc {:o} [{:o}] {:o} -> {:o}", self.cycle, self.mir_task, self.mir_addr.1, self.r[6], p, self.mem[p as usize], v));
+            let k = self.mem[0o521] as usize;
+            let dcb: Vec<String> = (0..10).map(|i| format!("{:o}", self.mem[(k + i) & 0xffff])).collect();
+            self.watch_log.push(format!("cyc {} task {} upc {:o} pc {:o} [{:o}] {:o} -> {:o} kblk {:o}: {}", self.cycle, self.mir_task, self.mir_addr.1, self.r[6], p, self.mem[p as usize], v, k, dcb.join(" ")));
         }
         self.mem[p as usize] = v;
     }
@@ -479,10 +483,11 @@ impl Cpu {
 
         // Next address for the task whose instruction was fetched.
         let mut na = (fetch_addr.0, (next.next | modv) & 0o1777);
-        if self.swmode_pending {
+        // SWMODE acts like an address modifier: it picks the bank of the
+        // instruction after the one already fetched (section 8.3).
+        if swmode {
             na.0 = self.swmode_target(fetch_addr.0, na.1);
         }
-        self.swmode_pending = swmode;
         self.mpc[fetch_task as usize] = na;
 
         if mi.f1 == 2 {
@@ -549,7 +554,7 @@ impl Cpu {
         let word = if a & 0o4000 != 0 {
             self.rom_raw[next_addr as usize & 0o1777] ^ STORED_INVERT
         } else {
-            let b = ((a >> 12) & 3) as usize;
+            let b = if self.ram_cfg == RamConfig::Ram3K { ((a >> 12) & 3) as usize } else { 0 };
             let i = b * 1024 + (a & 0o1777) as usize;
             self.ram.get(i).copied().unwrap_or(0xffff_ffff)
         };
@@ -560,7 +565,7 @@ impl Cpu {
         if a & 0o4000 != 0 {
             return;
         }
-        let b = ((a >> 12) & 3) as usize;
+        let b = if self.ram_cfg == RamConfig::Ram3K { ((a >> 12) & 3) as usize } else { 0 };
         let i = b * 1024 + (a & 0o1777) as usize;
         if let Some(w) = self.ram.get_mut(i) {
             *w = (hi as u32) << 16 | lo as u32;

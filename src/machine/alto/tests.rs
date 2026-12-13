@@ -15,12 +15,24 @@ fn alto_session() {
     }
     cfg.hard_disk = std::env::var_os("ALDISK").map(Into::into);
     let mut a = super::system::Alto::new(&cfg).unwrap();
+    if let Some(c) = std::env::var("ALRUNTO").ok().and_then(|s| s.parse::<u64>().ok()) {
+        while a.cpu.cycle < c {
+            a.cpu.step();
+        }
+        a.sync_time();
+    }
     if let Ok(t) = std::env::var("ALUTRACE") {
         let v: Vec<&str> = t.split_whitespace().collect();
         utrace(&mut a, v[0].parse().unwrap_or(1000), u32::from_str_radix(v.get(1).unwrap_or(&"177777"), 8).unwrap_or(0o177777));
     }
     if let Ok(w) = std::env::var("ALWATCH") {
         a.cpu.watch = w.split_whitespace().filter_map(|x| u32::from_str_radix(x, 8).ok()).collect();
+    }
+    if let Ok(w) = std::env::var("ALWWIN") {
+        let v: Vec<u64> = w.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+        if v.len() == 2 {
+            a.cpu.wwin = (v[0], v[1]);
+        }
     }
     let dir: std::path::PathBuf = std::env::var_os("ALCTL").map(Into::into).unwrap_or("/tmp/alctl".into());
     let secs: u64 = std::env::var("ALSECS").ok().and_then(|s| s.parse().ok()).unwrap_or(3600);
@@ -85,10 +97,44 @@ fn alto_session() {
             let k = utrace(a, n, mask);
             Some(format!("{k} microinstructions to alutrace.txt"))
         }
+        "nz" => {
+            // nz ADDR COUNT (octal): nonzero words in a range.
+            let v: Vec<usize> = arg.split_whitespace().filter_map(|x| usize::from_str_radix(x, 8).ok()).collect();
+            let (a0, n) = (v.first().copied().unwrap_or(0), v.get(1).copied().unwrap_or(8));
+            let m = &a.cpu.mem;
+            let out: Vec<String> = (a0..a0 + n).filter(|&i| m[i] != 0).take(60).map(|i| format!("{:o}={:o}", i, m[i])).collect();
+            Some(out.join(" "))
+        }
+        "dcbs" => {
+            // Walk the display DCB chain from 420B: next, mode/indent, width, bitmap, lines.
+            let m = &a.cpu.mem;
+            let mut p = m[0o420] as usize;
+            let mut out = String::new();
+            let mut n = 0;
+            while p != 0 && n < 40 {
+                out += &format!("{:o}: {:o} {:o} {:o} {:o} {:o}\n", p, m[p], m[p + 1], m[p + 2], m[p + 3], m[p + 4]);
+                p = m[p] as usize;
+                n += 1;
+            }
+            Some(out)
+        }
         "watch" => {
             a.cpu.watch = arg.split_whitespace().filter_map(|x| u32::from_str_radix(x, 8).ok()).collect();
             a.cpu.watch_log.clear();
             Some(format!("watching {:?}", a.cpu.watch))
+        }
+        "runto" => {
+            let c: u64 = arg.trim().parse().unwrap_or(0);
+            while a.cpu.cycle < c {
+                a.cpu.step();
+            }
+            a.sync_time();
+            Some(format!("at {}", a.cpu.cycle))
+        }
+        "find" => {
+            let v = u16::from_str_radix(arg.trim(), 8).unwrap_or(0);
+            let hits: Vec<String> = a.cpu.mem.iter().enumerate().filter(|(_, &w)| w == v).take(40).map(|(i, _)| format!("{:o}", i)).collect();
+            Some(hits.join(" "))
         }
         "wlog" => Some(a.cpu.watch_log.join("\n")),
         "boot" => {
@@ -113,7 +159,7 @@ fn utrace(a: &mut super::system::Alto, n: usize, mask: u32) -> usize {
         let c = &a.cpu;
         if mask >> c.mir_task & 1 != 0 {
             let (b, ad) = c.mir_addr;
-            let w = c.rom_raw.get(ad as usize).copied().unwrap_or(0);
+            let w = if b == 0 { c.rom_raw.get(ad as usize).copied().unwrap_or(0) } else { c.ram.get((b as usize - 1) * 1024 + ad as usize).copied().unwrap_or(0) };
             out += &format!("{:>9} t{:<2} {}:{:04o} {:08x} T={:06o} L={:06o} R31={:o} R32={:o} R33={:o} R34={:o} {}\n", c.cycle, c.mir_task, b, ad, w, c.t, c.l, c.r[0o31], c.r[0o32], c.r[0o33], c.r[0o34], c.dev.disk.debug_state());
             k += 1;
         }

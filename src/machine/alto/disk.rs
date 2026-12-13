@@ -312,6 +312,13 @@ impl Disk {
             self.wake_ksec = true;
             self.wdinit = true;
             self.hunting_found = false;
+            // The word task runs only once the sector task has enabled it
+            // for this sector (section 6): a command ends at the sector
+            // pulse, so the word task stays asleep until KSEC writes KCOMM.
+            // Without this the word task can start REC0 before KSEC has
+            // run and KSEC then overwrites KNMARW (R33, shared with KNMAR).
+            self.kcom |= WDINHIB;
+            self.wake_kwd = false;
         }
         self.scycle += 1;
         let cell = (self.scycle * CELLS as u64 / self.sector_cycles) as usize;
