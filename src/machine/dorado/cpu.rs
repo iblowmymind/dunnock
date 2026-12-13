@@ -74,6 +74,8 @@ pub struct Cpu {
     pub dmux_addr: u16,
     /// Manifold operations executed (UseDMD), newest last.
     pub manifold: Vec<u16>,
+    /// Count of manifold operations ever executed (the baseboard watches it).
+    pub manifold_ops: u64,
     pub halted: Option<String>,
     junk_next: u64,
     junk_req: bool,
@@ -132,6 +134,7 @@ impl Cpu {
             cpreg: 0,
             dmux_addr: 0,
             manifold: Vec::new(),
+            manifold_ops: 0,
             halted: None,
             junk_next: JUNK_CYCLES,
             junk_req: false,
@@ -877,9 +880,19 @@ impl Cpu {
                     for d in self.io.iter_mut() {
                         d.reset();
                     }
+                    // IOReset also stops the junk wakeup until the junk task
+                    // acknowledges it again (AckJunkTW_ with B[15] = 1).
+                    // Initial leaves its junk task running when LoadRam starts
+                    // the loaded microcode, and InitMap turns tasking on
+                    // before InitTasks gives task 2 a new PC; on the real
+                    // machine the junk task stays quiet in between, so the
+                    // reset must silence it (InitMem.mc InitMap, AEm0.mc TasksOff).
+                    self.junk_req = false;
+                    self.junk_enabled = false;
                     self.next_io_event = now;
                 }
                 self.manifold.push(self.dmux_addr);
+                self.manifold_ops += 1;
                 if self.manifold.len() > 64 {
                     self.manifold.remove(0);
                 }
@@ -891,7 +904,7 @@ impl Cpu {
             }
             0o143 => {
                 if !self.tasking {
-                    self.tasking_on_at = now + 2;
+                    self.tasking_on_at = now + 1;
                 }
             }
             0o144 => self.stkp = b as u8,

@@ -8,6 +8,7 @@ pub mod eb;
 pub mod ether;
 pub mod ifu;
 pub mod io;
+pub mod mb;
 pub mod mem;
 pub mod system;
 

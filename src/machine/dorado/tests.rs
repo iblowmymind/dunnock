@@ -131,7 +131,7 @@ fn altomesa_initmap_runs() {
 }
 
 /// A persistent Dorado session: D1CTL=<dir> (commands as in machine::ctl),
-/// D1MC=<microcode file>, D1DISK=<Trident image>, D0FTPDIR=<file server>.
+/// D1MC=<microcode file> (loaded directly), D1KEYS=<boot keys held>, D1DISK=<Trident image>, D0FTPDIR=<file server>.
 #[test]
 #[ignore]
 fn dorado_session() {
@@ -139,6 +139,10 @@ fn dorado_session() {
     cfg.model = crate::machine::Model::Dorado;
     if let Ok(mc) = std::env::var("D1MC") {
         cfg.options.insert("dorado.microcode".into(), mc);
+        cfg.options.insert("dorado.boot".into(), "direct".into());
+    }
+    if let Ok(k) = std::env::var("D1KEYS") {
+        cfg.options.insert("dorado.boot_keys".into(), k);
     }
     if let Ok(mw) = std::env::var("D1MW") {
         cfg.options.insert("dorado.memory_mw".into(), mw);
@@ -172,7 +176,7 @@ fn dorado_session() {
             let (pc, ring, q) = w.as_mut().unwrap();
             if t == 0 && c.pc == *pc {
                 let out: Vec<String> = q.drain(..).collect();
-                let _ = std::fs::write("/tmp/claude-0/s/972004144638/scratchpad/d1until.txt", out.join("\n"));
+                let _ = std::fs::write(std::path::Path::new(&std::env::var("D1CTL").unwrap_or_else(|_| ".".into())).join("d1until.txt"), out.join("\n"));
                 *w = None;
                 break;
             }
@@ -264,6 +268,18 @@ fn dorado_session() {
                 v.sort_by_key(|x| std::cmp::Reverse(x.1));
                 Some(v.iter().take(40).map(|((t, p), n)| format!("{t}:{p:04o}={n}")).collect::<Vec<_>>().join(" "))
             }
+            "stepto" => {
+                // stepto PC [MAX]: single-step until task 0 is about to run PC.
+                let mut it = arg.split_whitespace();
+                let pc = u16::from_str_radix(it.next()?, 8).ok()?;
+                let max: u64 = it.next().and_then(|x| x.parse().ok()).unwrap_or(50_000_000);
+                let mut n = 0u64;
+                while !(d.cpu.ctask == 0 && d.cpu.pc == pc) && n < max {
+                    d.cpu.step();
+                    n += 1;
+                }
+                Some(format!("{} steps, task {} pc {:04o}", n, d.cpu.ctask, d.cpu.pc))
+            }
             "trace" => {
                 let n: u64 = arg.trim().parse().unwrap_or(200);
                 let mut out = String::new();
@@ -271,11 +287,11 @@ fn dorado_session() {
                     let c = &d.cpu;
                     let t = c.ctask as usize;
                     let w = c.im[c.pc as usize];
-                    out += &format!("\n t{:<2} {:04o}: r{:o} f{:o} b{} lc{} a{} k{} ff{:03o} j{:03o} | T={:06o} Q={:06o} RB={:o} MB={:o} cnt={}",
-                        t, c.pc, w.rstk(), w.aluf(), w.bsel(), w.lc(), w.asel(), w.block() as u8, w.ff(), w.jcn(), c.t[t], c.q, c.rbase[t], c.membase[t], c.cnt);
+                    out += &format!("\n t{:<2} {:04o}: r{:o} f{:o} b{} lc{} a{} k{} ff{:03o} j{:03o} | T={:06o} Q={:06o} RB={:o} MB={:o} cnt={} stkp={:o} rdy={:o}",
+                        t, c.pc, w.rstk(), w.aluf(), w.bsel(), w.lc(), w.asel(), w.block() as u8, w.ff(), w.jcn(), c.t[t], c.q, c.rbase[t], c.membase[t], c.cnt, c.stkp, c.ready);
                     d.cpu.step();
                 }
-                let _ = std::fs::write("/tmp/claude-0/s/972004144638/scratchpad/d1trace.txt", &out);
+                let _ = std::fs::write(std::path::Path::new(&std::env::var("D1CTL").unwrap_or_else(|_| ".".into())).join("d1trace.txt"), &out);
                 Some("written d1trace.txt".into())
             }
             "br" => {
@@ -298,10 +314,14 @@ fn dorado_session() {
                 Some("armed".into())
             }
             "boot" => {
-                if let Some(x) = super::devices::display(&mut d.cpu) {
-                    x.push_boot_button();
-                }
+                // boot [N]: push the boot button N times (default 1).
+                let n: u32 = arg.trim().parse().unwrap_or(1);
+                d.push_boot_button(n);
                 Some("ok".into())
+            }
+            "bstat" => {
+                use crate::machine::Machine;
+                Some(format!("{}; {}; manifold {:?}", d.status(), d.last_boot, d.cpu.manifold.iter().rev().take(8).map(|m| format!("{m:o}")).collect::<Vec<_>>()))
             }
             _ => {
                 let _ = arg;

@@ -1,62 +1,267 @@
 //! The Dorado as a whole machine: processor, memory, IFU and the standard
 //! I/O complement (terminal/display, Trident disk, Ethernet), driven by a
 //! front end through the `Machine` trait.
+//!
+//! Booting follows the real machine (spec-io-boot.md 8-9; BootstrapMain.mc,
+//! InitialMain.mc).  At power-on, on Reset and on a CoolBoot the baseboard
+//! puts Bootstrap (IM 7700-7777) and Initial (IM 6000-7677, with LoadRam on
+//! page 76) into the control store and starts Initial.  The real baseboard
+//! jams Bootstrap through Midas's path and streams Initial to it over CPReg;
+//! here both come straight from the archive's MicroD files
+//! (roms/1132/Bootstrap.mb, Initial.mb) and Initial is entered at
+//! InitialDebug (InitialLoc+3), the entry for "Initial loaded by other
+//! means", which skips only the CPReg checksum word.  Initial then chooses
+//! the microcode itself: a software-boot parameter left in the stack, else
+//! a boot key held down (M, S, L, C, T: boot files 110-114 from the
+//! Ethernet), else the Initial region of the disk (cylinder 0, head 0,
+//! sector 4), else Alto/Mesa (110) from the Ethernet.
+//!
+//! The baseboard also counts boot-button pushes (doradocontinuous.masm):
+//! one push is the running microcode's own software boot; two restart the
+//! microcode at InitMap (1076); three to six reload Bootstrap and Initial.
+//! A software boot is the microcode writing manifold 2264: the baseboard
+//! reloads Initial, which finds the boot parameter in the stack.
+//!
+//! For debugging, `dorado.boot = direct` loads an .eb straight into the
+//! control store and starts it, as Midas does (the old behaviour).
 
 use std::io;
 use std::path::PathBuf;
 
 use super::cpu::{Cpu, CYCLE_NS};
-use super::eb;
+use super::{eb, mb};
 use crate::config::Config;
 use crate::input::{Key, MouseButton};
 use crate::machine::Machine;
 use crate::video::Framebuffer;
 
-/// Microcode the Dorado can be started with (file in roms/1132).
-pub const MICROCODES: [(&str, &str); 3] = [
-    ("AltoMesaDorado.eb", "Alto emulator with Mesa (Alto/Mesa world)"),
+/// Microcode that can be loaded directly (debugging), from roms/1132.
+pub const MICROCODES: [(&str, &str); 5] = [
+    ("AltoMesaDorado.eb", "Alto emulator with Mesa"),
+    ("SmalltalkDorado.eb", "Smalltalk-76 (DSemu)"),
+    ("DoradoLispMC.eb", "Interlisp-D"),
     ("CedarDorado.eb", "Cedar (Pilot-based)"),
     ("TestDorado.eb", "Test microcode"),
 ];
 
+/// Keys Initial reads at boot (InitialMain.mc ReadBootKeys): the key, what
+/// it boots, and the Ethernet boot file (110-114).
+pub const BOOT_KEYS: [(&str, &str, u16); 5] = [
+    ("M", "Alto/Mesa", 0o110),
+    ("S", "Smalltalk", 0o111),
+    ("L", "Lisp", 0o112),
+    ("C", "Cedar", 0o113),
+    ("T", "Test", 0o114),
+];
+
+/// IM address of InitialDebug (InitialLoc 7500 + 3).
+const INITIAL_DEBUG: u16 = 0o7503;
+/// The microcode's restart entry, InitMap (BOOT 302-303).
+const INIT_MAP: u16 = 0o1076;
+/// Manifold address of the software-boot request.
+const SOFTWARE_BOOT: u16 = 0o2264;
+/// The baseboard acts this long after the last boot-button release.
+const PUSH_WAIT_NS: u64 = 1_500_000_000;
+/// Boot keys are let go this long after Initial started, unless Initial
+/// has handed over to the loaded microcode before then (it reads the keys
+/// about 100 ms after it starts the terminal).
+const KEY_HOLD_NS: u64 = 3_000_000_000;
+
+fn boot_key(k: &str) -> Option<Key> {
+    Some(match k {
+        "M" => Key::M,
+        "S" => Key::S,
+        "L" => Key::L,
+        "C" => Key::C,
+        "T" => Key::T,
+        _ => return None,
+    })
+}
+
+/// What the baseboard loads at a CoolBoot.
+enum Boot {
+    Initial { bootstrap: mb::Mb, initial: mb::Mb, keys: Vec<Key> },
+    Direct(eb::Image),
+}
+
 pub struct Dorado {
     pub cpu: Cpu,
-    image: eb::Image,
+    boot: Boot,
     fb: Framebuffer,
     now_ns: u64,
+    /// Keys held for Initial, and when to let them go.
+    held: Vec<Key>,
+    release_at: u64,
+    manifold_seen: u64,
+    /// Boot button: pushes counted, whether it is down, last release.
+    pushes: u32,
+    button_down: bool,
+    released_at: u64,
+    /// How the last boot was started.
+    pub last_boot: String,
 }
 
 fn opt(cfg: &Config, k: &str, d: &str) -> String {
     cfg.options.get(&format!("dorado.{k}")).cloned().unwrap_or_else(|| d.to_string())
 }
 
+fn read(path: &std::path::Path) -> io::Result<Vec<u8>> {
+    std::fs::read(path).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))
+}
+
+fn bad(path: &std::path::Path, e: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, format!("{}: {e}", path.display()))
+}
+
 impl Dorado {
     pub fn new(cfg: &Config) -> io::Result<Dorado> {
         let dir = crate::config::rom_dir().join("1132");
-        let name = std::env::var("DORADO_MICROCODE").unwrap_or_else(|_| opt(cfg, "microcode", "AltoMesaDorado.eb"));
-        let path: PathBuf = if std::path::Path::new(&name).is_absolute() { name.clone().into() } else { dir.join(&name) };
-        let bytes = std::fs::read(&path).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
-        let image = eb::parse(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {e}", path.display())))?;
-        let mb: usize = opt(cfg, "memory_mw", "1").parse().unwrap_or(1).clamp(1, 4);
-        let cpu = Cpu::new(mb << 20);
-        // dorado.start=<octal IM address>: where to start the microcode
-        // instead of the .eb file's own starting address.  Alto-mode
-        // overlays (AltoD1MC.eb, DoradoLispMC.eb) start at 1070, the
-        // emulator soft restart; a cold boot enters at InitMapLoc, 1076.
-        let mut image = image;
-        if let Some(s) = cfg.options.get("dorado.start").and_then(|v| u16::from_str_radix(v, 8).ok()) {
-            image.start = s;
-        }
-        let mut d = Dorado { cpu, image, fb: Framebuffer::new(656, 838), now_ns: 0 };
+        let mode = if std::env::var_os("DORADO_MICROCODE").is_some() { "direct".to_string() } else { opt(cfg, "boot", "initial") };
+        let boot = if mode == "direct" {
+            let name = std::env::var("DORADO_MICROCODE").unwrap_or_else(|_| opt(cfg, "microcode", "AltoMesaDorado.eb"));
+            let path: PathBuf = if std::path::Path::new(&name).is_absolute() { name.clone().into() } else { dir.join(&name) };
+            let mut image = eb::parse(&read(&path)?).map_err(|e| bad(&path, e))?;
+            // dorado.start=<octal IM address>: where to start instead of the
+            // .eb file's own start (Alto-mode overlays start at 1070).
+            if let Some(s) = cfg.options.get("dorado.start").and_then(|v| u16::from_str_radix(v.trim(), 8).ok()) {
+                image.start = s;
+            }
+            Boot::Direct(image)
+        } else {
+            let load = |n: &str| -> io::Result<mb::Mb> {
+                let p = dir.join(n);
+                mb::parse(&read(&p)?).map_err(|e| bad(&p, e))
+            };
+            // dorado.boot_keys: keys held down at power-on ("M", "S", ...;
+            // empty for none).
+            let keys = opt(cfg, "boot_keys", "").split([' ', ',']).filter_map(boot_key).collect();
+            Boot::Initial { bootstrap: load("Bootstrap.mb")?, initial: load("Initial.mb")?, keys }
+        };
+        let mw: usize = opt(cfg, "memory_mw", "1").parse().unwrap_or(1).clamp(1, 4);
+        let cpu = Cpu::new(mw << 20);
+        let mut d = Dorado {
+            cpu,
+            boot,
+            fb: Framebuffer::new(656, 838),
+            now_ns: 0,
+            held: Vec::new(),
+            release_at: 0,
+            manifold_seen: 0,
+            pushes: 0,
+            button_down: false,
+            released_at: 0,
+            last_boot: String::new(),
+        };
         super::devices::attach(&mut d.cpu, cfg)?;
-        d.boot();
+        d.cool_boot(true);
         Ok(d)
     }
 
-    fn boot(&mut self) {
-        super::load_image(&mut self.cpu, &self.image);
-        let start = self.image.start;
-        self.cpu.start(start);
+    /// The baseboard's LoadDoradoCode: I/O reset, Bootstrap and Initial
+    /// into IM, start Initial.  `keys`: hold the configured boot keys (power
+    /// on and Reset; a software boot passes its choice in the stack).
+    fn cool_boot(&mut self, keys: bool) {
+        for d in self.cpu.io.iter_mut() {
+            d.reset();
+        }
+        self.cpu.halted = None;
+        self.cpu.ifu.reset();
+        self.manifold_seen = self.cpu.manifold_ops;
+        match &self.boot {
+            Boot::Direct(img) => {
+                super::load_image(&mut self.cpu, img);
+                self.cpu.start(img.start);
+                self.last_boot = format!("{} loaded directly", img.name);
+            }
+            Boot::Initial { bootstrap, initial, keys: k } => {
+                for (i, w) in self.cpu.im.iter_mut().enumerate() {
+                    *w = eb::ImWord::self_loop(i as u16);
+                }
+                for m in [bootstrap, initial] {
+                    for it in &m.im {
+                        if let eb::Item::Im { addr, word } = *it {
+                            self.cpu.im[addr as usize & 0o7777] = word;
+                        }
+                    }
+                }
+                // The Baseboard loads ALUFM[0] = B and Bootstrap the
+                // functions it uses; Initial then writes the standard table
+                // (Initial.mb's ALUFM block) itself.
+                for &(a, v) in &initial.alufm {
+                    self.cpu.alufm[a as usize & 0xF] = v;
+                }
+                let k = if keys { k.clone() } else { Vec::new() };
+                if let Some(disp) = super::devices::display(&mut self.cpu) {
+                    for &key in &k {
+                        disp.key(key, true);
+                    }
+                }
+                self.release_at = self.now_ns + KEY_HOLD_NS;
+                self.last_boot = if k.is_empty() { "Initial".into() } else { format!("Initial, keys held: {k:?}") };
+                self.held = k;
+                self.cpu.start(INITIAL_DEBUG);
+            }
+        }
+    }
+
+    fn release_keys(&mut self) {
+        let held = std::mem::take(&mut self.held);
+        if let Some(disp) = super::devices::display(&mut self.cpu) {
+            for k in held {
+                disp.key(k, false);
+            }
+        }
+    }
+
+    /// Baseboard housekeeping between slices of processor time.
+    fn baseboard(&mut self) {
+        if !self.held.is_empty() && (self.now_ns >= self.release_at || (self.cpu.ctask == 0 && self.cpu.pc < 0o6000)) {
+            self.release_keys();
+        }
+        if self.cpu.manifold_ops != self.manifold_seen {
+            let n = (self.cpu.manifold_ops - self.manifold_seen).min(self.cpu.manifold.len() as u64) as usize;
+            let soft = self.cpu.manifold[self.cpu.manifold.len() - n..].contains(&SOFTWARE_BOOT);
+            self.manifold_seen = self.cpu.manifold_ops;
+            if soft && matches!(self.boot, Boot::Initial { .. }) {
+                self.cool_boot(false);
+                self.last_boot = "Initial (software boot)".into();
+                return;
+            }
+        }
+        if self.pushes > 0 && !self.button_down && self.now_ns >= self.released_at + PUSH_WAIT_NS {
+            match std::mem::take(&mut self.pushes) {
+                2 => {
+                    self.cpu.halted = None;
+                    self.cpu.ifu.reset();
+                    self.cpu.start(INIT_MAP);
+                    self.last_boot = "restarted at InitMap".into();
+                }
+                3..=6 => self.cool_boot(true),
+                _ => {}
+            }
+        }
+    }
+
+    /// Note a boot-button transition for the baseboard's push count.
+    fn boot_button(&mut self, down: bool) {
+        if down && !self.button_down {
+            self.pushes += 1;
+        } else if !down && self.button_down {
+            self.released_at = self.now_ns;
+        }
+        self.button_down = down;
+    }
+
+    /// Push the boot button `n` times, as the baseboard counts them; the
+    /// running microcode sees one short push.
+    pub fn push_boot_button(&mut self, n: u32) {
+        for _ in 0..n {
+            self.boot_button(true);
+            self.boot_button(false);
+        }
+        if let Some(x) = super::devices::display(&mut self.cpu) {
+            x.push_boot_button();
+        }
     }
 }
 
@@ -65,6 +270,7 @@ impl Dorado {
     pub fn sync_time(&mut self) {
         self.now_ns = self.cpu.cycle * CYCLE_NS;
         super::devices::copy_framebuffer(&mut self.cpu, &mut self.fb);
+        self.baseboard();
     }
 }
 
@@ -79,6 +285,7 @@ impl Machine for Dorado {
         }
         self.now_ns += n * CYCLE_NS;
         super::devices::copy_framebuffer(&mut self.cpu, &mut self.fb);
+        self.baseboard();
     }
     fn now_ns(&self) -> u64 {
         self.now_ns
@@ -90,6 +297,9 @@ impl Machine for Dorado {
         super::devices::copy_framebuffer(&mut self.cpu, &mut self.fb);
     }
     fn key(&mut self, key: Key, down: bool) {
+        if key == super::display::BOOT_KEY {
+            self.boot_button(down);
+        }
         super::devices::key(&mut self.cpu, key, down);
     }
     fn mouse_move(&mut self, dx: i32, dy: i32) {
@@ -108,12 +318,15 @@ impl Machine for Dorado {
         super::devices::flush(&mut self.cpu);
     }
     fn status(&self) -> String {
-        format!("task {} pc {:04o}{}", self.cpu.ctask, self.cpu.pc, if self.cpu.halted.is_some() { " halted" } else { "" })
+        let h = match &self.cpu.halted {
+            Some(h) if self.cpu.pc >> 6 >= 0o60 => format!(" halted in Initial ({h})"),
+            Some(_) => " halted".into(),
+            None => String::new(),
+        };
+        format!("task {} pc {:04o}{h}", self.cpu.ctask, self.cpu.pc)
     }
     fn reset(&mut self) {
-        for d in self.cpu.io.iter_mut() {
-            d.reset();
-        }
-        self.boot();
+        self.release_keys();
+        self.cool_boot(true);
     }
 }
