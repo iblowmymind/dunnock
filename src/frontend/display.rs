@@ -9,6 +9,7 @@ pub(super) fn scale_slider(ui: &mut egui::Ui, scale: &mut f32) {
     ui.vertical(|ui| {
         ui.spacing_mut().slider_width = 240.;
         let slider = egui::Slider::new(scale, 0.5..=5.)
+            .clamping(egui::SliderClamping::Edits)
             .show_value(false)
             .step_by(0.05)
             .handle_shape(egui::style::HandleShape::Circle);

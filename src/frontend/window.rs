@@ -136,7 +136,7 @@ impl App {
             let old = Config::default_path();
             if old.is_file() {
                 match app.library.import(&old) {
-                    Ok(_) => app.note(format!("Imported your configuration from {}", old.display())),
+                    Ok(_) => app.note(format!("Imported {}", old.display())),
                     Err(e) => app.note(format!("Could not import {}: {e}", old.display())),
                 }
             }
@@ -158,7 +158,7 @@ impl App {
                     app.selected = i;
                     to_start.push(i);
                 }
-                None => app.note(format!("There is no machine called {name}")),
+                None => app.note(format!("No machine named {name}")),
             }
         }
         to_start.dedup();
@@ -242,7 +242,7 @@ impl App {
     fn apply_settings(&mut self, id: &str, cfg: Config) {
         let Some(i) = self.library.profiles.iter().position(|p| p.id == id) else { return };
         if let Err(e) = cfg.save(None) {
-            self.note(format!("Could not save the settings: {e}"));
+            self.note(format!("Could not save settings: {e}"));
             return;
         }
         self.library.profiles[i].config = cfg.clone();
@@ -267,7 +267,7 @@ impl App {
                             let _ = cfg.save(None);
                             self.library.profiles[i].config = cfg;
                         }
-                        Err(e) => self.note(format!("The disk could not be made: {e}")),
+                        Err(e) => self.note(format!("Could not create disk: {e}")),
                     }
                 }
                 self.selected = i;
@@ -296,7 +296,7 @@ impl App {
             self.library.remove(i)
         };
         if let Err(e) = r {
-            self.note(format!("Could not remove the machine's folder: {e}"));
+            self.note(format!("Could not delete machine folder: {e}"));
         }
         self.selected = self.selected.min(self.library.profiles.len().saturating_sub(1));
         self.remember_selection();
@@ -593,6 +593,10 @@ impl App {
                 widgets::card(ui, "Files", |ui| {
                     let folder = p.folder();
                     details(ui, "files", &[("Folder".to_string(), folder.display().to_string())]);
+                    ui.add_space(style::GAP);
+                    if ui.button(reveal_label()).clicked() {
+                        chosen = Some(Tool::Reveal);
+                    }
                 });
             });
         });
@@ -610,7 +614,7 @@ impl App {
                 if self.dialog.is_open() {
                     return;
                 }
-                self.dialog = FileDialog::new().title("Import a Dunnock Configuration");
+                self.dialog = FileDialog::new().title("Import Configuration");
                 self.dialog.pick_file();
             }
             Tool::About => self.about_open = true,
@@ -692,9 +696,9 @@ impl App {
                     });
                     let types = machine::disk_types(n.model);
                     widgets::row(ui, "Rigid disk", |ui| {
-                        let text = n.disk.and_then(|k| types.iter().find(|t| t.0 == k)).map(|t| t.1.clone()).unwrap_or_else(|| "None (choose one later)".into());
+                        let text = n.disk.and_then(|k| types.iter().find(|t| t.0 == k)).map(|t| t.1.clone()).unwrap_or_else(|| "None".into());
                         egui::ComboBox::from_id_salt("new-disk").width(300.0).selected_text(text).show_ui(ui, |ui| {
-                            ui.selectable_value(&mut n.disk, None, "None (choose one later)");
+                            ui.selectable_value(&mut n.disk, None, "None");
                             for (k, d) in &types {
                                 ui.selectable_value(&mut n.disk, Some(*k), d);
                             }
@@ -729,9 +733,9 @@ impl App {
                     let p = self.library.profiles.iter().find(|p| &p.id == id);
                     let name = p.map(|p| p.config.display_name()).unwrap_or_default();
                     if p.is_some_and(|p| self.is_external(p)) {
-                        ("Remove Machine", format!("Remove {name} from the list? Its configuration file is kept."), "Remove", false)
+                        ("Remove Machine", format!("Remove {name} from the list? The configuration file is kept."), "Remove", false)
                     } else {
-                        ("Remove Machine", format!("Remove {name}? Its folder is deleted with everything in it, the disks made for it included. Disks elsewhere are kept."), "Delete", true)
+                        ("Delete Machine", format!("Delete {name} and its folder, including disks created inside it? Disks stored elsewhere are kept."), "Delete", true)
                     }
                 }
                 Ask::Quit => {
@@ -769,9 +773,9 @@ impl App {
             widgets::dialog("About Dunnock", &mut open).show(ctx, |ui| {
                 ui.heading("Dunnock");
                 widgets::quiet(ui, format!("Version {}", env!("CARGO_PKG_VERSION")));
-                ui.label("A multisystem emulator for Xerox workstations");
+                ui.label("Xerox workstation emulator");
                 ui.add_space(style::GAP);
-                widgets::quiet(ui, format!("Machines are kept in {}", self.library.root.display()));
+                widgets::quiet(ui, format!("Library: {}", self.library.root.display()));
             });
             self.about_open = open;
         }
@@ -897,7 +901,7 @@ fn state_text(s: Option<&Session>) -> &'static str {
 type Rows = Vec<(String, String)>;
 
 fn system_rows(c: &Config) -> Rows {
-    let mut r: Rows = vec![("Type".into(), c.model.label().into())];
+    let mut r: Rows = Vec::new();
     match c.model {
         Model::Dandelion => {
             r.push(("Memory".into(), format!("{} KW", c.memory_kw)));

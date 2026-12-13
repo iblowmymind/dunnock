@@ -32,7 +32,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 MP 812. Log in, answer N for automatic initialization and enter Iago.\nEnter set p before \
                 each mapping — Cedar Cyan Cyan, User Ivy Ivy, Fonts $ Cyan. Check list p. Enter create u, \
                 accept 0 Alto partitions, answer N twice and accept 32000 VM pages. Y erases RD0.\nT-300 \
-                disk checks passed. A T-80 reached BringOver then MP 815. The desktop remains unverified. \
+                disk checks passed. On a T-80, BringOver stopped at MP 815 (Germ remote debugger). The desktop remains unverified. \
                 The archive lacks XC1-2-2-Fonts.df.",
             )
                 .network("1132-cedar61"),
@@ -87,7 +87,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 .command(LISP),
             release(
                 "Fugue.6",
-                "Use Lisp.sysout!1. In the test harness (TIMES 6 7) returned 42.",
+                "Use Lisp.sysout!1. At the Lisp prompt, (TIMES 6 7) should return 42.",
             )
                 .network("1132-alto")
                 .trees("eris/lisp/fugue.6/basics")
@@ -101,7 +101,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 .command(LISP),
             release(
                 "Harmony",
-                "Use the mirrored Harmony Basics files. In the test harness (PLUS 3 4) returned 7.",
+                "Use the mirrored Harmony Basics files. At the Lisp prompt, (PLUS 3 4) should return 7.",
             )
                 .network("1132-lisp")
                 .command(LISP),
@@ -121,14 +121,14 @@ pub(super) const CATEGORIES: &[Category] = &[
                 .command(LISP),
             release(
                 "Koto",
-                "Use LISP.SYSOUT!15. In the test harness (EXPT 2 40) returned 1099511627776.",
+                "Use LISP.SYSOUT!15. At the Lisp prompt, (EXPT 2 40) should return 1099511627776.",
             )
                 .network("1132-alto")
                 .trees("eris/lisp/koto/basics")
                 .command(LISP),
             release(
                 "Lyric • Xerox Lisp",
-                "Use Koto’s Lisp.run with Lyric microcode and LISP.SYSOUT!1. The test harness reached XCL Exec.",
+                "Use Koto’s Lisp.run with Lyric microcode and LISP.SYSOUT!1. Verified to XCL Exec.",
             )
                 .network("1132-alto")
                 .trees("phylum/lisp/lyric/basics eris/lisp/koto/basics")
@@ -193,8 +193,8 @@ pub(super) const CATEGORIES: &[Category] = &[
         releases: &[
             release(
                 "Media availability",
-                "The PARC and Bitsavers searches found no Dorado installers for these systems. The \
-                available Othello belongs to Cedar. Use the Cedar card for the Iago installation.",
+                "The PARC and Bitsavers searches found no Dorado installers for these systems. \
+                The available Othello belongs to Cedar. See the Cedar card for Iago.",
             ),
         ],
     },

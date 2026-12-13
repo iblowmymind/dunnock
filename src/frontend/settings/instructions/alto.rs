@@ -73,8 +73,8 @@ pub(super) const CATEGORIES: &[Category] = &[
         releases: &[
             release(
                 "ByteLisp • Media unavailable",
-                "The Alto Lisp reports survive, but the archive search found no bootable pack. \
-                For Interlisp-D, choose a Dolphin or Dorado and open its Interlisp-D card.",
+                "The PARC search found Alto Lisp reports but no bootable ByteLisp pack. \
+                For Interlisp-D, use a Dolphin or Dorado.",
             ),
         ],
     },
@@ -132,8 +132,8 @@ pub(super) const CATEGORIES: &[Category] = &[
             release(
                 "CopyDisk and Scavenger",
                 "At NetExec enter Scavenger to check a copy of a pack. Answer N to changing disks and \
-                Y to proceed. To start CopyDisk attach a second drive and enter CopyDisk. The banner \
-                appeared, but a complete copy is unverified.",
+                Y to proceed. To start CopyDisk attach a second drive and enter CopyDisk (full copy \
+                unverified).",
             )
                 .network("alto-netexec"),
             release(

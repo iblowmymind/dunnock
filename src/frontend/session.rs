@@ -417,7 +417,7 @@ impl Session {
         self.speed = g.speed;
         if let Some(e) = g.crashed.take() {
             self.running = false;
-            self.error = Some(format!("The emulation stopped with an internal error: {e}. Power the machine on again to restart it."));
+                self.error = Some(format!("Emulation stopped: {e}\nPower off and start the machine again."));
         }
         if !self.visible && !preview {
             return;
@@ -566,7 +566,7 @@ impl Session {
                     self.set_capture(&ctx, true);
                 }
             } else if let Some(e) = &self.error {
-                ui.centered_and_justified(|ui| ui.label(egui::RichText::new(format!("The machine cannot start: {e}")).color(egui::Color32::WHITE)));
+                ui.centered_and_justified(|ui| ui.label(egui::RichText::new(e).color(egui::Color32::WHITE)));
             }
         });
 
@@ -610,12 +610,9 @@ impl Session {
             if running {
                 ui.label(format!("{:.0}%", self.speed * 100.0));
             }
-            // What the machine says: its error, or the 8010's or 1100's
-            // maintenance panel (the 6085 shows its codes on the display).
-            let status = if let Some(e) = &self.error {
-                e.clone()
-            } else if !on {
-                "Powered off".into()
+            // The full error is already in the picture area.
+            let status = if !on {
+                "Stopped".into()
             } else if self.cfg.model.has_mp() {
                 let mp = self.mp;
                 mp.map(|v| format!("MP {v:04}")).unwrap_or_else(|| "MP ----".into())
@@ -632,9 +629,9 @@ impl Session {
                     ui.ctx().request_repaint_after(Duration::from_secs(8).saturating_sub(t.elapsed()));
                 } else if self.captured {
                     let release = if cfg!(target_os = "macos") { "⌘⌥" } else { "Ctrl+Alt" };
-                    widgets::quiet(ui, format!("Mouse captured, {release} to release"));
-                } else if on {
-                    widgets::quiet(ui, "Click to capture the mouse");
+                    widgets::quiet(ui, format!("{release} to release mouse"));
+                } else if running && ui.available_width() >= 140. {
+                    widgets::quiet(ui, "Click to capture mouse");
                 }
             });
         });

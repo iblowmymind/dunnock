@@ -32,7 +32,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 CoPilot. Use Germ with D0.germ on both, Initial with InitialPilotD0.eb on RD0 and Pilot \
                 with PilotD0.eb on both. For physical volume prompts use Y for Tajo and N for \
                 CoPilot.\nSet P to Tajo and confirm all four prompts. Boot CoPilot with empty switches. \
-                After Tajo appears, restart with pilot-disk and keep Pup boot enabled for time. Use Exec \
+                After Tajo appears, restart with pilot-disk. For time service, keep Pup boot on or enable Pup FTP with a shared folder. Use Exec \
                 Ops → CoPilot → GO to switch. Enter P and Return in Debug.log to return.",
             )
                 .network("1100-klamath"),
@@ -73,15 +73,15 @@ pub(super) const CATEGORIES: &[Category] = &[
                 .trees("--shallow --match 'TajoD0ENX.boot!*' _cd8_/portola/calaveras _cd8_/pupgateway/dlion"),
             release(
                 "XDE",
-                "The PARC and Bitsavers searches found no separate Dolphin XDE distribution. Use September \
-                Klamath for the verified Tajo and CoPilot environments.",
+                "The PARC and Bitsavers searches found no separate Dolphin XDE release. Use September Klamath for Tajo and \
+                CoPilot.",
             ),
             release(
                 "Sierra 10.0",
                 "Use four 128K boards. Replace Pup 3400 with Trinity Initial, 3421 with Sierra PilotD0.eb, \
                 4010 and 4011 with Ethernet-headered Sierra germ and Othello. Boot alto-ether and enter \
-                MesaNetExec.boot then Othello. The second germ transfer stopped at MP 0915. The test \
-                harness booted both worlds from disk.",
+                MesaNetExec.boot then Othello. The second germ transfer stopped at MP 0915. \
+                Both worlds booted from disk in the test harness.",
             )
                 .network("1100-pilot")
                 .trees("--shallow --match 'Initial.eb!*' --match 'InitialPilot.eb!*' --match '*D0.*' \

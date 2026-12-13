@@ -73,18 +73,28 @@ fn categories(model: Model) -> &'static [Category] {
 pub(super) fn show(ui: &mut egui::Ui, model: Model) {
     for category in categories(model) {
         widgets::card(ui, category.title, |ui| {
+            if !category.setup.is_empty() {
+                for line in category.setup.lines() {
+                    widgets::hint(ui, line);
+                }
+                ui.add_space(4.0);
+            }
             for entry in category.releases {
                 egui::CollapsingHeader::new(entry.name)
                     .id_salt(("instructions", model.key(), category.title, entry.name))
                     .show(ui, |ui| {
-                        for &(label, url) in entry.media {
-                            if ui
-                                .button(format!("Copy {label} URL"))
-                                .on_hover_text(url)
-                                .clicked()
-                            {
-                                ui.ctx().copy_text(url.to_owned());
-                            }
+                        if !entry.media.is_empty() {
+                            ui.horizontal_wrapped(|ui| {
+                                for &(label, url) in entry.media {
+                                    if ui
+                                        .button(format!("Copy {label} URL"))
+                                        .on_hover_text(url)
+                                        .clicked()
+                                    {
+                                        ui.ctx().copy_text(url.to_owned());
+                                    }
+                                }
+                            });
                         }
                         if let Some(preset) = entry
                             .preset
@@ -92,7 +102,7 @@ pub(super) fn show(ui: &mut egui::Ui, model: Model) {
                         {
                             network_setup(ui, &preset, entry.extra_trees);
                         }
-                        for step in category.setup.lines().chain(entry.steps.lines()) {
+                        for step in entry.steps.lines() {
                             ui.add(egui::Label::new(step).wrap().selectable(true));
                         }
                         if let Some(command) = entry.command {
@@ -124,11 +134,11 @@ fn network_setup(ui: &mut egui::Ui, preset: &presets::Preset, extra_trees: &str)
         );
     }
     widgets::hint(ui, &format!(
-        "Connectivity → Local network services. Choose {} under Boot server → Network boot presets. \
-         Expand the same entry under Pup File server, click Add missing rows, choose each folder and check On.",
+        "In Connectivity → Local network services, select {} under Network boot presets. \
+         Expand the same preset under Pup File server and click Add missing rows. Choose each folder and check On.",
         preset.label
     ));
-    ui.collapsing("Server, volume and folder", |ui| {
+    ui.collapsing("Required volumes", |ui| {
         for (server, volume, folder) in preset.volume_folders() {
             ui.add(
                 egui::Label::new(format!("{server} / {volume} → {folder}"))

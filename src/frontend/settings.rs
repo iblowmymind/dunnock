@@ -14,21 +14,53 @@ use std::time::Duration;
 mod instructions;
 
 #[cfg(test)]
-mod display_tests {
+mod layout_tests {
     use super::*;
+
+    #[test]
+    fn populated_network_tables_fit_the_narrow_settings_page() {
+        use crate::localnet::{presets, services};
+        let ctx = egui::Context::default();
+        style::install(&ctx);
+        ctx.memory_mut(|m| m.set_everything_is_visible(true));
+        for model in Model::ALL {
+            let mut cfg = Config { model, ..Default::default() };
+            let mut shares = Vec::new();
+            let mut boot = Vec::new();
+            for preset in presets::for_model(model) {
+                preset.add_volume_rows(&mut shares);
+                preset.add_to(model, &mut boot);
+            }
+            services::set_share_rows(&mut cfg.options, &shares);
+            services::set_boot_rows(&mut cfg.options, &boot);
+            services::set_accounts(&mut cfg.options, &[services::Account::default()]);
+            let mut settings = Settings::new("test".into(), &cfg, Page::Network, true, PathBuf::new());
+            let mut width = 0.;
+            ctx.run_ui(Default::default(), |ui| {
+                ui.set_width(440.);
+                settings.local_services(ui);
+                width = ui.min_size().x;
+            }).textures_delta.clear();
+            assert!(width <= 441., "{model:?}: {width}");
+        }
+    }
 
     #[test]
     fn display_options_fit_the_narrow_settings_page() {
         let ctx = egui::Context::default();
         style::install(&ctx);
         let mut settings = Settings::new("test".into(), &Config::default(), Page::Display, true, PathBuf::new());
+        settings.edit.display.scale = 1.33;
         for free in [false, true] {
             settings.edit.display.free_stretch = free;
+            let mut width = 0.;
             ctx.run_ui(Default::default(), |ui| {
                 ui.set_width(400.);
                 settings.display(ui);
-                assert!(ui.min_size().x <= 401., "{:?}", ui.min_size());
+                width = ui.min_size().x;
             }).textures_delta.clear();
+            assert!(width <= 401., "{width}");
+            assert_eq!(settings.edit.display.scale, 1.33);
         }
     }
 }
@@ -241,13 +273,13 @@ impl Settings {
     /// The edited configuration with its text fields parsed.
     fn checked(&self) -> Result<Config, String> {
         let mut e = self.edit.clone();
-        e.host_id = crate::config::parse_host_id(&self.host_id_text).ok_or("The host ID must be 12 hexadecimal digits")?;
+        e.host_id = crate::config::parse_host_id(&self.host_id_text).ok_or("Host ID must be 12 hex digits")?;
         if matches!(e.model, Model::Daybreak | Model::Duke) {
             e.daybreak.set("bad_pages", &self.bad_pages_text)?;
             e.daybreak.normalize();
         }
         if e.name.trim().is_empty() {
-            return Err("The machine needs a name".into());
+            return Err("Enter a machine name".into());
         }
         for (what, v) in [("RS232C port", &e.rs232), ("printer port", &e.dce)] {
             crate::serial::Link::check(v).map_err(|err| format!("{what}: {err}"))?;
@@ -290,7 +322,7 @@ impl Settings {
             Pick::AltoFile(prefix) => {
                 let name = path.display().to_string();
                 if name.contains(',') {
-                    self.error = Some("Please choose a file whose path contains no commas.".into());
+                    self.error = Some("File path cannot contain commas.".into());
                     return;
                 }
                 let list = self.edit.options.entry(format!("{prefix}.alto_add")).or_default();
@@ -349,7 +381,7 @@ impl Settings {
             Pick::FtpDir(row) => {
                 let rows = crate::localnet::services::share_rows(&self.edit.options);
                 let cur = rows.get(row).or(rows.last()).map(|r| PathBuf::from(&r.dir)).filter(|p| p.is_dir());
-                let mut d = FileDialog::new().title("Folder to share on the Pup File server");
+                let mut d = FileDialog::new().title("Folder to Share");
                 if let Some(c) = cur {
                     d = d.initial_directory(c);
                 }
@@ -381,15 +413,15 @@ impl Settings {
                         });
                     })
                     .response
-                    .on_disabled_hover_text("Power the machine off to change its type");
+                    .on_disabled_hover_text("Power off to change machine type");
                 });
                 widgets::row(ui, "Host ID", |ui| {
                     ui.add(widgets::text_edit(&mut self.host_id_text).desired_width(280.0));
                 });
             });
         });
-        widgets::card(ui, "Running", |ui| {
-            ui.checkbox(&mut self.edit.start, "Start this machine when Dunnock opens");
+        widgets::card(ui, "Behavior", |ui| {
+            ui.checkbox(&mut self.edit.start, "Start automatically on launch");
             ui.checkbox(&mut self.edit.throttle, "Cap speed to 100%");
         });
     }
@@ -487,7 +519,7 @@ impl Settings {
                     let label = |b: &str| -> String {
                         match crate::machine::dolphin::BOOT_SELECTIONS.iter().find(|s| s.0 == b) {
                             Some((n, k, _)) => format!("{n} (keys {k})"),
-                            None => "None (Initial's default)".to_string(),
+                            None => "None (default)".to_string(),
                         }
                     };
                     egui::ComboBox::from_id_salt("d0bootsel").width(240.0).selected_text(label(&boot)).show_ui(ui, |ui| {
@@ -498,7 +530,7 @@ impl Settings {
                     });
                 });
             });
-            widgets::hint(ui, "Keys held down when the machine is switched on, with the keyboard's boot button (Pause) pressed once the microcode is up, as on a real Dolphin (D = Alto disk, P = Pilot disk, BS = Ethernet). Later boots: hold the keys and press Pause.");
+            widgets::hint(ui, "At power-on Dunnock holds these keys and presses Pause after microcode loads. D boots the Alto disk, P the Pilot disk and BS the Ethernet. To reboot, hold the keys and press Pause.");
         });
         opts.insert("dolphin.boot".into(), boot);
         opts.insert("dolphin.storage_boards".into(), boards);
@@ -546,13 +578,11 @@ impl Settings {
                         }
                     });
                 });
-            });
-            widgets::form(ui, "d1partkey", |ui| {
                 widgets::row(ui, "Partition key", |ui| {
                     let label = |k: &str| -> String {
                         match crate::machine::dorado::system::PARTITION_KEYS.iter().find(|p| p.0 == k) {
                             Some((k, n)) => format!("{k} (partition {n})"),
-                            None => "None (the emulator's default)".to_string(),
+                            None => "None (default)".to_string(),
                         }
                     };
                     egui::ComboBox::from_id_salt("d1pkey").width(240.0).selected_text(label(&pkey)).show_ui(ui, |ui| {
@@ -563,7 +593,7 @@ impl Settings {
                     });
                 });
             });
-            widgets::hint(ui, "Keys held down when the machine is switched on or reset; Initial reads them and boots that microcode from the Ethernet. With none held it boots the microcode in the disk's Initial region, if the disk has one, else Alto/Mesa from the Ethernet. Ethernet boots need a boot server on the wire (Connectivity). A partition key is held a moment longer, for the Alto emulator's disk boot: AltoMesaDorado and DoradoLispMC take 1 to 9, the 1981 Smalltalk microcode only 1 to 5.");
+            widgets::hint(ui, "At power-on or reset, Initial uses these keys to load microcode over Ethernet. With no keys, it tries the disk first, then Alto/Mesa over Ethernet. Enable a boot server in Connectivity for Ethernet. Use partition keys 1–9 for AltoMesaDorado or DoradoLispMC and 1–5 for 1981 Smalltalk.");
         });
         widgets::card(ui, "Display", |ui| {
             widgets::form(ui, "d1disp", |ui| {
@@ -613,7 +643,7 @@ impl Settings {
                     });
                 });
             });
-            widgets::hint(ui, "Alto II options: the extended memory board and the 3K control RAM (needed by Smalltalk and later Mesa microcode).");
+            widgets::hint(ui, "3K control RAM is required by Smalltalk and later Mesa microcode.");
         });
         widgets::card(ui, "Boot", |ui| {
             widgets::form(ui, "altoboot", |ui| {
@@ -621,7 +651,7 @@ impl Settings {
                     let label = |k: &str| -> String {
                         match crate::machine::alto::system::BOOT_KEYS.iter().find(|b| b.0 == k) {
                             Some((k, what)) => format!("{what} (keys {k})"),
-                            None => "None (boot from the disk)".to_string(),
+                            None => "None (disk)".to_string(),
                         }
                     };
                     egui::ComboBox::from_id_salt("altokeys").width(240.0).selected_text(label(&keys)).show_ui(ui, |ui| {
@@ -632,7 +662,7 @@ impl Settings {
                     });
                 });
             });
-            widgets::hint(ui, "Keys held down when the machine is switched on or reset, as on a real Alto: BS boots from the Ethernet (the boot server's Breath of Life loader), which needs a boot server on the wire (Connectivity). Later boots: hold the keys and press Pause.");
+            widgets::hint(ui, "BS boots over Ethernet at power-on or reset. Enable a boot server in Connectivity. To reboot, hold the keys and press Pause.");
         });
         opts.insert("alto.boot_keys".into(), keys);
         opts.insert("alto.memory_banks".into(), banks);
@@ -673,19 +703,19 @@ impl Settings {
                 if !import {
                     return;
                 }
-                widgets::hint(ui, "The first boot creates a .sa4000 beside the pack with InitialAltoD0 and partition 1. Later boots reuse that disk.");
+                widgets::hint(ui, "The first boot creates a .sa4000 disk beside the pack (InitialAltoD0, partition 1). Later boots reuse it.");
             } else {
                 let mut two = self.edit.option("dorado.alto_disks") == Some("2");
                 if ui.checkbox(&mut two, "Extend the Alto file system onto a second drive").changed() {
                     self.edit.options.insert("dorado.alto_disks".into(), if two { "2" } else { "1" }.into());
                 }
             }
-            widgets::hint(ui, "These options apply once, when importing into an empty partition. Leave them blank to copy the pack as supplied.");
+            widgets::hint(ui, "These options apply only to empty partitions. Leave them blank to copy the whole pack.");
             widgets::form(ui, "altoimport", |ui| {
                 for (key, label, hint) in [
-                    ("keep", "Keep only", "Alto file names, comma separated"),
-                    ("del", "Remove", "Alto file names, comma separated"),
-                    ("add", "Add files", "Host paths, comma separated"),
+                    ("keep", "Keep only", "Comma-separated Alto names"),
+                    ("del", "Remove", "Comma-separated Alto names"),
+                    ("add", "Add files", "Comma-separated paths"),
                     ("vmem", "Lisp.VirtualMem", "Pages or max"),
                 ] {
                     widgets::row(ui, label, |ui| {
@@ -704,10 +734,18 @@ impl Settings {
     }
 
     fn storage(&mut self, ui: &mut egui::Ui) {
-        let name = |p: &Option<PathBuf>| p.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "None".into());
+        let show_path = |ui: &mut egui::Ui, p: Option<&str>| match p {
+            Some(path) => {
+                ui.add(egui::Label::new(path).wrap());
+            }
+            None => {
+                widgets::quiet(ui, "None");
+            }
+        };
         let model = self.edit.model;
         widgets::card(ui, "Rigid disk", |ui| {
-            ui.add(egui::Label::new(name(&self.edit.hard_disk)).wrap());
+            let hard_disk = self.edit.hard_disk.as_ref().map(|p| p.display().to_string());
+            show_path(ui, hard_disk.as_deref());
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if ui.button("Choose…").clicked() {
@@ -737,7 +775,7 @@ impl Settings {
                 let opts = &mut self.edit.options;
                 let mut part = opts.get("dorado.alto_partition").cloned().unwrap_or_else(|| "19".into());
                 widgets::form(ui, "d1part", |ui| {
-                    widgets::row(ui, "Alto pack goes in", |ui| {
+                    widgets::row(ui, "Alto pack partition", |ui| {
                         let label = if part == "all" { "All empty partitions".to_owned() } else { format!("Partition {part}") };
                         egui::ComboBox::from_id_salt("d1altopart").width(200.0).selected_text(label).show_ui(ui, |ui| {
                             ui.selectable_value(&mut part, "all".to_owned(), "All empty partitions");
@@ -747,13 +785,14 @@ impl Settings {
                         });
                     });
                 });
-                widgets::hint(ui, "An Alto pack (.dsk or .bfs) chosen as the rigid disk is copied onto this Alto partition of a T-300 image beside it (.dorado). AltoMesaDorado and DoradoLispMC boot partition 19 unless a partition key is held; the 1981 Smalltalk microcode knows only partitions 1 to 5 and boots 5. Choosing another partition later copies the pack there too, if that partition is still empty.");
+                widgets::hint(ui, "Alto packs (.dsk/.bfs) chosen as the rigid disk are copied into this partition of a companion .dorado T-300 image. AltoMesaDorado and DoradoLispMC boot partition 19 unless you hold a partition key. 1981 Smalltalk uses partitions 1–5 and boots 5. Selecting another empty partition copies the pack there.");
                 opts.insert("dorado.alto_partition".into(), part);
             }
         });
         match model {
             Model::Alto => widgets::card(ui, "Diablo drive 1", |ui| {
-                ui.add(egui::Label::new(self.edit.option("alto.disk1").unwrap_or("None")).wrap());
+                show_path(ui, self.edit.option("alto.disk1"));
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     if ui.button("Choose…").clicked() {
                         self.open(Pick::Diablo1);
@@ -770,16 +809,20 @@ impl Settings {
         }
         if model == Model::Alto {
             widgets::card(ui, "Trident drives", |ui| {
-                egui::ComboBox::from_id_salt("trident_unit")
-                    .selected_text(format!("Unit {}", self.trident_unit))
-                    .show_ui(ui, |ui| {
-                        for unit in 0..machine::alto::trident::MAX_DRIVES {
-                            ui.selectable_value(&mut self.trident_unit, unit, format!("Unit {unit}"));
-                        }
-                    });
+                ui.horizontal(|ui| {
+                    ui.label("Drive");
+                    egui::ComboBox::from_id_salt("trident_unit")
+                        .selected_text(format!("Unit {}", self.trident_unit))
+                        .show_ui(ui, |ui| {
+                            for unit in 0..machine::alto::trident::MAX_DRIVES {
+                                ui.selectable_value(&mut self.trident_unit, unit, format!("Unit {unit}"));
+                            }
+                        });
+                });
                 let unit = self.trident_unit;
                 let key = format!("alto.trident{unit}");
-                ui.add(egui::Label::new(self.edit.option(&key).unwrap_or("None")).wrap());
+                show_path(ui, self.edit.option(&key));
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     if ui.button("Choose…").clicked() {
                         self.open(Pick::Trident(unit, None));
@@ -800,7 +843,8 @@ impl Settings {
         }
         if model.has_floppy() {
             widgets::card(ui, "Floppy disk", |ui| {
-                ui.add(egui::Label::new(name(&self.edit.floppy)).wrap());
+                let floppy = self.edit.floppy.as_ref().map(|p| p.display().to_string());
+                show_path(ui, floppy.as_deref());
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     if ui.button("Choose…").clicked() {
@@ -813,7 +857,7 @@ impl Settings {
                 });
             });
         }
-        widgets::card(ui, "Timing", |ui| {
+        widgets::card(ui, "Speed", |ui| {
             ui.checkbox(&mut self.edit.fast_disks, "Uncap disk and floppy speed");
         });
     }
@@ -833,7 +877,7 @@ impl Settings {
                 });
             });
             ui.radio_value(&mut self.edit.net_interface, NetInterface::Local, "Local network services");
-            widgets::hint(ui, "The emulator's own boot, file and name servers for this machine. Each service below that is turned on answers on this machine's Ethernet.");
+            widgets::hint(ui, "Built-in boot, file, and name servers for this machine.");
         });
         if self.edit.net_interface == NetInterface::Local {
             self.local_services(ui);
@@ -848,7 +892,7 @@ impl Settings {
                     widgets::row(ui, label, |ui| {
                         ui.add(widgets::text_edit(v));
                         if crate::serial::Link::check(v).is_err() {
-                            ui.colored_label(ui.visuals().error_fg_color, "Not understood");
+                            ui.colored_label(ui.visuals().error_fg_color, "Invalid");
                         }
                     });
                 }
@@ -858,14 +902,15 @@ impl Settings {
     }
 
     fn download_instructions(ui: &mut egui::Ui, model: Model, rows: &mut Vec<crate::localnet::services::ShareRow>) {
-        ui.label("Downloads and volumes by operating system");
+        widgets::divider(ui, 6.);
+        ui.label("Downloads and volumes");
         for preset in crate::localnet::presets::for_model(model) {
             egui::CollapsingHeader::new(preset.label).id_salt(preset.id).show(ui, |ui| {
                 if let Some(command) = preset.mirror_command() {
                     widgets::hint(ui, "Run in the folder containing parc-mirror.py and boot-presets.txt.");
                     widgets::command(ui, &command);
                 } else {
-                    widgets::hint(ui, "Supply the boot files from your own media.");
+                    widgets::hint(ui, "Supply boot files from your own media.");
                 }
                 let folders = preset.volume_folders();
                 let media = preset.own_media().collect::<Vec<_>>();
@@ -884,14 +929,14 @@ impl Settings {
                 if ui.button("Add missing rows").clicked() {
                     preset.add_volume_rows(rows);
                 }
-                widgets::hint(ui, "Choose a folder for each row below and check On.");
+                widgets::hint(ui, "Then choose a folder for each row and check On.");
                 if !media.is_empty() {
                     widgets::hint(ui, &format!("Put {} in Boot, or select each <Boot> row under Boot server and click Choose file.", media.join(", ")));
                 }
                 if preset.cedar_install() {
-                    widgets::hint(ui, "Enable Share folders over Pup FTP for installation. The command adds the installer fonts to CedarFonts.");
+                    widgets::hint(ui, "Requires Pup FTP enabled. The mirror command also populates CedarFonts.");
                 } else if preset.id == "1100-klamath" {
-                    widgets::hint(ui, "Enable Pup boot and Share folders over Pup FTP. Choose alphamesa-ether (BS V) for the September Othello installer.");
+                    widgets::hint(ui, "Requires Pup boot and Pup FTP. Use alphamesa-ether (BS V) for the September Othello installer.");
                 }
             });
         }
@@ -920,7 +965,14 @@ impl Settings {
                     Model::Dolphin => "dolphin.boot_dir",
                     _ => "alto.boot_dir",
                 };
-                ui.add(egui::Label::new(self.edit.option(key).unwrap_or("Optional numbered boot folder")).wrap());
+                match self.edit.option(key) {
+                    Some(dir) => {
+                        ui.add(egui::Label::new(dir).wrap());
+                    }
+                    None => {
+                        widgets::quiet(ui, "Boot folder: None (optional)");
+                    }
+                }
                 ui.horizontal(|ui| {
                     if ui.button("Choose folder…").clicked() {
                         self.open(Pick::BootFolder(key));
@@ -953,25 +1005,25 @@ impl Settings {
                         }
                     });
                 let mut sel = self.boot_sel.filter(|&k| k < rows.len());
-                style::group_frame(ui.visuals()).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
+                widgets::list_well(ui, |ui| {
                     if rows.is_empty() {
-                        widgets::quiet(ui, "No boot files. Press + to add one.");
+                        widgets::quiet(ui, "No boot files.");
                         return;
                     }
-                    egui::Grid::new("bootfiles").num_columns(3).spacing([6., 4.]).show(ui, |ui| {
+                    let field_width = (ui.available_width() - 95.).clamp(180., 460.);
+                    egui::Grid::new("bootfiles").min_col_width(0.).num_columns(3).spacing([6., 4.]).show(ui, |ui| {
                         for (k, r) in rows.iter_mut().enumerate() {
                             if ui.selectable_label(sel == Some(k), format!("{}", k + 1)).clicked() {
                                 sel = Some(k);
                             }
-                            let t = ui.add_sized([420., style::CONTROL], widgets::text_edit(r));
+                            let t = ui.add_sized([field_width, style::CONTROL], widgets::text_edit(r));
                             if t.gained_focus() {
                                 sel = Some(k);
                             }
                             let valid = crate::localnet::BootFile::parse(r)
                                 .is_some_and(|b| ten || (!b.xns && b.number <= u16::MAX as u64));
                             if !valid {
-                                ui.colored_label(ui.visuals().error_fg_color, "Not understood");
+                                ui.colored_label(ui.visuals().error_fg_color, "Invalid");
                             } else {
                                 ui.label("");
                             }
@@ -1003,10 +1055,10 @@ impl Settings {
                 if ten {
                     widgets::hint(
                         ui,
-                        "xns NUMBER FILE answers an Ethernet boot for the 48-bit boot file number (hexadecimal); pup NUMBER FILE answers an EFTP boot file request (octal). FILE is a shared file such as [Cyan]<Cedar6.1>Top>DLion.germ (highest version) or a path on this computer. Germs are sent with their checksum set, as BootSmash did.",
+                        "Use xns HEX48 FILE (48-bit hex) or pup OCTAL FILE (EFTP). Enter a local path or a shared path such as [Cyan]<Cedar6.1>Top>DLion.germ. Omitting the version selects the latest. Dunnock sets germ checksums automatically.",
                     );
                 } else {
-                    widgets::hint(ui, "pup NUMBER FILE uses an octal number and a shared IFS name or local file. The first row wins. Expand the matching preset under Pup File server for downloads and volumes.");
+                    widgets::hint(ui, "Use pup OCTAL FILE with a shared IFS path or local file. The first matching row wins.");
                 }
             }
         });
@@ -1017,14 +1069,13 @@ impl Settings {
         let mut pick: Option<usize> = None;
         widgets::card(ui, "Pup File server", |ui| {
             flag(&mut self.edit.options, ui, "file_server", "Share folders over Pup FTP");
-            Self::download_instructions(ui, self.edit.model, &mut rows);
-            style::group_frame(ui.visuals()).show(ui, |ui| {
-                ui.set_width(ui.available_width());
+            widgets::list_well(ui, |ui| {
                 if rows.is_empty() {
-                    widgets::quiet(ui, "No folders shared. Press + to add one.");
+                    widgets::quiet(ui, "No shared folders.");
                     return;
                 }
-                egui::Grid::new("shares").num_columns(6).spacing([6., 4.]).show(ui, |ui| {
+                let dir_width = (ui.available_width() - 320.).clamp(60., 220.);
+                egui::Grid::new("shares").min_col_width(0.).num_columns(6).spacing([6., 4.]).show(ui, |ui| {
                     ui.label("");
                     widgets::quiet(ui, "On").on_hover_text("Shared");
                     widgets::quiet(ui, "Server");
@@ -1036,26 +1087,14 @@ impl Settings {
                             sel = Some(k);
                         }
                         ui.checkbox(&mut r.on, "");
-                        let sv = ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 2.;
-                            ui.label("[");
-                            let r = ui.add_sized([70., style::CONTROL], widgets::text_edit(&mut r.server).hint_text("Dunnock"));
-                            ui.label("]");
-                            r
-                        });
-                        let n = ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 2.;
-                            ui.label("<");
-                            let r = ui.add_sized([84., style::CONTROL], widgets::text_edit(&mut r.name));
-                            ui.label(">");
-                            r
-                        });
-                        let d = ui.add_sized([200., style::CONTROL], widgets::text_edit(&mut r.dir));
+                        let server = ui.add_sized([70., style::CONTROL], widgets::text_edit(&mut r.server).hint_text("Dunnock"));
+                        let volume = ui.add_sized([84., style::CONTROL], widgets::text_edit(&mut r.name));
+                        let d = ui.add_sized([dir_width, style::CONTROL], widgets::text_edit(&mut r.dir));
                         let c = ui.button("Choose…");
                         if c.clicked() {
                             pick = Some(k);
                         }
-                        if sv.inner.gained_focus() || n.inner.gained_focus() || d.gained_focus() || c.clicked() {
+                        if server.gained_focus() || volume.gained_focus() || d.gained_focus() || c.clicked() {
                             sel = Some(k);
                         }
                         ui.end_row();
@@ -1087,11 +1126,13 @@ impl Settings {
             widgets::hint(
                 ui,
                 if ten {
-                    "Each folder is a volume of the server named, and every server name is a Pup host of its own: /tmp/a shared as [Cyan]<TEST1> makes /tmp/a/b/c.txt [Cyan]<TEST1>b>c.txt. A folder with no server is on Dunnock. A folder exported from an IFS with a MANIFEST.tsv is served as the archive describes it, read-only, title-case names included; any other folder by its own file names, versions written name!N. Names match without regard to case."
+                    "A blank server defaults to Dunnock. Sharing /tmp/a as [Cyan]<TEST1> maps /tmp/a/b/c.txt to [Cyan]<TEST1>b>c.txt."
                 } else {
-                    "Share an ordinary writable folder for user files. Mirrors with MANIFEST.tsv are read-only. All server names reach the same Pup host, so give each volume a distinct name. With /tmp/a shared as <TEST1>, /tmp/a/b/c.txt is {Dunnock}<TEST1>b>c.txt. Names match without regard to case."
+                    "All servers share one Pup host. Give each volume a distinct name, as in {Dunnock}<TEST1>b>c.txt."
                 },
             );
+            widgets::hint(ui, "Folders with MANIFEST.tsv are read-only. Other folders use name!N versions. Names are case-insensitive.");
+            Self::download_instructions(ui, self.edit.model, &mut rows);
         });
         if rows != before {
             services::set_share_rows(&mut self.edit.options, &rows);
@@ -1106,13 +1147,13 @@ impl Settings {
             let mut rows = services::accounts(&self.edit.options);
             let before = rows.clone();
             let mut sel = self.account_sel.filter(|&k| k < rows.len());
-            style::group_frame(ui.visuals()).show(ui, |ui| {
-                ui.set_width(ui.available_width());
+            widgets::list_well(ui, |ui| {
                 if rows.is_empty() {
-                    widgets::quiet(ui, "No accounts. Press + to add one.");
+                    widgets::quiet(ui, "No accounts.");
                     return;
                 }
-                egui::Grid::new("gv_accounts").num_columns(4).spacing([6., 4.]).show(ui, |ui| {
+                let width = ((ui.available_width() - 85.) / 2.).clamp(90., 200.);
+                egui::Grid::new("gv_accounts").min_col_width(0.).num_columns(4).spacing([6., 4.]).show(ui, |ui| {
                     ui.label("");
                     widgets::quiet(ui, "On");
                     widgets::quiet(ui, "User");
@@ -1121,8 +1162,8 @@ impl Settings {
                     for (k, row) in rows.iter_mut().enumerate() {
                         let number = ui.selectable_label(sel == Some(k), (k + 1).to_string());
                         let enabled = ui.checkbox(&mut row.on, "");
-                        let user = ui.add_sized([165., style::CONTROL], widgets::text_edit(&mut row.user).hint_text("CedarUser.pa"));
-                        let password = ui.add_sized([165., style::CONTROL], widgets::text_edit(&mut row.password).password(true));
+                        let user = ui.add_sized([width, style::CONTROL], widgets::text_edit(&mut row.user).hint_text("CedarUser.pa"));
+                        let password = ui.add_sized([width, style::CONTROL], widgets::text_edit(&mut row.password).password(true));
                         if number.clicked() || enabled.clicked() || user.gained_focus() || password.gained_focus() {
                             sel = Some(k);
                         }
@@ -1148,7 +1189,7 @@ impl Settings {
                     widgets::warning(ui, &format!("{} appears twice. The first enabled account is used.", row.user.trim()));
                 }
             }
-            widgets::hint(ui, "Use full names such as CedarUser.pa. Passwords are stored in plain text in this machine’s configuration.");
+            widgets::hint(ui, "Use full names (e.g. CedarUser.pa). Passwords are saved in plain text in the machine config.");
             if rows != before {
                 services::set_accounts(&mut self.edit.options, &rows);
             }
@@ -1165,7 +1206,7 @@ impl Settings {
                         }
                     });
                 });
-                widgets::hint(ui, "Always answered: the time (from this machine's clock setting), name and address lookups for the servers above, and the workstation's Pup host number.");
+                widgets::hint(ui, "Built-in time (using the machine clock), server name lookups, and Pup host number are always served.");
             });
         }
     }
@@ -1240,13 +1281,13 @@ impl Settings {
         let start = self.edit.tod_start_unix();
         let weekday = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][start.div_euclid(86_400).rem_euclid(7) as usize];
         ui.horizontal(|ui| {
-            ui.label(format!("The guest's clock starts at {weekday} {}", DateTime::from_unix(start)));
+            ui.label(format!("Starts at {weekday} {}", DateTime::from_unix(start)));
             if self.edit.tod_mode == TodMode::Offset && ui.add_enabled(!self.edit.tod_offset.is_zero(), egui::Button::new("Reset")).clicked() {
                 self.edit.tod_offset = Default::default();
             }
         });
         if !(1901..=2036).contains(&DateTime::from_unix(start).year) {
-            ui.label(egui::RichText::new("Out of range: the date must be between 1901 and 2036").color(egui::Color32::from_rgb(220, 170, 90)));
+            ui.colored_label(ui.visuals().warn_fg_color, "Date must be between 1901 and 2036.");
         }
         ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
@@ -1256,7 +1297,7 @@ impl Settings {
     /// One EEPROM field as a row: label and its control.
     fn field_row(ui: &mut egui::Ui, sys: &mut sysconfig::SysConfig, key: &str, label: &str) {
         let f = sysconfig::field_by_key(key);
-        ui.label(format!("{label}:"));
+        ui.label(label);
         match f.kind {
             Kind::Flag { .. } => {
                 let mut on = sys.flag(f);
@@ -1296,29 +1337,29 @@ impl Settings {
         let mut installed = if duke { 12 } else { self.edit.installed_memory.unwrap_or(seen) };
         let mut reserve = self.edit.installed_memory.is_some();
         let mut pilot = if reserve { seen.min(installed) } else { installed };
-        widgets::card(ui, "Memory", |ui| egui::Grid::new("memory").num_columns(2).show(ui, |ui| {
-            ui.label("Installed memory:");
-            if duke {
-                ui.label("4.0 MB (DCM-2)");
-            } else {
-                egui::ComboBox::from_id_salt("installed").selected_text(name(installed)).show_ui(ui, |ui| {
-                    for c in CODES {
-                        ui.selectable_value(&mut installed, c, name(c));
-                    }
-                });
-            }
-            ui.end_row();
-            ui.label("Reserve memory for Smalltalk-80:");
-            ui.checkbox(&mut reserve, "").on_hover_text("Pilot is told about less memory than is installed; Smalltalk-80 keeps its objects in the rest.");
-            ui.end_row();
+        widgets::card(ui, "Memory", |ui| widgets::form(ui, "memory", |ui| {
+            widgets::row(ui, "Installed memory", |ui| {
+                if duke {
+                    ui.label("4.0 MB (DCM-2)");
+                } else {
+                    egui::ComboBox::from_id_salt("installed").selected_text(name(installed)).show_ui(ui, |ui| {
+                        for c in CODES {
+                            ui.selectable_value(&mut installed, c, name(c));
+                        }
+                    });
+                }
+            });
+            widgets::row(ui, "Reserve memory for Smalltalk-80", |ui| {
+                ui.checkbox(&mut reserve, "").on_hover_text("Reports less memory to Pilot so Smalltalk-80 can use the remainder.");
+            });
             if reserve {
-                ui.label("Pilot sees:");
-                egui::ComboBox::from_id_salt("pilot").selected_text(name(pilot.min(installed))).show_ui(ui, |ui| {
-                    for c in CODES.into_iter().filter(|c| *c <= installed) {
-                        ui.selectable_value(&mut pilot, c, name(c));
-                    }
+                widgets::row(ui, "Pilot sees", |ui| {
+                    egui::ComboBox::from_id_salt("pilot").selected_text(name(pilot.min(installed))).show_ui(ui, |ui| {
+                        for c in CODES.into_iter().filter(|c| *c <= installed) {
+                            ui.selectable_value(&mut pilot, c, name(c));
+                        }
+                    });
                 });
-                ui.end_row();
             }
         }));
         if reserve {
@@ -1333,7 +1374,7 @@ impl Settings {
     fn section_disk(&mut self, ui: &mut egui::Ui, duke: bool) {
         let sys = &mut self.edit.daybreak;
         let current = if sys.disk_auto {
-            "Automatic (from the loaded disk)".to_string()
+            "Automatic (from disk)".to_string()
         } else {
             sys.drive_type().map(|d| d.label.to_string()).unwrap_or_else(|| {
                 let (c, h, s) = sys.disk_geometry();
@@ -1343,19 +1384,20 @@ impl Settings {
         // The 6085-2's own drives lead its list.
         let big = |d: &&sysconfig::DriveType| matches!(d.key, "355-100" | "xt2190");
         let drives = sysconfig::DRIVE_TYPES.iter().filter(|d| duke && big(d)).chain(sysconfig::DRIVE_TYPES.iter().filter(|d| !(duke && big(d))));
-        ui.horizontal(|ui| {
-            ui.label("Drive type (EEPROM):");
-            egui::ComboBox::from_id_salt("disk").width(340.0).selected_text(current).show_ui(ui, |ui| {
-                if ui.selectable_label(sys.disk_auto, "Automatic (from the loaded disk)").clicked() {
-                    sys.disk_auto = true;
-                }
-                for d in drives {
-                    let on = !sys.disk_auto && sys.drive_type() == Some(d);
-                    if ui.selectable_label(on, format!("{}  ({} cyl, {} heads)", d.label, d.cylinders, d.heads)).clicked() {
-                        sys.set_drive_type(d);
-                        sys.disk_auto = false;
+        widgets::form(ui, "disk-eeprom", |ui| {
+            widgets::row(ui, "Drive type (EEPROM)", |ui| {
+                egui::ComboBox::from_id_salt("disk").width(300.0).selected_text(current).show_ui(ui, |ui| {
+                    if ui.selectable_label(sys.disk_auto, "Automatic (from disk)").clicked() {
+                        sys.disk_auto = true;
                     }
-                }
+                    for d in drives {
+                        let on = !sys.disk_auto && sys.drive_type() == Some(d);
+                        if ui.selectable_label(on, format!("{}  ({} cyl, {} heads)", d.label, d.cylinders, d.heads)).clicked() {
+                            sys.set_drive_type(d);
+                            sys.disk_auto = false;
+                        }
+                    }
+                });
             });
         });
     }
@@ -1365,37 +1407,38 @@ impl Settings {
     fn section_options(&mut self, ui: &mut egui::Ui, duke: bool) {
         let sys = &mut self.edit.daybreak;
         let pc = sysconfig::field_by_key("pc_board");
-        widgets::card(ui, "Options", |ui| egui::Grid::new("options").num_columns(2).show(ui, |ui| {
+        widgets::card(ui, "Options", |ui| widgets::form(ui, "options", |ui| {
             let mut on = sys.flag(pc);
             if duke {
-                ui.label("PC option:");
-                egui::ComboBox::from_id_salt("pc").width(300.0).selected_text(if on { "PC Emulation (80186)" } else { "None" }).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut on, false, "None");
-                    ui.selectable_value(&mut on, true, "PC Emulation (80186)");
-                    ui.add_enabled(false, egui::Button::selectable(false, "Companion 386 (PCX; not emulated)"));
+                widgets::row(ui, "PC option", |ui| {
+                    egui::ComboBox::from_id_salt("pc").width(280.0).selected_text(if on { "PC Emulation (80186)" } else { "None" }).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut on, false, "None");
+                        ui.selectable_value(&mut on, true, "PC Emulation (80186)");
+                        ui.add_enabled(false, egui::Button::selectable(false, "Companion 386 (PCX; not emulated)"));
+                    });
                 });
             } else {
-                ui.label("PC Emulation (80186):");
-                ui.checkbox(&mut on, "");
+                widgets::row(ui, "PC Emulation (80186)", |ui| {
+                    ui.checkbox(&mut on, "");
+                });
             }
             sys.set_flag(pc, on);
-            ui.end_row();
-            ui.label("Laser printer:");
-            let cur = sys.laser_option();
-            egui::ComboBox::from_id_salt("laser").width(300.0).selected_text(cur.label()).show_ui(ui, |ui| {
-                for o in sysconfig::LaserOption::ALL {
-                    if ui.selectable_label(cur == o, o.label()).clicked() {
-                        sys.set_laser_option(o);
+            widgets::row(ui, "Laser printer", |ui| {
+                let cur = sys.laser_option();
+                egui::ComboBox::from_id_salt("laser").width(280.0).selected_text(cur.label()).show_ui(ui, |ui| {
+                    for o in sysconfig::LaserOption::ALL {
+                        if ui.selectable_label(cur == o, o.label()).clicked() {
+                            sys.set_laser_option(o);
+                        }
                     }
-                }
+                });
             });
-            ui.end_row();
         }));
     }
 
     fn section_console_and_boot(&mut self, ui: &mut egui::Ui) {
         let sys = &mut self.edit.daybreak;
-        widgets::card(ui, "Display, keyboard and floppy", |ui| egui::Grid::new("console").num_columns(2).show(ui, |ui| {
+        widgets::card(ui, "Console & floppy", |ui| widgets::form(ui, "console", |ui| {
             let colour = sys.flag(sysconfig::field_by_key("display_color"));
             let large = sysconfig::field_by_key("display_large");
             let mut on = sys.flag(large);
@@ -1405,17 +1448,17 @@ impl Settings {
                 (true, false) => "13 inch (colour)",
                 (true, true) => "15 inch (colour)",
             };
-            ui.label("Screen size:");
-            egui::ComboBox::from_id_salt("screen").selected_text(size(on)).show_ui(ui, |ui| {
-                ui.selectable_value(&mut on, false, size(false));
-                ui.selectable_value(&mut on, true, size(true));
+            widgets::row(ui, "Screen size", |ui| {
+                egui::ComboBox::from_id_salt("screen").selected_text(size(on)).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut on, false, size(false));
+                    ui.selectable_value(&mut on, true, size(true));
+                });
             });
             sys.set_flag(large, on);
-            ui.end_row();
             Self::field_row(ui, sys, "keyboard", "Keyboard");
             Self::field_row(ui, sys, "floppy0", "Floppy drive");
         }));
-        widgets::card(ui, "Boot", |ui| egui::Grid::new("boot").num_columns(2).show(ui, |ui| {
+        widgets::card(ui, "Boot", |ui| widgets::form(ui, "boot", |ui| {
             Self::field_row(ui, sys, "boot_device", "Default boot device");
             Self::field_row(ui, sys, "boot_icons", "Icons at boot");
             Self::field_row(ui, sys, "boot_diagnostics", "Default boot diagnostics");
@@ -1427,7 +1470,7 @@ impl Settings {
     fn section_advanced(&mut self, ui: &mut egui::Ui, duke: bool) {
         widgets::card(ui, "", |ui| egui::CollapsingHeader::new("Advanced").id_salt("advanced").show(ui, |ui| {
             let sys = &mut self.edit.daybreak;
-            egui::Grid::new("advanced").num_columns(2).show(ui, |ui| {
+            widgets::form(ui, "advanced", |ui| {
                 Self::field_row(ui, sys, "boot_rigid", "Rigid disk boot allowed");
                 Self::field_row(ui, sys, "boot_floppy", "Floppy disk boot allowed");
                 Self::field_row(ui, sys, "boot_ethernet", "Ethernet boot allowed");
@@ -1435,32 +1478,34 @@ impl Settings {
                 Self::field_row(ui, sys, "virtual_memory", "Virtual memory size");
                 let color = sysconfig::field_by_key("display_color");
                 let mut colour = sys.flag(color);
-                ui.label("Colour display:");
-                if ui.checkbox(&mut colour, "").changed() {
-                    sys.set_flag(color, colour);
-                }
-                ui.end_row();
+                widgets::row(ui, "Colour display", |ui| {
+                    if ui.checkbox(&mut colour, "").changed() {
+                        sys.set_flag(color, colour);
+                    }
+                });
                 if !duke {
                     Self::field_row(ui, sys, "control_store", "Control store size");
                     Self::field_row(ui, sys, "hardware_version", "Hardware version");
                 }
-                ui.label("RAM bad pages (up to 26):");
-                ui.text_edit_singleline(&mut self.bad_pages_text);
-                ui.end_row();
+                widgets::row(ui, "RAM bad pages (up to 26)", |ui| {
+                    ui.add(widgets::text_edit(&mut self.bad_pages_text));
+                });
             });
+            ui.add_space(4.0);
             let mut use_file = self.edit.eeprom.is_some();
             ui.horizontal(|ui| {
-                ui.checkbox(&mut use_file, "Use an EEPROM image file instead:");
+                ui.checkbox(&mut use_file, "Use EEPROM image file");
                 if let Some(p) = &self.edit.eeprom {
-                    ui.label(p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+                    widgets::quiet(ui, p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
                 }
-                if ui.button("Browse…").clicked() {
+                if ui.button("Choose…").clicked() {
                     self.open(Pick::Eeprom);
                 }
             });
             if !use_file {
                 self.edit.eeprom = None;
             }
+            ui.add_space(4.0);
             if ui.button("Restore manufacturing defaults").clicked() {
                 let auto = self.edit.daybreak.disk_auto;
                 self.edit.daybreak = sysconfig::SysConfig { disk_auto: auto, ..Default::default() };

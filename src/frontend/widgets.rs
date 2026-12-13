@@ -25,14 +25,31 @@ pub fn hint(ui: &mut egui::Ui, text: &str) {
 
 /// Keep long commands readable and copy the original text without line wraps.
 pub fn command(ui: &mut egui::Ui, command: &str) {
-    ui.add(
-        egui::Label::new(RichText::new(command).monospace())
-            .wrap()
-            .selectable(true),
-    );
-    if ui.button("Copy command").clicked() {
-        ui.ctx().copy_text(command.to_owned());
-    }
+    list_well(ui, |ui| {
+        ui.add(
+            egui::Label::new(RichText::new(command).monospace())
+                .wrap()
+                .selectable(true),
+        );
+        ui.add_space(2.);
+        if ui.small_button("Copy command").clicked() {
+            ui.ctx().copy_text(command.to_owned());
+        }
+    });
+}
+
+/// A bordered well inside a card, for editable tables and command blocks.
+pub fn list_well<R>(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::new()
+        .fill(style::field_fill(ui.visuals()))
+        .stroke(style::field_stroke(ui.visuals()))
+        .corner_radius(style::RADIUS)
+        .inner_margin(egui::Margin::same(8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            content(ui)
+        })
+        .inner
 }
 
 /// A problem with what was entered, in the destructive colour.
