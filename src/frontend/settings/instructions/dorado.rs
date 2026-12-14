@@ -34,8 +34,8 @@ pub(super) const CATEGORIES: &[Category] = &[
                 accept 0 Alto partitions, answer N twice and accept 32000 VM pages. Y erases RD0.\n\
                 After the restart, answer No to a personal profile if Ivy is empty and let BringOver and \
                 BootTool finish (Cedar continues past the missing XC1-2-2-Fonts.df warning). To boot \
-                Cedar from disk thereafter, set Power-on keys to C (Cedar) with Pup boot enabled — \
-                Initial loads CedarDorado.eb (Pup 3113) and boots the installed Cedar volume from RD0. \
+                Cedar from disk thereafter, set Power-on keys back to None (Partition key None) and \
+                start — a plain triple-boot loads Cedar from RD0 (hold F for a full boot or L for Iago). \
                 Once logged in, run Checkpoint in CommandTool for fast rollback on subsequent boots.\n\
                 T-300 disk checks passed. On a T-80, BringOver \
                 stopped at MP 815 (Germ remote debugger). The archive lacks XC1-2-2-Fonts.df.",
