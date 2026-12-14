@@ -377,8 +377,7 @@ impl Settings {
             Pick::Floppy => self.edit.floppy = Some(path),
             Pick::Eeprom => self.edit.eeprom = Some(path),
             Pick::FtpDir(row) => {
-                use crate::localnet::services;
-                use crate::machine::dolphin::pupftp::Share;
+                use crate::localnet::{services, store::Share};
                 let mut rows = services::share_rows(&self.edit.options);
                 let dir = path.display().to_string();
                 match rows.get_mut(row) {
@@ -1161,11 +1160,7 @@ impl Settings {
             }
             widgets::hint(
                 ui,
-                if ten {
-                    "A blank server defaults to Dunnock. Sharing /tmp/a as [Cyan]<TEST1> maps /tmp/a/b/c.txt to [Cyan]<TEST1>b>c.txt."
-                } else {
-                    "All servers share one Pup host. Give each volume a distinct name, as in {Dunnock}<TEST1>b>c.txt."
-                },
+                "A blank server defaults to Dunnock. Each server name gets its own Pup host: sharing /tmp/a as [Cyan]<TEST1> maps /tmp/a/b/c.txt to [Cyan]<TEST1>b>c.txt.",
             );
             widgets::hint(ui, "Folders with MANIFEST.tsv are read-only. Other folders use name!N versions. Names are case-insensitive.");
             Self::download_instructions(ui, self.edit.model, &mut rows);

@@ -410,6 +410,154 @@ impl crate::net::PacketLink for LocalLink {
 /// Seconds since 1901 (the Alto and Pup time base).
 const SECONDS_1901_TO_1970: i64 = 2_177_452_800;
 
+fn start_pup_services(
+    out: Output,
+    pup_net: u8,
+    s: services::Services,
+    clock_offset: i64,
+    handle_boot: bool,
+) -> (Arc<PupNet>, Arc<Boot>) {
+    let logging = std::env::var_os("DUNNOCK_NETLOG").is_some();
+    let files: Vec<_> = if handle_boot {
+        s.boot_files.into_iter().filter(|b| if b.xns { s.xns_boot } else { s.pup_boot }).collect()
+    } else {
+        Vec::new()
+    };
+    let named_dunnock = s.shares.iter().any(|sh| sh.server.eq_ignore_ascii_case("Dunnock"));
+    let store = Arc::new(store::FileStore::new(if s.file_server || !files.is_empty() { s.shares } else { Vec::new() }));
+    if logging {
+        for l in &store.log {
+            eprintln!("localnet: {l}");
+        }
+    }
+    // One Pup host per server name; host 1 is the first (or "Dunnock").
+    // Also expose "Dunnock" when file_server is on so callers addressing
+    // {DUNNOCK} continue to work alongside named servers (eris, phylum, ...).
+    let mut servers = if s.file_server { store.servers() } else { Vec::new() };
+    if s.file_server && !servers.iter().any(|x| x.eq_ignore_ascii_case("Dunnock")) {
+        servers.push("Dunnock".into());
+    }
+    if servers.is_empty() {
+        servers.push("Dunnock".into());
+    }
+    let ours: Vec<u8> = (1..=servers.len() as u8).collect();
+    let net = Arc::new(PupNet {
+        out,
+        pup_net,
+        ours: ours.clone(),
+        st: Mutex::new(NetState::default()),
+        logging,
+        trace: std::env::var("DUNNOCK_NETLOG").is_ok_and(|v| v.trim() == "2"),
+    });
+    let primary = ours[0];
+    let mut names: Vec<(String, u8, u32)> = servers.iter().zip(&ours).map(|(n, &h)| (n.clone(), h, 0)).collect();
+    if s.grapevine {
+        names.push(("GrapevineRServer".into(), primary, 0o50));
+    }
+    let client_name = s.client_name.clone();
+
+    // FTP and LookupFile on every server host.
+    if s.file_server {
+        for (name, &h) in servers.iter().zip(&ours) {
+            let server = if name == "Dunnock" && !named_dunnock {
+                None
+            } else {
+                Some(name.clone())
+            };
+            let ftp = Arc::new(ftp::Ftp {
+                store: store.clone(),
+                server: server.clone(),
+                herald: format!("{name} Pup FTP Server (Dunnock)"),
+                clock_offset,
+            });
+            let net2 = net.clone();
+            bsp::listen(&net, h, 3, Arc::new(move |c| ftp.serve(c, &|l| net2.log(l))));
+            ftp::lookup_file(&net, h, store.clone(), server);
+        }
+    }
+
+    // Grapevine.
+    if s.grapevine {
+        gv::listen(&net, &s.accounts, servers.iter().zip(&ours).map(|(name, &host)| (name.as_str(), host)));
+    }
+
+    // Boot files.
+    let boot = Arc::new(Boot { files, store, busy: Mutex::new(Vec::new()) });
+
+    // Gateway information and misc services on every host.
+    let clock = clock_offset;
+    for &h in &ours {
+        let net2 = net.clone();
+        net.listen(h, 2, Arc::new(move |p: &Pup| {
+            if p.ptype == 0o200 {
+                net2.send(0o201, p.id, p.src, h, 2, &[net2.pup_net, net2.pup_net, h, 0]);
+            }
+        }));
+        let (net2, names, boot, client_name) = (net.clone(), names.clone(), boot.clone(), client_name.clone());
+        net.listen(h, 4, Arc::new(move |p: &Pup| misc(&net2, h, p, &names, &client_name, clock, &boot)));
+    }
+
+    (net, boot)
+}
+
+/// Local Pup services (multi-host FTP, LookupFile, Grapevine, name/time/gateway)
+/// bridged onto the 3 Mb/s Ethernet used by Alto, Dolphin and Dorado.
+pub struct Pup3 {
+    net: Arc<PupNet>,
+    pub(crate) replies: Receiver<Vec<u16>>,
+    next_poll: u64,
+}
+
+impl Pup3 {
+    pub fn new(pup_net: u8, s: services::Services, clock_offset: i64) -> Self {
+        let (tx, replies) = channel();
+        let (net, _) = start_pup_services(Output::Ethernet3(tx), pup_net, s, clock_offset, false);
+        Self { net, replies, next_poll: 0 }
+    }
+
+    pub fn has_host(&self, host: u8) -> bool {
+        self.net.ours.contains(&host)
+    }
+
+    pub fn receive(&self, frame: &[u16]) -> bool {
+        let bytes: Vec<u8> = frame[2..].iter().flat_map(|w| w.to_be_bytes()).collect();
+        let Some(p) = parse_pup(&bytes) else {
+            self.net.log("pup: bad checksum".into());
+            return false;
+        };
+        let host = if p.dst.host == 0 { self.net.ours[0] } else { p.dst.host };
+        if !self.net.ours.contains(&host) {
+            return false;
+        }
+        let handler = self.net.st.lock().unwrap().handlers.get(&(host, p.dst.socket)).cloned();
+        if let Some(h) = handler {
+            h(&p);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn poll(&mut self, now: u64) -> Option<Vec<u16>> {
+        if now < self.next_poll {
+            return None;
+        }
+        self.next_poll = now + 1_000_000;
+        self.replies.try_recv().ok()
+    }
+
+    pub fn next_event(&self) -> u64 {
+        self.next_poll
+    }
+}
+
+impl Drop for Pup3 {
+    fn drop(&mut self) {
+        // The BSP and misc listeners hold references back to the network.
+        self.net.st.lock().unwrap().handlers.clear();
+    }
+}
+
 impl LocalLink {
     /// The services `cfg`'s machine sees, on its Ethernet address.
     pub fn for_machine(cfg: &Config, local: [u8; 6]) -> LocalLink {
@@ -419,78 +567,11 @@ impl LocalLink {
     pub fn start(s: services::Services, clock_offset: i64, local: [u8; 6]) -> LocalLink {
         let (tx_in, rx_in) = channel::<Vec<u8>>();
         let (tx_out, rx_out) = channel::<Vec<u8>>();
-        let logging = std::env::var_os("DUNNOCK_NETLOG").is_some();
-        let files: Vec<_> = s.boot_files.into_iter().filter(|b| if b.xns { s.xns_boot } else { s.pup_boot }).collect();
-        let default_share = s.shares.iter().any(|sh| sh.server.is_empty());
-        let named_dunnock = s.shares.iter().any(|sh| sh.server.eq_ignore_ascii_case("Dunnock"));
-        let store = Arc::new(store::FileStore::new(if s.file_server || !files.is_empty() { s.shares } else { Vec::new() }));
-        if logging {
-            for l in &store.log {
-                eprintln!("localnet: {l}");
-            }
-        }
-        // One Pup host per server name; host 1 is the first (or "Dunnock").
-        let mut servers = if s.file_server { store.servers() } else { Vec::new() };
-        if s.file_server && default_share && !servers.iter().any(|x| x.eq_ignore_ascii_case("Dunnock")) {
-            servers.push("Dunnock".into());
-        }
-        if servers.is_empty() {
-            servers.push("Dunnock".into());
-        }
-        let ours: Vec<u8> = (1..=servers.len() as u8).collect();
-        let net = Arc::new(PupNet {
-            out: Output::Ethernet10(tx_out),
-            pup_net: PUP_NET,
-            ours: ours.clone(),
-            st: Mutex::new(NetState::default()),
-            logging,
-            trace: std::env::var("DUNNOCK_NETLOG").is_ok_and(|v| v.trim() == "2"),
-        });
-        let primary = ours[0];
-        let mut names: Vec<(String, u8, u32)> = servers.iter().zip(&ours).map(|(n, &h)| (n.clone(), h, 0)).collect();
-        if s.grapevine {
-            names.push(("GrapevineRServer".into(), primary, 0o50));
-        }
-        let client_name = s.client_name.clone();
+        let (net, boot) = start_pup_services(Output::Ethernet10(tx_out), PUP_NET, s, clock_offset, true);
 
-        // FTP and LookupFile on every server host.
-        if s.file_server {
-            for (name, &h) in servers.iter().zip(&ours) {
-                let only_default = name == "Dunnock" && !named_dunnock;
-                let server = if only_default { Some(String::new()) } else { Some(name.clone()) };
-                let ftp = Arc::new(ftp::Ftp { store: store.clone(), server: server.clone(), herald: format!("{name} Pup FTP Server (Dunnock)"), clock_offset });
-                let net2 = net.clone();
-                bsp::listen(&net, h, 3, Arc::new(move |c| ftp.serve(c, &|l| net2.log(l))));
-                ftp::lookup_file(&net, h, store.clone(), server);
-            }
-        }
-
-        // Grapevine.
-        if s.grapevine {
-            gv::listen(&net, &s.accounts, servers.iter().zip(&ours).map(|(name, &host)| (name.as_str(), host)));
-        }
-
-        // Boot files.
-        let boot = Arc::new(Boot { files, store, busy: Mutex::new(Vec::new()) });
-
-        // Gateway information and misc services on every host.
-        let clock = clock_offset;
-        for &h in &ours {
-            let net2 = net.clone();
-            net.listen(h, 2, Arc::new(move |p: &Pup| {
-                if p.ptype == 0o200 {
-                    net2.send(0o201, p.id, p.src, h, 2, &[PUP_NET, PUP_NET, h, 0]);
-                }
-            }));
-            let (net2, names, boot, client_name) = (net.clone(), names.clone(), boot.clone(), client_name.clone());
-            net.listen(h, 4, Arc::new(move |p: &Pup| misc(&net2, h, p, &names, &client_name, clock, &boot)));
-        }
-
-        let net2 = net.clone();
-        let boot2 = boot.clone();
         std::thread::spawn(move || {
             while let Ok(f) = rx_in.recv() {
-                net2.receive(&f, &|f| boot2.xns(&net2, f));
+                net.receive(&f, &|f| boot.xns(&net, f));
             }
         });
         LocalLink { tx: tx_in, rx: rx_out, local }
@@ -522,10 +603,10 @@ fn misc(net: &Arc<PupNet>, h: u8, p: &Pup, names: &[(String, u8, u32)], client_n
             match hit {
                 Some((hh, s)) => {
                     let s = sock.unwrap_or(s);
-                    let mut d = vec![PUP_NET, hh];
+                    let mut d = vec![net.pup_net, hh];
                     d.extend_from_slice(&s.to_be_bytes());
                     net.send(0o221, p.id, p.src, h, 4, &d);
-                    net.log(format!("name lookup {name} -> {PUP_NET:o}#{hh:o}#{s:o}"));
+                    net.log(format!("name lookup {name} -> {:o}#{hh:o}#{s:o}", net.pup_net));
                 }
                 None => {
                     net.send(0o222, p.id, p.src, h, 4, b"Name not found");
@@ -755,5 +836,119 @@ mod tests {
         let q = parse_pup(&r[14..]).unwrap();
         assert_eq!(q.ptype, 0o221);
         assert_eq!(q.data, [PUP_NET, 1, 0, 0, 0, 0o50]);
+    }
+
+    /// Multi-host Pup FTP over the 3 Mb/s Ethernet bridge: two servers sharing
+    /// the same volume name (`eris` and `phylum` both publishing `<Lisp>`) get
+    /// distinct Pup hosts and serve their own files.
+    #[test]
+    fn multihost_ftp_over_three_megabit_ethernet() {
+        let base = std::env::temp_dir().join(format!("dunnock-pup3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let eris_dir = base.join("eris-lisp");
+        let phylum_dir = base.join("phylum-lisp");
+        std::fs::create_dir_all(&eris_dir).unwrap();
+        std::fs::create_dir_all(&phylum_dir).unwrap();
+        std::fs::write(eris_dir.join("Harmony.txt"), b"from-eris").unwrap();
+        std::fs::write(phylum_dir.join("Lyric.txt"), b"from-phylum").unwrap();
+
+        let s = services::Services {
+            file_server: true,
+            shares: vec![
+                store::Share { server: "eris".into(), volume: "Lisp".into(), dir: eris_dir },
+                store::Share { server: "phylum".into(), volume: "Lisp".into(), dir: phylum_dir },
+            ],
+            ..Default::default()
+        };
+        let pup3 = Pup3::new(1, s, 0);
+        let send_3mb = |dst_host: u8, socket: u32, ptype: u8, id: u32, data: Vec<u8>| {
+            let p = Pup {
+                ptype, id, data,
+                dst: PupAddr { net: 1, host: dst_host, socket },
+                src: PupAddr { net: 1, host: 0o100, socket: 0o777 },
+            };
+            let mut frame = vec![u16::from_be_bytes([dst_host, 0o100]), u16::from_be_bytes(ET_PUP)];
+            frame.extend(words(&make_pup(&p)));
+            assert!(pup3.receive(&frame));
+        };
+        let recv_pup = || {
+            let frame = pup3.replies.recv_timeout(Duration::from_secs(2)).unwrap();
+            let bytes: Vec<u8> = frame[2..].iter().flat_map(|w| w.to_be_bytes()).collect();
+            parse_pup(&bytes).unwrap()
+        };
+
+        // Name lookup resolves eris and phylum to distinct hosts.
+        send_3mb(0, 4, 0o220, 1, b"eris".to_vec());
+        let eris_addr = recv_pup();
+        assert_eq!(eris_addr.ptype, 0o221);
+        let eris_host = eris_addr.data[1];
+
+        send_3mb(0, 4, 0o220, 2, b"phylum".to_vec());
+        let phylum_addr = recv_pup();
+        assert_eq!(phylum_addr.ptype, 0o221);
+        let phylum_host = phylum_addr.data[1];
+        assert_ne!(eris_host, phylum_host);
+
+        // Retrieve Lyric.txt from phylum over BSP using (Directory Lisp)(Server-Filename Lyric.txt).
+        send_3mb(phylum_host, 3, bsp::RFC, 100, vec![1, 0o100, 0, 0, 0o3, 0o77]);
+        let rfc = recv_pup();
+        assert_eq!(rfc.ptype, bsp::RFC);
+        assert_eq!(rfc.src.host, phylum_host);
+        let conn_sock = u32::from_be_bytes(rfc.data[2..6].try_into().unwrap());
+        send_3mb(phylum_host, conn_sock, bsp::ACK, 100, vec![2, 0, 0, 4, 4, 0]);
+        // Send M_RETRIEVE mark (1) + plist + M_EOC mark (6).
+        let plist = b"((Directory Lisp)(Server-Filename Lyric.txt))";
+        send_3mb(phylum_host, conn_sock, bsp::MARK, 100, vec![1]);
+        send_3mb(phylum_host, conn_sock, bsp::DATA, 101, plist.to_vec());
+        send_3mb(phylum_host, conn_sock, bsp::AMARK, 101 + plist.len() as u32, vec![6]);
+
+        // Wait for Here-Is-Property-List (0o13) + EOC (6), then send M_YES (3).
+        let mut saw_plist = false;
+        for _ in 0..20 {
+            let p = recv_pup();
+            if matches!(p.ptype, bsp::DATA | bsp::ADATA | bsp::MARK | bsp::AMARK) {
+                let ack_pos = p.id.wrapping_add(p.data.len() as u32);
+                if p.ptype == bsp::MARK || p.ptype == bsp::AMARK {
+                    if p.data == [0o13] {
+                        saw_plist = true;
+                    }
+                    if p.data == [6] && saw_plist {
+                        send_3mb(phylum_host, conn_sock, bsp::ACK, ack_pos, vec![2, 0, 0, 4, 4, 0]);
+                        break;
+                    }
+                }
+                if matches!(p.ptype, bsp::ADATA | bsp::AMARK) {
+                    send_3mb(phylum_host, conn_sock, bsp::ACK, ack_pos, vec![2, 0, 0, 4, 4, 0]);
+                }
+            }
+        }
+        assert!(saw_plist);
+
+        let pos = 102 + plist.len() as u32;
+        send_3mb(phylum_host, conn_sock, bsp::MARK, pos, vec![3]);
+        send_3mb(phylum_host, conn_sock, bsp::DATA, pos + 1, vec![0]);
+        send_3mb(phylum_host, conn_sock, bsp::AMARK, pos + 2, vec![6]);
+
+        let mut body = Vec::new();
+        let mut in_file = false;
+        for _ in 0..20 {
+            let p = recv_pup();
+            if matches!(p.ptype, bsp::MARK | bsp::AMARK) {
+                if p.data == [5] {
+                    in_file = true;
+                } else if p.data == [3] && in_file {
+                    break;
+                }
+            } else if matches!(p.ptype, bsp::DATA | bsp::ADATA) && in_file {
+                body.extend_from_slice(&p.data);
+            }
+            if matches!(p.ptype, bsp::ADATA | bsp::AMARK) {
+                let next = p.id.wrapping_add(p.data.len() as u32);
+                send_3mb(phylum_host, conn_sock, bsp::ACK, next, vec![2, 0, 0, 4, 4, 0]);
+            }
+        }
+        assert_eq!(body, b"from-phylum");
+        send_3mb(phylum_host, conn_sock, bsp::END, 100, Vec::new());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

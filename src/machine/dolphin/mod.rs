@@ -13,7 +13,6 @@ pub mod cpu;
 pub mod disasm;
 pub mod ether3;
 pub mod mem;
-pub mod pupftp;
 pub mod rdc;
 pub mod tms1000;
 pub mod microcode;
@@ -384,7 +383,7 @@ pub fn default_boards(rom_dir: &std::path::Path) -> Vec<Box<dyn Controller>> {
 
 /// The standard boards plus an RDC, with `disk` mounted as drive 0.
 /// `files`, if any, are published by the Pup FTP server.
-pub fn boards_with_disk(rom_dir: &std::path::Path, disk: Option<rdc::Sa4000>, files: Vec<pupftp::Share>) -> Vec<Box<dyn Controller>> {
+pub fn boards_with_disk(rom_dir: &std::path::Path, disk: Option<rdc::Sa4000>, files: Vec<crate::localnet::store::Share>) -> Vec<Box<dyn Controller>> {
     let mut server = ether3::BootServer::new(0o1, rom_dir.join("boot"));
     if !files.is_empty() {
         server = server.with_files(files);

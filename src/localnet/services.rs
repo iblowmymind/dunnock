@@ -50,7 +50,7 @@ impl ShareRow {
     /// `Server:Volume`, which two rows must not share.
     pub fn key(&self) -> String {
         let vol = if self.name.trim().is_empty() {
-            crate::machine::dolphin::pupftp::Share::default_name(std::path::Path::new(self.dir.trim()))
+            super::store::Share::default_name(std::path::Path::new(self.dir.trim()))
         } else {
             self.name.trim().to_string()
         };
@@ -190,8 +190,9 @@ impl Services {
             .into_iter()
             .filter(|r| r.on && !r.dir.trim().is_empty())
             .map(|r| {
-                let volume = crate::machine::dolphin::pupftp::Share::new(&r.name, PathBuf::from(r.dir.trim())).name;
-                super::store::Share { server: r.server.trim().to_string(), volume, dir: PathBuf::from(r.dir.trim()) }
+                let dir = PathBuf::from(r.dir.trim());
+                let volume = super::store::Share::volume_name(&r.name, &dir);
+                super::store::Share { server: r.server.trim().to_string(), volume, dir }
             })
             .collect();
         let get = |k: &str| o.get(&format!("{PREFIX}.{k}")).cloned().unwrap_or_default();

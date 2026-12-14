@@ -31,6 +31,43 @@ pub struct Share {
     pub dir: PathBuf,
 }
 
+impl Share {
+    /// `[SERVER]NAME=folder`, `NAME=folder`, or a bare folder published under
+    /// its own name on the default server.
+    pub fn parse(spec: &str) -> Option<Share> {
+        let spec = spec.trim();
+        if spec.is_empty() {
+            return None;
+        }
+        let (server, rest) = match spec.strip_prefix('[') {
+            Some(r) => match r.split_once(']') {
+                Some((s, tail)) => (s.trim().to_string(), tail.trim()),
+                None => (String::new(), spec),
+            },
+            None => (String::new(), spec),
+        };
+        match rest.split_once('=') {
+            Some((n, d)) if !n.contains(['/', '\\']) && !d.trim().is_empty() => {
+                let dir = PathBuf::from(d.trim());
+                Some(Share { server, volume: Self::volume_name(n, &dir), dir })
+            }
+            _ => {
+                let dir = PathBuf::from(rest);
+                Some(Share { server, volume: Self::default_name(&dir), dir })
+            }
+        }
+    }
+
+    pub fn volume_name(name: &str, dir: &Path) -> String {
+        if name.trim().is_empty() { Self::default_name(dir) } else { name.trim().to_string() }
+    }
+
+    /// The name a folder is published under when none is given: its own.
+    pub fn default_name(dir: &Path) -> String {
+        dir.file_name().and_then(|n| n.to_str()).filter(|n| !n.is_empty()).unwrap_or("Files").to_string()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Entry {
     /// Lower-case server name ("" when the share names none).

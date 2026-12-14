@@ -40,69 +40,6 @@ pub(super) fn listen<'a>(net: &Arc<PupNet>, accounts: &[Account], sites: impl It
     }));
 }
 
-/// On the 3 Mb wire all the file server names address the same host.
-/// BSP workers can send asynchronously, so poll at 1 ms of guest time.
-pub(crate) struct Registration3 {
-    net: Arc<PupNet>,
-    replies: std::sync::mpsc::Receiver<Vec<u16>>,
-    pub next_poll: u64,
-}
-
-impl Registration3 {
-    pub fn new(network: u8, host: u8, services: &super::services::Services) -> Self {
-        let (tx, replies) = std::sync::mpsc::channel();
-        let net = Arc::new(PupNet {
-            out: super::Output::Ethernet3(tx),
-            pup_net: network,
-            ours: vec![host],
-            st: Default::default(),
-            logging: std::env::var_os("DUNNOCK_NETLOG").is_some(),
-            trace: false,
-        });
-        let sites = services.shares.iter()
-            .filter(|s| services.file_server && !s.server.is_empty())
-            .map(|s| (s.server.as_str(), host))
-            .chain(std::iter::once(("Dunnock", host)));
-        listen(&net, &services.accounts, sites);
-        Self { net, replies, next_poll: 0 }
-    }
-
-    pub fn receive(&self, frame: &[u16]) -> bool {
-        // Check the socket before decoding so boot and FTP stay on their
-        // existing paths. The caller has already checked the Ethernet host.
-        let socket = (frame[7] as u32) << 16 | frame[8] as u32;
-        if !matches!(socket, POLL | ENQUIRY) && socket >> 16 != ENQUIRY {
-            return false;
-        }
-        let host = self.net.ours[0];
-        let handler = self.net.st.lock().unwrap().handlers.get(&(host, socket)).cloned();
-        if let Some(handle) = handler {
-            let bytes: Vec<_> = frame[2..].iter().flat_map(|w| w.to_be_bytes()).collect();
-            if let Some(p) = super::parse_pup(&bytes) {
-                if p.dst.host == host || p.dst.host == 0 {
-                    handle(&p);
-                }
-            }
-        }
-        true
-    }
-
-    pub fn poll(&mut self, now: u64) -> Option<Vec<u16>> {
-        if now < self.next_poll {
-            return None;
-        }
-        self.next_poll = now + 1_000_000;
-        self.replies.try_recv().ok()
-    }
-}
-
-impl Drop for Registration3 {
-    fn drop(&mut self) {
-        // The BSP listeners hold references back to the network.
-        self.net.st.lock().unwrap().handlers.clear();
-    }
-}
-
 const OP_EXPAND: u16 = 1;
 const OP_READ_MEMBERS: u16 = 2;
 const OP_READ_OWNERS: u16 = 3;
@@ -294,6 +231,7 @@ mod tests {
     fn registration_serves_the_first_enabled_matching_account_over_bsp() {
         use crate::localnet::services::Services;
         let services = Services {
+            grapevine: true,
             accounts: vec![
                 Account { on: false, user: "Second.pa".into(), password: "disabled".into() },
                 Account { on: true, user: "First.pa".into(), password: "first".into() },
@@ -302,7 +240,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let server = Registration3::new(1, 1, &services);
+        let server = crate::localnet::Pup3::new(1, services, 0);
         let reply = |kind| loop {
             let frame = server.replies.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
             let bytes: Vec<_> = frame[2..].iter().flat_map(|w| w.to_be_bytes()).collect();

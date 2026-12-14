@@ -275,12 +275,12 @@ impl Ether {
     /// the Dolphin): microcode boot files `<n>.eb` from `boot_dir`, Alto boot
     /// files / Breath of Life / BootDirectory as for the Dolphin, and, if
     /// `files` names any, a Pup FTP server publishing those folders.
-    pub fn with_boot_server(host: u8, boot_dir: PathBuf, files: Vec<crate::machine::dolphin::pupftp::Share>) -> Ether {
+    pub fn with_boot_server(host: u8, boot_dir: PathBuf, files: Vec<crate::localnet::store::Share>) -> Ether {
         Ether::with_servers(host, boot_dir, true, files)
     }
 
     /// As `with_boot_server`, with the boot service switched on or off.
-    pub fn with_servers(host: u8, boot_dir: PathBuf, boot: bool, files: Vec<crate::machine::dolphin::pupftp::Share>) -> Ether {
+    pub fn with_servers(host: u8, boot_dir: PathBuf, boot: bool, files: Vec<crate::localnet::store::Share>) -> Ether {
         let s = BootServer::configured(0o1, boot_dir, boot, files);
         Self::with_server(host, s)
     }

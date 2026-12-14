@@ -109,44 +109,44 @@ pub(super) const CATEGORIES: &[Category] = &[
         releases: &[
             release(
                 "Chorus",
-                "FTP Dunnock Dir/c <Lisp>Chorus>Basics> Ret/c Lisp.run Lisp.syms DolphinLispMC.eb \
+                "FTP ERIS Dir/c <Lisp>Chorus>Basics> Ret/c Lisp.run Lisp.syms DolphinLispMC.eb \
                 AltoD0MC.eb. Uses the February 1983 sysout.",
             )
                 .network("1100-alto")
                 .trees("eris/lisp/chorus/basics")
-                .command("lisp {DUNNOCK}<Lisp>Chorus>Basics>LISP.SYSOUT"),
+                .command("lisp {ERIS}<Lisp>Chorus>Basics>LISP.SYSOUT"),
             release(
                 "Fugue.4",
-                "FTP Dunnock Dir/c <Lisp>Fugue.4>Basics> Ret/c Lisp.run Lisp.syms DolphinLispMC.eb. \
+                "FTP ERIS Dir/c <Lisp>Fugue.4>Basics> Ret/c Lisp.run Lisp.syms DolphinLispMC.eb. \
                 Supply AltoD0MC.eb separately for return to Alto.",
             )
                 .network("1100-alto")
                 .trees("eris/lisp/fugue.4/basics")
-                .command("lisp {DUNNOCK}<Lisp>Fugue.4>Basics>LISP.SYSOUT"),
+                .command("lisp {ERIS}<Lisp>Fugue.4>Basics>LISP.SYSOUT"),
             release(
                 "Fugue.5",
-                "FTP Dunnock Dir/c <Lisp>Fugue.5>Current> Ret/c Lisp.run Lisp.syms DolphinLispMC.eb \
+                "FTP ERIS Dir/c <Lisp>Fugue.5>Current> Ret/c Lisp.run Lisp.syms DolphinLispMC.eb \
                 AltoD0MC.eb. Uses LISP.SYSOUT!2 and LISP.RUN!2 from Current.",
             )
                 .network("1100-alto")
                 .trees("eris/lisp/fugue.5/current")
-                .command("lisp {DUNNOCK}<Lisp>Fugue.5>Current>LISP.SYSOUT"),
+                .command("lisp {ERIS}<Lisp>Fugue.5>Current>LISP.SYSOUT"),
             release(
                 "Fugue.6",
-                "FTP Dunnock Dir/c <Lisp>Fugue.6>Basics> Ret/c Lisp.run Lisp.syms DolphinLispMC.eb \
+                "FTP ERIS Dir/c <Lisp>Fugue.6>Basics> Ret/c Lisp.run Lisp.syms DolphinLispMC.eb \
                 AltoD0MC.eb. Uses Lisp.sysout!1; Full, Small and Demo remain untested.",
             )
                 .network("1100-alto")
                 .trees("eris/lisp/fugue.6/basics")
-                .command("lisp {DUNNOCK}<Lisp>Fugue.6>Basics>Lisp.sysout"),
+                .command("lisp {ERIS}<Lisp>Fugue.6>Basics>Lisp.sysout"),
             release(
                 "Carol",
-                "FTP Dunnock Dir/c <Lisp>Carol>Basics> Ret/c Lisp.run Lisp.syms DolphinLispMC.eb \
+                "FTP ERIS Dir/c <Lisp>Carol>Basics> Ret/c Lisp.run Lisp.syms DolphinLispMC.eb \
                 AltoD0MC.eb. Uses the September 1984 LISP.SYSOUT!1.",
             )
                 .network("1100-alto")
                 .trees("eris/lisp/carol/basics")
-                .command("lisp {DUNNOCK}<Lisp>Carol>Basics>LISP.SYSOUT"),
+                .command("lisp {ERIS}<Lisp>Carol>Basics>LISP.SYSOUT"),
             release(
                 "Carol 9.6",
                 "Retrieve Carol's loader and microcode as above, then substitute your Carol 9.6 sysout \
@@ -154,24 +154,24 @@ pub(super) const CATEGORIES: &[Category] = &[
             )
                 .network("1100-alto")
                 .trees("eris/lisp/carol/basics")
-                .command("lisp {DUNNOCK}<Lisp>Carol>Basics>LISP.SYSOUT"),
+                .command("lisp {ERIS}<Lisp>Carol>Basics>LISP.SYSOUT"),
             release(
                 "Harmony",
-                "FTP Dunnock Dir/c <Lisp>Harmony>Basics> Ret/c Lisp.run Lisp.syms DolphinLispMC.eb \
+                "FTP ERIS Dir/c <Lisp>Harmony>Basics> Ret/c Lisp.run Lisp.syms DolphinLispMC.eb \
                 AltoD0MC.eb. Uses LISP.SYSOUT!15; allow several emulated minutes for the system init \
                 prompt.",
             )
                 .network("1100-alto")
                 .trees("eris/lisp/harmony/basics")
-                .command("lisp {DUNNOCK}<Lisp>Harmony>Basics>LISP.SYSOUT"),
+                .command("lisp {ERIS}<Lisp>Harmony>Basics>LISP.SYSOUT"),
             release(
                 "Intermezzo",
-                "FTP Dunnock Dir/c <Lisp>Intermezzo>Basics> Ret/c Lisp.run Lisp.syms DolphinLispMC.eb \
+                "FTP ERIS Dir/c <Lisp>Intermezzo>Basics> Ret/c Lisp.run Lisp.syms DolphinLispMC.eb \
                 AltoD0MC.eb. Uses LISP.SYSOUT!11.",
             )
                 .network("1100-alto")
                 .trees("eris/lisp/intermezzo/basics")
-                .command("lisp {DUNNOCK}<Lisp>Intermezzo>Basics>LISP.SYSOUT"),
+                .command("lisp {ERIS}<Lisp>Intermezzo>Basics>LISP.SYSOUT"),
             release(
                 "JCAI • Boot fails",
                 "The August 1985 sysout enters Raid with Called from uCode 303Q. The archive includes \

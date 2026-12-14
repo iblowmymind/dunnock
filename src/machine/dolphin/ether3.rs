@@ -485,7 +485,7 @@ pub fn legacy_share_rows(opts: &std::collections::BTreeMap<String, String>, pref
     }
     if rows.is_empty() {
         if let Some(d) = opts.get(&format!("{prefix}.file_server_dir")).filter(|d| !d.trim().is_empty()) {
-            rows.push((super::pupftp::Share::default_name(std::path::Path::new(d.trim())), d.clone()));
+            rows.push((crate::localnet::store::Share::default_name(std::path::Path::new(d.trim())), d.clone()));
         }
     }
     rows.retain(|(_, d)| !d.trim().is_empty());
@@ -493,9 +493,9 @@ pub fn legacy_share_rows(opts: &std::collections::BTreeMap<String, String>, pref
 }
 
 /// The shares D0FTPDIR names, if it is set.
-pub fn env_shares() -> Option<Vec<super::pupftp::Share>> {
+pub fn env_shares() -> Option<Vec<crate::localnet::store::Share>> {
     let v = std::env::var_os("D0FTPDIR")?;
-    Some(std::env::split_paths(&v).filter_map(|p| super::pupftp::Share::parse(&p.to_string_lossy())).collect())
+    Some(std::env::split_paths(&v).filter_map(|p| crate::localnet::store::Share::parse(&p.to_string_lossy())).collect())
 }
 
 /// A Pup "MiscServices" boot server answering D0 microcode requests
@@ -511,9 +511,8 @@ pub struct BootServer {
     pending: VecDeque<(u64, Frame, bool)>,
     pub log: Vec<String>,
     eftp: Option<Eftp>,
-    /// The Pup FTP server, when a directory is shared.
-    pub ftp: Option<super::pupftp::FtpServer>,
-    grapevine: Option<crate::localnet::gv::Registration3>,
+    /// Unified multi-host Pup services (FTP, LookupFile, Grapevine, name/time/gateway).
+    pup: Option<crate::localnet::Pup3>,
     /// Name the server answers to in name and address lookups.
     pub name: String,
     /// The Alto Ethernet boot loader (EtherBoot.asm, 254 words starting with
@@ -562,8 +561,7 @@ const EFTP_TURNAROUND_NS: u64 = 10_000_000;
 /// Retransmission interval for unacknowledged EFTP packets.
 const EFTP_RETRY_NS: u64 = 1_000_000_000;
 const MISC_SOCKET: u16 = 4;
-/// Gateway information socket, and the Pup network number of the wire.
-const GATEWAY_SOCKET: u16 = 2;
+/// Pup network number of the 3 Mb/s wire.
 const PUP_NET: u16 = 1;
 /// 3 Mb Ethernet type of a Breath of Life packet.
 const BREATH_OF_LIFE: u16 = 0o602;
@@ -618,7 +616,7 @@ impl BootServer {
         let bol = dir.is_dir().then(|| std::fs::read(dir.join("BreathOfLife")).ok()).flatten().map(|b| b.chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect());
         BootServer {
             host, dir, overrides: BTreeMap::new(), boot_store: None,
-            pending: VecDeque::new(), log: Vec::new(), eftp: None, ftp: None, grapevine: None,
+            pending: VecDeque::new(), log: Vec::new(), eftp: None, pup: None,
             name: "Dunnock".into(), bol, bol_next: BOL_PERIOD_NS, boot: true,
         }
     }
@@ -626,32 +624,37 @@ impl BootServer {
     /// All three 3 Mb machines expose the same optional services. D0FTPDIR
     /// can supply folders independently for the hardware test harness.
     pub fn for_machine(cfg: &crate::config::Config, dir: PathBuf) -> Self {
-        let services = crate::localnet::services::Services::for_machine(cfg);
-        let files = env_shares().unwrap_or_else(|| {
-            services.shares.iter().filter(|_| services.file_server)
-                .map(|s| super::pupftp::Share { name: s.volume.clone(), dir: s.dir.clone() })
-                .collect()
-        });
-        let mut server = Self::configured(1, dir, services.pup_boot, files);
-        if services.grapevine {
-            server.grapevine = Some(crate::localnet::gv::Registration3::new(PUP_NET as u8, server.host, &services));
+        let mut services = crate::localnet::services::Services::for_machine(cfg);
+        if let Some(files) = env_shares() {
+            services.file_server = !files.is_empty();
+            services.shares = files;
+        }
+        let clock_offset = cfg.tod_start_unix() - crate::localnet::store::now_unix();
+        let mut server = Self::new(1, dir);
+        server.boot = services.pup_boot;
+        if !server.boot {
+            server.bol = None;
         }
         if server.boot {
-            server.configure_boot_files(services);
+            server.configure_boot_files(&services);
+        }
+        let active = services.pup_boot || (services.file_server && !services.shares.is_empty()) || services.grapevine;
+        if active {
+            server.pup = Some(crate::localnet::Pup3::new(PUP_NET as u8, services, clock_offset));
         }
         server
     }
 
-    fn configure_boot_files(&mut self, services: crate::localnet::services::Services) {
+    fn configure_boot_files(&mut self, services: &crate::localnet::services::Services) {
         use crate::localnet::{store::FileStore, BootFile};
-        for file in services.boot_files {
+        for file in &services.boot_files {
             if !file.xns {
                 if let Ok(number) = u16::try_from(file.number) {
-                    self.overrides.entry(number).or_insert(file);
+                    self.overrides.entry(number).or_insert_with(|| file.clone());
                 }
             }
         }
-        let store = FileStore::new(services.shares);
+        let store = FileStore::new(services.shares.clone());
         if self.boot && self.bol.is_none() {
             let source = "[Indigo]<PupGateway>Calaveras>Private>EtherBoot.mesa";
             self.bol = BootFile::resolve(source, &store)
@@ -682,7 +685,7 @@ impl BootServer {
     /// The built-in Pup host as configured: the boot service if `boot`,
     /// the Pup FTP server sharing `files` if given.  With neither, the
     /// host answers nothing, as on a wire with no servers.
-    pub fn configured(host: u8, dir: PathBuf, boot: bool, files: Vec<super::pupftp::Share>) -> BootServer {
+    pub fn configured(host: u8, dir: PathBuf, boot: bool, files: Vec<crate::localnet::store::Share>) -> BootServer {
         let mut s = BootServer::new(host, dir);
         s.boot = boot;
         if !boot {
@@ -690,13 +693,23 @@ impl BootServer {
         }
         if !files.is_empty() {
             s = s.with_files(files);
+        } else if boot {
+            s.pup = Some(crate::localnet::Pup3::new(
+                PUP_NET as u8,
+                crate::localnet::services::Services::default(),
+                -(PERIOD_SHIFT_SECS as i64),
+            ));
         }
         s
     }
 
     /// Whether the host answers anything at all.
     fn on(&self) -> bool {
-        self.boot || self.ftp.is_some() || self.grapevine.is_some()
+        self.boot || self.pup.is_some()
+    }
+
+    fn answers_host(&self, dst: u8) -> bool {
+        dst == self.host || self.pup.as_ref().is_some_and(|p| p.has_host(dst))
     }
 
     /// The Breath of Life packet: broadcast, from this host, of type 602b,
@@ -709,91 +722,36 @@ impl BootServer {
         f
     }
 
-    /// Publish `shares` through the Pup FTP server.
-    pub fn with_files(mut self, shares: Vec<super::pupftp::Share>) -> BootServer {
-        self.ftp = Some(super::pupftp::FtpServer::new(self.host, shares));
+    /// Publish `shares` through the unified multi-host Pup FTP server.
+    pub fn with_files(mut self, shares: Vec<crate::localnet::store::Share>) -> BootServer {
+        let services = crate::localnet::services::Services {
+            file_server: !shares.is_empty(),
+            shares,
+            ..Default::default()
+        };
+        self.pup = Some(crate::localnet::Pup3::new(PUP_NET as u8, services, -(PERIOD_SHIFT_SECS as i64)));
         self
     }
 
-    /// Answer Miscellaneous Services requests (socket 4) other than boot:
-    /// name lookup (220b: every name is this host, since it is the only
-    /// server on the wire), address lookup (223b) and the new-standard Alto
-    /// time (206b).  Returns true if the Pup was one of these.
-    fn misc_receive(&mut self, frame: &[u16], now: u64) -> bool {
+    /// Answer BootDirectory requests (MiscServices socket 4, Pup type 257b).
+    fn boot_dir_receive(&mut self, frame: &[u16], now: u64) -> bool {
         let ptype = frame[3] & 0xff;
-        if frame[8] != MISC_SOCKET || frame[7] != 0 || !matches!(ptype, 0o206 | 0o220 | 0o223 | 0o257) || (ptype == 0o257 && !self.boot) {
+        if !self.boot || frame[7] != 0 || frame[8] != MISC_SOCKET || ptype != 0o257 {
             return false;
         }
         let from = frame[0] as u8;
         let socket = [frame[10], frame[11]];
         let id = [frame[4], frame[5]];
-        let n = (frame[2] as usize).saturating_sub(22);
-        let bytes: Vec<u8> = (0..n).map(|k| if k % 2 == 0 { (frame[12 + k / 2] >> 8) as u8 } else { frame[12 + k / 2] as u8 }).collect();
-        let words = |b: &[u8]| -> Vec<u16> { b.chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect() };
-        let (rtype, data, len) = match ptype {
-            0o220 => {
-                let name = String::from_utf8_lossy(&bytes).into_owned();
-                self.log.push(format!("name lookup {name:?} from {from:o}"));
-                if self.grapevine.is_some() && name.eq_ignore_ascii_case("GrapevineRServer") {
-                    (0o221, vec![PUP_NET << 8 | self.host as u16, 0, crate::localnet::gv::ENQUIRY as u16], 6)
-                } else {
-                    (0o221, vec![self.host as u16, 0, 0], 6)
-                }
-            }
-            0o257 => {
-                // A directory longer than one Pup goes out as several
-                // replies, 5 ms apart; the NetExec takes every reply that
-                // comes while it listens.
-                let packets = self.boot_directory();
-                self.log.push(format!("boot directory request from {from:o}: {} packets", packets.len()));
-                for (k, data) in packets.into_iter().enumerate() {
-                    let mut f = self.pup(from, socket, MISC_SOCKET, 0o260, id, &data);
-                    f[2] = (data.len() * 2 + 22) as u16;
-                    self.pending.push_back((now + 2_000_000 + k as u64 * 5_000_000, f, false));
-                }
-                return true;
-            }
-            0o223 => {
-                if bytes.len() >= 2 && bytes[1] == self.host {
-                    let b = self.name.clone().into_bytes();
-                    (0o224, words(&b), b.len())
-                } else {
-                    let b = b"Unknown address".to_vec();
-                    (0o222, words(&b), b.len())
-                }
-            }
-            _ => {
-                let unix = period_unix_time();
-                let t = unix + EPOCH_1901_TO_1970;
-                (0o207, vec![(t >> 16) as u16, t as u16, 0, 366, 366], 10)
-            }
-        };
-        let mut f = self.pup(from, socket, MISC_SOCKET, rtype, id, &data);
-        f[2] = (len + 22) as u16;
-        self.pending.push_back((now + 2_000_000, f, false));
-        true
-    }
-
-    /// Answer a Gateway Information Request (200b to socket 2), as a Pup
-    /// gateway does: the reply (201b) comes from this network's number, which
-    /// is how a host learns its Pup network (Cedar's FindPupAddress, MP 861),
-    /// and carries the routing table: one entry per network, of target net,
-    /// gateway net, gateway host and hop count (Pup Gateway Information
-    /// Protocol).  The emulated wire is the only network.
-    fn gateway_receive(&mut self, frame: &[u16], now: u64) -> bool {
-        if frame[3] & 0xff != 0o200 || frame[7] != 0 || frame[8] != GATEWAY_SOCKET {
-            return false;
+        // A directory longer than one Pup goes out as several
+        // replies, 5 ms apart; the NetExec takes every reply that
+        // comes while it listens.
+        let packets = self.boot_directory();
+        self.log.push(format!("boot directory request from {from:o}: {} packets", packets.len()));
+        for (k, data) in packets.into_iter().enumerate() {
+            let mut f = self.pup(from, socket, MISC_SOCKET, 0o260, id, &data);
+            f[2] = (data.len() * 2 + 22) as u16;
+            self.pending.push_back((now + 2_000_000 + k as u64 * 5_000_000, f, false));
         }
-        let from = frame[0] as u8;
-        let socket = [frame[10], frame[11]];
-        let id = [frame[4], frame[5]];
-        let entry = [PUP_NET << 8 | PUP_NET, (self.host as u16) << 8];
-        let mut f = self.pup(from, socket, GATEWAY_SOCKET, 0o201, id, &entry);
-        // Addressed as the request was (net 0: the requester does not know
-        // its network yet); the source port names this network.
-        f[9] = PUP_NET << 8 | self.host as u16;
-        self.log.push(format!("gateway information request from {from:o}"));
-        self.pending.push_back((now + 2_000_000, f, false));
         true
     }
 
@@ -1034,46 +992,44 @@ impl Ether3Node for BootServer {
             return;
         }
         let dst = (frame[0] >> 8) as u8;
-        if dst != 0 && dst != self.host {
+        if dst != 0 && !self.answers_host(dst) {
             return;
         }
-        if self.grapevine.as_ref().is_some_and(|gv| gv.receive(frame)) {
-            return;
-        }
-        if let Some(ftp) = &mut self.ftp {
-            if dst == self.host && ftp.receive(frame, now) {
+        if self.boot && (dst == 0 || dst == self.host) {
+            if self.boot_dir_receive(frame, now) {
+                return;
+            }
+            let ptype = frame[3] & 0xff;
+            if ptype == MICROCODE_REQUEST {
+                let from = frame[0] as u8;
+                let id = frame[4];
+                let bfi = frame[5];
+                let socket = [frame[10], frame[11]];
+                let bfn = bfi.wrapping_add(BFI_OFFSET);
+                let Some(words) = self.file(bfn) else {
+                    self.log.push(format!("request for {bfn:o} from {from:o}: no such file"));
+                    return;
+                };
+                self.log.push(format!("request for {bfn:o} from {from:o}: {} words", words.len()));
+                self.pending.clear();
+                let body = &words[words.len().min(256)..];
+                let mut t = now + 1_000_000;
+                for (k, c) in body.chunks(CHUNK).enumerate() {
+                    self.pending.push_back((t, self.answer(from, socket, id, k as u16, c), false));
+                    t += (c.len() as u64 + 20) * WORD_NS + 2_000_000;
+                }
+                let n = body.len().div_ceil(CHUNK) as u16;
+                self.pending.push_back((t, self.answer(from, socket, id, n, &[]), false));
+                return;
+            }
+            if ptype == BOOT_FILE_REQUEST || (self.eftp.is_some() && frame[7..9] == [0, EFTP_SOCKET]) {
+                self.eftp_receive(frame, now);
                 return;
             }
         }
-        if self.misc_receive(frame, now) || self.gateway_receive(frame, now) {
-            return;
+        if let Some(pup) = &self.pup {
+            pup.receive(frame);
         }
-        if !self.boot {
-            return;
-        }
-        if frame[3] & 0xff != MICROCODE_REQUEST {
-            self.eftp_receive(frame, now);
-            return;
-        }
-        let from = frame[0] as u8;
-        let id = frame[4];
-        let bfi = frame[5];
-        let socket = [frame[10], frame[11]];
-        let bfn = bfi.wrapping_add(BFI_OFFSET);
-        let Some(words) = self.file(bfn) else {
-            self.log.push(format!("request for {bfn:o} from {from:o}: no such file"));
-            return;
-        };
-        self.log.push(format!("request for {bfn:o} from {from:o}: {} words", words.len()));
-        self.pending.clear();
-        let body = &words[words.len().min(256)..];
-        let mut t = now + 1_000_000;
-        for (k, c) in body.chunks(CHUNK).enumerate() {
-            self.pending.push_back((t, self.answer(from, socket, id, k as u16, c), false));
-            t += (c.len() as u64 + 20) * WORD_NS + 2_000_000;
-        }
-        let n = body.len().div_ceil(CHUNK) as u16;
-        self.pending.push_back((t, self.answer(from, socket, id, n, &[]), false));
     }
 
     fn poll(&mut self, now: u64) -> Option<Frame> {
@@ -1082,10 +1038,7 @@ impl Ether3Node for BootServer {
                 eprintln!("{now}: {l}");
             }
         }
-        if let Some(f) = self.grapevine.as_mut().and_then(|gv| gv.poll(now)) {
-            return Some(f);
-        }
-        if let Some(f) = self.ftp.as_mut().and_then(|s| s.poll(now)) {
+        if let Some(f) = self.pup.as_mut().and_then(|p| p.poll(now)) {
             return Some(f);
         }
         if now >= self.bol_next {
@@ -1116,9 +1069,8 @@ impl Ether3Node for BootServer {
 
     fn next_event(&self) -> u64 {
         let bol = if self.bol.is_some() { self.bol_next } else { u64::MAX };
-        let gv = self.grapevine.as_ref().map_or(u64::MAX, |s| s.next_poll);
-        let ftp = self.ftp.as_ref().map_or(u64::MAX, |s| s.next_event());
-        self.pending.front().map_or(u64::MAX, |p| p.0).min(ftp).min(gv).min(bol)
+        let pup = self.pup.as_ref().map_or(u64::MAX, |p| p.next_event());
+        self.pending.front().map_or(u64::MAX, |p| p.0).min(pup).min(bol)
     }
 }
 
