@@ -927,6 +927,11 @@ pub(super) fn view_shortcut(ctx: &egui::Context, captured: bool) -> Option<MenuA
             (Modifiers::COMMAND, Key::Plus, MenuAction::Zoom(Zoom::In)),
             (Modifiers::COMMAND, Key::Minus, MenuAction::Zoom(Zoom::Out)),
             (Modifiers::COMMAND | Modifiers::SHIFT, Key::B, MenuAction::StatusBar),
+            (Modifiers::COMMAND | Modifiers::SHIFT, Key::M, MenuAction::ShowManager),
+            (Modifiers::COMMAND | Modifiers::SHIFT, Key::P, MenuAction::PowerOff),
+            (Modifiers::COMMAND | Modifiers::SHIFT, Key::S, MenuAction::Start),
+            (Modifiers::COMMAND | Modifiers::SHIFT, Key::R, MenuAction::Reset),
+            (Modifiers::COMMAND | Modifiers::SHIFT, Key::N, MenuAction::NewMachine),
         ] {
             if i.consume_key(mods, key) {
                 return Some(action);
@@ -959,6 +964,11 @@ pub(crate) fn menu_bar(ui: &mut egui::Ui, st: &MenuState) -> Option<MenuAction> 
             MenuAction::Zoom(Zoom::Actual) => "Ctrl+0",
             MenuAction::Zoom(Zoom::In) => "Ctrl+=",
             MenuAction::Zoom(Zoom::Out) => "Ctrl+−",
+            MenuAction::ShowManager => "Ctrl+Shift+M",
+            MenuAction::PowerOff => "Ctrl+Shift+P",
+            MenuAction::Start => "Ctrl+Shift+S",
+            MenuAction::Reset => "Ctrl+Shift+R",
+            MenuAction::NewMachine => "Ctrl+Shift+N",
             _ => "",
         };
         if ui.add_enabled(enabled, egui::Button::new(text).shortcut_text(shortcut)).clicked() {

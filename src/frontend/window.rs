@@ -465,7 +465,7 @@ impl App {
             let state = self.menu_state(None);
             let mut picked = None;
             egui::Panel::top("menu").show(root, |ui| picked = super::session::menu_bar(ui, &state));
-            if state.has_machine && ctx.input(|i| i.focused) && self.ask.is_none() && self.new_machine.is_none() && !self.dialog.is_open() {
+            if ctx.input(|i| i.focused) && self.ask.is_none() && self.new_machine.is_none() && !self.dialog.is_open() {
                 picked = picked.or_else(|| super::session::view_shortcut(&ctx, false));
             }
             if let Some(a) = picked {

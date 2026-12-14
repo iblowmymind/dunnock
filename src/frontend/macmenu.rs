@@ -144,19 +144,17 @@ impl NativeMenu {
         menu.append(&app).ok()?;
 
         // File and Machine: as the in-window menus, less what the
-        // application menu has. Shortcuts stay off the machine's own
-        // commands: Command is a key of the emulated keyboard while a
-        // machine's window is in front.
-        let new_machine = item(&mut actions, "New Machine…", MenuAction::NewMachine, cmd(Code::KeyN));
+        // application menu has.
+        let new_machine = item(&mut actions, "New Machine…", MenuAction::NewMachine, cmd_with(Modifiers::SHIFT, Code::KeyN));
         let import = item(&mut actions, "Import Configuration…", MenuAction::Import, None);
-        let manager = item(&mut actions, "Show Manager", MenuAction::ShowManager, cmd_with(Modifiers::SHIFT, Code::Digit0));
+        let manager = item(&mut actions, "Show Manager", MenuAction::ShowManager, cmd_with(Modifiers::SHIFT, Code::KeyM));
         let file = Submenu::with_items("File", true, &[&new_machine, &import, &P::separator(), &manager]).ok()?;
         menu.append(&file).ok()?;
-        let start = item(&mut actions, "Start", MenuAction::Start, None);
+        let start = item(&mut actions, "Start", MenuAction::Start, cmd_with(Modifiers::SHIFT, Code::KeyS));
         let pause = item(&mut actions, "Pause", MenuAction::StartStop, None);
         let remove = item(&mut actions, "Remove…", MenuAction::Remove, None);
-        let reset = item(&mut actions, "Reset", MenuAction::Reset, None);
-        let power_off = item(&mut actions, "Power Off", MenuAction::PowerOff, None);
+        let reset = item(&mut actions, "Reset", MenuAction::Reset, cmd_with(Modifiers::SHIFT, Code::KeyR));
+        let power_off = item(&mut actions, "Power Off", MenuAction::PowerOff, cmd_with(Modifiers::SHIFT, Code::KeyP));
         let boot_menu = Submenu::new("Alternate Boot", true);
         let mut boot = Vec::new();
         for b in BootDevice::ALL {
