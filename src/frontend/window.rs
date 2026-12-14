@@ -954,6 +954,17 @@ fn system_rows(c: &Config) -> Rows {
             let kw: usize = o("storage_card_kwords", "96").parse().unwrap_or(96);
             r.push(("Memory".into(), format!("{} KW", boards * kw)));
             r.push(("Crystal".into(), format!("{} MHz", o("crystal_mhz", "40"))));
+            let boot = o("boot", "default");
+            let keys = if boot.trim().is_empty() || boot == "default" {
+                "None (default)".into()
+            } else {
+                crate::machine::dolphin::BOOT_SELECTIONS
+                    .iter()
+                    .find(|s| s.0 == boot)
+                    .map(|(n, k, _)| format!("{n} (keys {k})"))
+                    .unwrap_or(boot)
+            };
+            r.push(("Power-on keys".into(), keys));
         }
         Model::Dorado => {
             let o = |k: &str, d: &str| c.options.get(&format!("dorado.{k}")).cloned().unwrap_or_else(|| d.to_string());
