@@ -151,12 +151,10 @@ pub(super) const CATEGORIES: &[Category] = &[
                 "Lyric • Xerox Lisp",
                 "Also share archive/phylum/Lisp as phylum / Lisp under Pup File server. Use a 20000D \
                 LISP.VIRTUALMEM for big sysouts (15002D fits LISP.SYSOUT!1).\n\
-                FTP ERIS Dir/c <Lisp>Koto>Basics> Ret/c Lisp.run Lisp.syms\n\
-                FTP PHYLUM Dir/c <Lisp>Lyric>Basics> Ret/c DoradoLispMC.eb AltoD1MC.eb\n\
-                Koto's Lisp.run with Lyric microcode and LISP.SYSOUT!1 was verified to XCL Exec.",
+                FTP PHYLUM Dir/c <Lisp>Lyric>Basics> Ret/c Lisp.run Lisp.syms DoradoLispMC.eb AltoD1MC.eb",
             )
                 .network("1132-lisp")
-                .trees("phylum/lisp/lyric/basics eris/lisp/koto/basics")
+                .trees("phylum/lisp/lyric/basics")
                 .command("lisp {PHYLUM}<Lisp>Lyric>Basics>LISP.SYSOUT"),
             release(
                 "Medley 1.0",
