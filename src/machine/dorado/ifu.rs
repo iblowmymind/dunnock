@@ -1,5 +1,4 @@
-//! Dorado Instruction Fetch Unit (HM "Instruction Fetch Unit";
-//! docs/dorado/spec-memory-ifu.md section 13).
+//! Dorado Instruction Fetch Unit (HM "Instruction Fetch Unit")
 //!
 //! The IFU decodes the next opcode when the processor asks for it at an
 //! IFUJump, reading code bytes through the cache from BR 31 + PC/2. A word

@@ -1,9 +1,7 @@
 //! Dorado processor: control section (tasks, next-address formation,
 //! branch conditions, IM/TPC access) and data section (RM, STK, T, Q, Cnt,
 //! ALU/ALUFM, shifter, Pd), with the processor side of the memory and IFU
-//! interfaces. Source: Dorado Hardware Manual (Sep 1981), D1Lang.Mc; see
-//! docs/dorado/spec-processor.md for the citations behind each rule.
-//!
+//! interfaces. Source: Dorado Hardware Manual (Sep 1981), D1Lang.Mc.
 //! One call to `step` is one 64 ns microinstruction cycle.
 
 use super::eb::ImWord;

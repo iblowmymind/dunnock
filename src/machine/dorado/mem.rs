@@ -1,6 +1,5 @@
 //! Dorado memory system: base registers, map, cache, storage, pipe and
-//! fault reporting (Dorado Hardware Manual, Sep 1981, "Memory Section";
-//! docs/dorado/spec-memory-ifu.md).
+//! fault reporting (Dorado Hardware Manual, Sep 1981, "Memory Section").
 //!
 //! Data lives in `storage` only. A cache entry remembers the real munch it
 //! was loaded from, so a hit uses that munch without consulting the map,

@@ -1287,8 +1287,7 @@ impl Daybreak {
 
     /// Host key to 6085 keyboard station code.  Station codes were read off
     /// the machine: each was held down and the bit it sets in Pilot's
-    /// keyboard bitmap identified (docs/6085-hardware.md, "Keyboard station
-    /// codes").  Names in comments are the 6085's; the 1186 relabels a few.
+    /// keyboard bitmap identified. Names in comments are the 6085's; the 1186 relabels a few.
     #[cfg(test)]
     pub(crate) fn key_code_for_test(k: Key) -> Option<u8> {
         Self::key_code(k)

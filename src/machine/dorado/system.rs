@@ -2,11 +2,11 @@
 //! I/O complement (terminal/display, Trident disk, Ethernet), driven by a
 //! front end through the `Machine` trait.
 //!
-//! Booting follows the real machine (spec-io-boot.md 8-9; BootstrapMain.mc,
-//! InitialMain.mc).  At power-on, on Reset and on a CoolBoot the baseboard
-//! puts Bootstrap (IM 7700-7777) and Initial (IM 6000-7677, with LoadRam on
-//! page 76) into the control store and starts Initial.  The real baseboard
-//! jams Bootstrap through Midas's path and streams Initial to it over CPReg;
+//! Booting follows the real machine (BootstrapMain.mc, InitialMain.mc)
+//! At power-on, on Reset and on a CoolBoot the baseboard puts Bootstrap 
+//! (IM 7700-7777) and Initial (IM 6000-7677, with LoadRam on page 76)
+//! into the control store and starts Initial.  The real baseboard jams
+//! Bootstrap through Midas's path and streams Initial to it over CPReg;
 //! here both come straight from the archive's MicroD files
 //! (Bootstrap.mb, Initial.mb) and Initial is entered at
 //! InitialDebug (InitialLoc+3), the entry for "Initial loaded by other

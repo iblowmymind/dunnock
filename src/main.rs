@@ -7,47 +7,43 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 const USAGE: &str = "\
-Dunnock - Xerox workstation emulator (Alto I/II XM, 1100, 1132, 8010, 6085)
+Dunnock - Xerox D-machine multisystem emulator
 
 usage: dunnock [--machine NAME | -config FILE] [-start] [options]
 
-With no arguments Dunnock opens its machine manager, which keeps each
-machine in a folder of its own (see --list-machines for where). The
-options below override a machine's settings for this run: the library
-machine NAME, or the configuration FILE (which the manager then shows
-beside the library's machines and saves its settings back to). Headless
-runs without either use dunnock.cfg in the current directory or
-~/.config/dunnock/dunnock.cfg.
+With no arguments, the machine manager is opened.
 
-  -m, --machine NAME   a machine of the library (by folder or name)
-  -config FILE         a configuration file outside the library
+  -m, --machine NAME   a machine from the manager
+  -config FILE         a configuration file outside the manager
   -start               start the machine as soon as the window opens
   --list-machines      list the library's machines and exit
   --type M             system type: 8010 (default), 6085, 6085-II, 1100, 1132, alto
   --set alto.system_type=AltoI|OneKRom|TwoKRom|ThreeKRam (default ThreeKRam)
   --hd PATH            rigid disk image
   --floppy PATH        floppy image (.imd or .dmk)
-  --memory KW          8010 memory in kilowords (128..1792; above 768 = XSIS 1108)
+  --memory KW          memory in kilowords (128..768..1792 for 8010)
   --host-id ID         Ethernet host address, e.g. 00:00:aa:01:23:45
-  --net SPEC           none | nethub:HOST:PORT | local (the machine's local network
-                       services, its [localnet] section; --set localnet.KEY=VALUE)
-  --tod TIME           host | OFFSET (e.g. -28y, +1d-3h; y mo d h m s) |
-                       YYYY-MM-DD[ HH:MM:SS] (fixed)
-  --boot DEVICE        default | rigid | floppy | ethernet | rigid-diagnostics |
-                       floppy-diagnostics | ethernet-diagnostics | alternate-ethernet |
-                       trident1..3-diagnostics | head-cleaning (8010)
-  --boot-floppy        same as --boot floppy
-  --boot-key CODE      6085: also hold this keyboard scan code at power-on
-  --fast               run as fast as possible (no throttling)
-  --fast-disks         disk and floppy operations complete at once (6085)
-  --print-server       8010: emulate the LSEP print-server wakeups
-  --eeprom PATH        6085: use this EEPROM image instead of the configuration
-  --boot-rom PATH      6085: boot ROM image
-  --disk-type T        6085: rigid disk type (see --list-disk-types)
+  --net SPEC           none | nethub:HOST:PORT | local (see --set localnet.KEY=VALUE)
+  --tod TIME           host | OFFSET (y mo d h m s with +/-) |
+                       YYYY-MM-DD [HH:MM:SS] (fixed)
+  --boot-key CODE      hold keyboard scan code at boot
+  --fast               uncap processor speed
+  --fast-disks         uncap disk speed
   --set S.KEY=VALUE    set any configuration key, e.g. --set 6085.word13=220c
   --save-config        write the configuration (with overrides) back to FILE
   --print-config       print the effective configuration and exit
   --list-disk-types    list the rigid disk types for each system and exit
+
+machine specific:
+  --boot DEVICE        (8010) default | rigid | floppy | ethernet | rigid-diagnostics |
+   floppy-diagnostics | ethernet-diagnostics | alternate-ethernet |
+   trident1..3-diagnostics | head-cleaning
+  --print-server       (8010) emulate the LSEP print-server wakeups
+  --eeprom PATH        (6085) use this EEPROM image instead of the configuration
+  --boot-rom PATH      (6085) boot ROM image
+  --disk-type T        (6085) rigid disk type (see --list-disk-types)
+
+disks:
   --new-disk TYPE PATH create a new, formatted rigid disk image and exit
   --alto-pack N PACK DISK
                        1100: install a 12- or 14-sector Alto pack into partition
@@ -71,7 +67,6 @@ While running (window or headless), commands can be typed on stdin:
   dumpmem PATH |
   mouse DX DY | click [BUTTON] | press [BUTTON] | release [BUTTON] |
   screenshot PATH | reset | status | quit
-Stdin closing (with --seconds 0), SIGINT and SIGTERM save the disks and exit.
 ";
 
 struct Script {

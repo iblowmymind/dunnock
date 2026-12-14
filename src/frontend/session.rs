@@ -700,7 +700,7 @@ impl Session {
                     widgets::quiet(ui, msg.clone());
                     ui.ctx().request_repaint_after(Duration::from_secs(8).saturating_sub(t.elapsed()));
                 } else if self.captured {
-                    let release = if cfg!(target_os = "macos") { "⌘⌥" } else { "Ctrl+Alt" };
+                    let release = if cfg!(target_os = "macos") { "Cmd-Alt" } else { "Ctrl-Alt" };
                     widgets::quiet(ui, format!("{release} to release mouse"));
                 } else if running && ui.available_width() >= 140. {
                     widgets::quiet(ui, "Click to capture mouse");

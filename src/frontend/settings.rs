@@ -929,7 +929,7 @@ impl Settings {
             });
         }
         widgets::card(ui, "Speed", |ui| {
-            ui.checkbox(&mut self.edit.fast_disks, "Uncap disk and floppy speed");
+            ui.checkbox(&mut self.edit.fast_disks, "Uncap disk speed");
         });
     }
 

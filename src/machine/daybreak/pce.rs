@@ -3,8 +3,7 @@
 //! the IOP and a display trapper that the Mesa side paints from.
 //!
 //! Worked out from the IOP code that drives the board, the PC BIOS that
-//! ViewPoint loads for it and the Dove bus-arbiter review (see
-//! docs/6085-pce.md):
+//! ViewPoint loads for it and the Dove bus-arbiter review:
 //!
 //! * The PC 80186 shares the IOP bus and only one of the two runs at a
 //!   time. The IOP kernel's idle loop gives the bus away with an I/O read
