@@ -517,6 +517,8 @@ impl App {
                 });
             }
         }
+        let reorderable = self.library.profiles.iter().all(|p| !self.is_external(p));
+        let mut drag_move = None;
         egui::Panel::left("manager-machine-list").default_size(230.).min_size(180.).resizable(true).show(root, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.;
@@ -526,6 +528,27 @@ impl App {
                     let model = if self.is_external(p) { format!("{} · file", p.config.model_label()) } else { p.config.model_label().to_string() };
                     let (name, state, lamp, on) = (p.config.display_name(), state_text(s), s.map(|s| s.running), s.is_some());
                     let response = machine_row(ui, &name, &model, state, lamp, self.selected == index);
+                    if reorderable {
+                        response.dnd_set_drag_payload(MachineDrag(index));
+                        if let Some(drag) = response.dnd_hover_payload::<MachineDrag>() {
+                            if let Some(pos) = ui.ctx().pointer_latest_pos() {
+                                let before = pos.y < response.rect.center().y;
+                                if reorder_drop_index(drag.0, index, before).is_some() {
+                                    let y = if before { response.rect.top() } else { response.rect.bottom() };
+                                    let line = egui::Rect::from_min_size(egui::pos2(response.rect.left() + 6., y - 1.), egui::vec2((response.rect.width() - 12.).max(0.), 2.));
+                                    ui.painter().rect_filled(line, 1., ui.visuals().selection.bg_fill);
+                                }
+                            }
+                        }
+                        if let Some(drag) = response.dnd_release_payload::<MachineDrag>() {
+                            if let Some(pos) = ui.ctx().pointer_latest_pos() {
+                                let before = pos.y < response.rect.center().y;
+                                if let Some(to) = reorder_drop_index(drag.0, index, before) {
+                                    drag_move = Some((drag.0, to));
+                                }
+                            }
+                        }
+                    }
                     if response.clicked() || response.double_clicked() || response.secondary_clicked() {
                         if self.selected != index {
                             self.selected = index;
@@ -572,6 +595,9 @@ impl App {
                 }
             });
         });
+        if let Some((from, to)) = drag_move {
+            chosen = Some(Tool::Move(from, to));
+        }
         let frame = style::page_frame(&ctx.global_style()).inner_margin(style::PAGE_MARGIN);
         egui::CentralPanel::default().frame(frame).show(root, |ui| {
             widgets::page(ui, |ui| {
@@ -990,6 +1016,22 @@ fn network_rows(c: &Config) -> Rows {
     r
 }
 
+/// The machine-list row being dragged.
+struct MachineDrag(usize);
+
+/// The list position for a drop before or after row `target`; `None` when
+/// the drop leaves the dragged row where it is.
+fn reorder_drop_index(from: usize, target: usize, before: bool) -> Option<usize> {
+    let mut to = target + usize::from(!before);
+    if to == from || to == from + 1 {
+        return None;
+    }
+    if to > from {
+        to -= 1;
+    }
+    Some(to)
+}
+
 /// One entry of the machine list: its lamp (lit while it is on), then the
 /// name over the model, both left-aligned at the same inset.
 fn machine_row(ui: &mut egui::Ui, name: &str, detail: &str, state: &str, running: Option<bool>, selected: bool) -> egui::Response {
@@ -1000,7 +1042,7 @@ fn machine_row(ui: &mut egui::Ui, name: &str, detail: &str, state: &str, running
     let (name, detail) = (line(widgets::strong(ui, name)), line(egui::RichText::new(detail).small()));
     let gap = 1.;
     let height = (name.size().y + gap + detail.size().y + 12.).max(44.);
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click_and_drag());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, format!("{} {} {state}", name.text(), detail.text())));
     if ui.is_rect_visible(rect) {
         let visuals = ui.visuals();
@@ -1140,4 +1182,21 @@ fn start_audio(beeps: Arc<Mutex<Vec<Arc<AtomicU32>>>>) -> Option<cpal::Stream> {
         .ok()?;
     stream.play().ok()?;
     Some(stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reorder_drop_index;
+
+    #[test]
+    fn reorder_drop_positions() {
+        assert_eq!(reorder_drop_index(0, 0, true), None);
+        assert_eq!(reorder_drop_index(0, 0, false), None);
+        assert_eq!(reorder_drop_index(0, 1, true), None);
+        assert_eq!(reorder_drop_index(0, 1, false), Some(1));
+        assert_eq!(reorder_drop_index(2, 0, true), Some(0));
+        assert_eq!(reorder_drop_index(2, 0, false), Some(1));
+        assert_eq!(reorder_drop_index(2, 1, true), Some(1));
+        assert_eq!(reorder_drop_index(2, 1, false), None);
+    }
 }
