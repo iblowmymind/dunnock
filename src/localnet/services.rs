@@ -37,6 +37,96 @@ pub fn flag(m: &Options, k: &str) -> bool {
     yes(m.get(&format!("{PREFIX}.{k}")))
 }
 
+pub fn flag_default(m: &Options, k: &str, default: bool) -> bool {
+    match m.get(&format!("{PREFIX}.{k}")) {
+        Some(v) => yes(Some(v)),
+        None => default,
+    }
+}
+
+pub fn boot_enabled(m: &Options) -> bool {
+    flag_default(m, "boot_enabled", flag(m, "pup_boot") || flag(m, "xns_boot"))
+}
+
+pub fn file_enabled(m: &Options) -> bool {
+    flag_default(m, "file_enabled", flag(m, "file_server"))
+}
+
+pub fn time_enabled(m: &Options) -> bool {
+    flag_default(m, "time_enabled", flag_default(m, "pup_time", true) || flag_default(m, "xns_time", true))
+}
+
+pub fn auth_enabled(m: &Options) -> bool {
+    flag_default(m, "auth_enabled", flag(m, "grapevine"))
+}
+
+/// Which local service protocols a machine model supports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capabilities {
+    pub pup_boot: bool,
+    pub xns_boot: bool,
+    pub pup_ftp: bool,
+    pub xns_file: bool,
+    pub pup_time: bool,
+    pub xns_time: bool,
+    pub pup_grapevine: bool,
+    pub xns_clearinghouse: bool,
+}
+
+impl Capabilities {
+    pub const fn for_model(model: crate::machine::Model) -> Self {
+        use crate::machine::Model;
+        match model {
+            Model::Alto => Self {
+                pup_boot: true,
+                xns_boot: false,
+                pup_ftp: true,
+                xns_file: false,
+                pup_time: true,
+                xns_time: false,
+                pup_grapevine: true,
+                xns_clearinghouse: false,
+            },
+            Model::Dolphin | Model::Dorado => Self {
+                pup_boot: true,
+                xns_boot: false,
+                pup_ftp: true,
+                xns_file: false,
+                pup_time: true,
+                xns_time: true,
+                pup_grapevine: true,
+                xns_clearinghouse: false,
+            },
+            Model::Dandelion => Self {
+                pup_boot: true,
+                xns_boot: true,
+                pup_ftp: true,
+                xns_file: true,
+                pup_time: true,
+                xns_time: true,
+                pup_grapevine: true,
+                xns_clearinghouse: true,
+            },
+            Model::Daybreak | Model::Duke => Self {
+                pup_boot: false,
+                xns_boot: true,
+                pup_ftp: false,
+                xns_file: true,
+                pup_time: false,
+                xns_time: true,
+                pup_grapevine: false,
+                xns_clearinghouse: true,
+            },
+        }
+    }
+
+    pub const fn has_boot(self) -> bool { self.pup_boot || self.xns_boot }
+    pub const fn has_file(self) -> bool { self.pup_ftp || self.xns_file }
+    pub const fn has_time(self) -> bool { self.pup_time || self.xns_time }
+    pub const fn has_auth(self) -> bool { self.pup_grapevine || self.xns_clearinghouse }
+    pub const fn has_pup(self) -> bool { self.pup_boot || self.pup_ftp || self.pup_time || self.pup_grapevine }
+}
+
 /// One row of the shared folders table.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShareRow {
@@ -168,6 +258,8 @@ pub struct Services {
     pub boot_files: Vec<BootFile>,
     pub file_server: bool,
     pub shares: Vec<super::store::Share>,
+    pub pup_time: bool,
+    pub xns_time: bool,
     pub grapevine: bool,
     pub accounts: Vec<Account>,
     pub client_name: String,
@@ -180,7 +272,14 @@ impl Services {
         if cfg.net_interface != NetInterface::Local {
             return Services::default();
         }
+        let caps = Capabilities::for_model(cfg.model);
         let mut services = Services::from_options(&cfg.options);
+        services.pup_boot &= caps.pup_boot;
+        services.xns_boot &= caps.xns_boot;
+        services.file_server &= caps.pup_ftp;
+        services.pup_time &= caps.pup_time;
+        services.xns_time &= caps.xns_time;
+        services.grapevine &= caps.pup_grapevine;
         services.boot_files = super::presets::boot_rows(cfg).iter().filter_map(|r| BootFile::parse(r)).collect();
         services
     }
@@ -196,20 +295,26 @@ impl Services {
             })
             .collect();
         let get = |k: &str| o.get(&format!("{PREFIX}.{k}")).cloned().unwrap_or_default();
+        let boot_on = boot_enabled(o);
+        let file_on = file_enabled(o);
+        let time_on = time_enabled(o);
+        let auth_on = auth_enabled(o);
         Services {
-            pup_boot: flag(o, "pup_boot"),
-            xns_boot: flag(o, "xns_boot"),
+            pup_boot: boot_on && flag(o, "pup_boot"),
+            xns_boot: boot_on && flag(o, "xns_boot"),
             boot_files: custom_boot_rows(o).iter().filter_map(|r| BootFile::parse(r)).collect(),
-            file_server: flag(o, "file_server"),
+            file_server: file_on && flag(o, "file_server"),
             shares,
-            grapevine: flag(o, "grapevine"),
+            pup_time: time_on && flag_default(o, "pup_time", true),
+            xns_time: time_on && flag_default(o, "xns_time", true),
+            grapevine: auth_on && flag(o, "grapevine"),
             accounts: accounts(o),
             client_name: Some(get("client_name")).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "Workstation".into()),
         }
     }
 
     pub fn any(&self) -> bool {
-        self.pup_boot || self.xns_boot || self.file_server || self.grapevine
+        self.pup_boot || self.xns_boot || self.file_server || self.pup_time || self.xns_time || self.grapevine
     }
 }
 
@@ -313,5 +418,37 @@ mod tests {
         assert!(!cfg.options.keys().any(|k| k.starts_with("dorado.")));
         let s = Services::for_machine(&cfg);
         assert!(s.pup_boot && s.file_server && s.shares.len() == 1 && s.shares[0].volume == "LISP");
+    }
+
+    #[test]
+    fn capabilities_and_service_enable_toggles() {
+        use crate::machine::Model;
+
+        let alto = Capabilities::for_model(Model::Alto);
+        assert!(alto.pup_boot && !alto.xns_boot && alto.pup_ftp && !alto.xns_file && alto.pup_time && !alto.xns_time && alto.pup_grapevine && !alto.xns_clearinghouse);
+
+        let dorado = Capabilities::for_model(Model::Dorado);
+        assert!(dorado.pup_boot && !dorado.xns_boot && dorado.pup_time && dorado.xns_time && !dorado.xns_file);
+
+        let dlion = Capabilities::for_model(Model::Dandelion);
+        assert!(dlion.pup_boot && dlion.xns_boot && dlion.pup_ftp && dlion.xns_file && dlion.pup_time && dlion.xns_time && dlion.pup_grapevine && dlion.xns_clearinghouse);
+
+        let daybreak = Capabilities::for_model(Model::Daybreak);
+        assert!(!daybreak.pup_boot && daybreak.xns_boot && !daybreak.pup_ftp && daybreak.xns_file && !daybreak.pup_time && daybreak.xns_time && !daybreak.pup_grapevine && daybreak.xns_clearinghouse);
+
+        // Capability filtering in Services::for_machine
+        let mut cfg = Config { model: Model::Daybreak, net_interface: NetInterface::Local, ..Default::default() };
+        cfg.options.insert("localnet.pup_boot".into(), "true".into());
+        cfg.options.insert("localnet.xns_boot".into(), "true".into());
+        cfg.options.insert("localnet.file_server".into(), "true".into());
+        cfg.options.insert("localnet.grapevine".into(), "true".into());
+        let s = Services::for_machine(&cfg);
+        assert!(!s.pup_boot && s.xns_boot && !s.file_server && !s.grapevine && !s.pup_time && s.xns_time);
+
+        // Top-level enable toggles gate protocol flags without erasing them.
+        cfg.options.insert("localnet.boot_enabled".into(), "false".into());
+        cfg.options.insert("localnet.time_enabled".into(), "false".into());
+        let s = Services::for_machine(&cfg);
+        assert!(!s.xns_boot && !s.xns_time && !s.any());
     }
 }

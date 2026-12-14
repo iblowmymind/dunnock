@@ -486,6 +486,7 @@ fn start_pup_services(
 
     // Gateway information and misc services on every host.
     let clock = clock_offset;
+    let pup_time = s.pup_time;
     for &h in &ours {
         let net2 = net.clone();
         net.listen(h, 2, Arc::new(move |p: &Pup| {
@@ -501,29 +502,142 @@ fn start_pup_services(
             }
         }));
         let (net2, names, boot, client_name) = (net.clone(), names.clone(), boot.clone(), client_name.clone());
-        net.listen(h, 4, Arc::new(move |p: &Pup| misc(&net2, h, p, &names, &client_name, clock, &boot)));
+        net.listen(h, 4, Arc::new(move |p: &Pup| misc(&net2, h, p, &names, &client_name, clock, pup_time, &boot)));
     }
 
     (net, boot)
 }
 
-/// Local Pup services (multi-host FTP, LookupFile, Grapevine, name/time/gateway)
-/// bridged onto the 3 Mb/s Ethernet used by Alto, Dolphin and Dorado.
+const IDP_RIP: u8 = 1;
+const IDP_PEX: u8 = 4;
+const IDP_OLD_PEX: u8 = 0o173;
+const XNS_RIP_SOCKET: u16 = 1;
+const XNS_TIME_SOCKET: u16 = 8;
+const RIP_REQUEST: u16 = 1;
+const RIP_RESPONSE: u16 = 2;
+const PEX_CLIENT_TIME: u16 = 1;
+const XNS_NET: [u8; 4] = [0, 0, 0, 1];
+
+/// Answer an XNS Routing Information Protocol (socket 1) or XNS Time Protocol
+/// v1/v2 (socket 8, PEX client type 1) IDP packet, shared by 10 Mb/s and 3 Mb/s
+/// local networks.
+pub(crate) fn xns_rip_or_time(idp: &[u8], xns_time: bool, clock_offset: i64, log: &dyn Fn(String)) -> Option<Vec<u8>> {
+    if idp.len() < 32 {
+        return None;
+    }
+    let ln = (u16::from_be_bytes([idp[2], idp[3]]) as usize).min(idp.len());
+    if ln < 32 {
+        return None;
+    }
+    let ptype = idp[5];
+    let dst_socket = u16::from_be_bytes([idp[16], idp[17]]);
+    let payload = &idp[30..ln];
+
+    if ptype == IDP_RIP && dst_socket == XNS_RIP_SOCKET && payload.len() >= 2 && u16::from_be_bytes([payload[0], payload[1]]) == RIP_REQUEST {
+        let mut body = Vec::with_capacity(8);
+        body.extend_from_slice(&RIP_RESPONSE.to_be_bytes());
+        body.extend_from_slice(&XNS_NET);
+        body.extend_from_slice(&1u16.to_be_bytes());
+        let mut pkt = vec![0u8; 30];
+        pkt[2..4].copy_from_slice(&((30 + body.len()) as u16).to_be_bytes());
+        pkt[5] = IDP_RIP;
+        pkt[6..10].copy_from_slice(&XNS_NET);
+        pkt[10..18].copy_from_slice(&idp[22..30]);
+        pkt[18..22].copy_from_slice(&XNS_NET);
+        pkt[22..28].copy_from_slice(&SERVER_MAC);
+        pkt[28..30].copy_from_slice(&XNS_RIP_SOCKET.to_be_bytes());
+        pkt.extend_from_slice(&body);
+        let cs = xns_checksum(&pkt[2..]);
+        pkt[0..2].copy_from_slice(&cs.to_be_bytes());
+        log("xns: routing response".into());
+        return Some(pkt);
+    }
+
+    if !xns_time || !matches!(ptype, IDP_PEX | IDP_OLD_PEX) || dst_socket != XNS_TIME_SOCKET || payload.len() < 6 {
+        return None;
+    }
+    let client_type = u16::from_be_bytes([payload[4], payload[5]]);
+    let old = ptype == IDP_OLD_PEX && client_type == PEX_CLIENT_TIME;
+    if !old
+        && (payload.len() < 10
+            || client_type != PEX_CLIENT_TIME
+            || u16::from_be_bytes([payload[6], payload[7]]) != 2
+            || u16::from_be_bytes([payload[8], payload[9]]) != 1)
+    {
+        return None;
+    }
+
+    let t = (store::now_unix() + clock_offset + SECONDS_1901_TO_1970) as u32;
+    let mut body = Vec::with_capacity(30);
+    body.extend_from_slice(&payload[0..4]); // PEX ID
+    body.extend_from_slice(&(if old { 2u16 } else { PEX_CLIENT_TIME }).to_be_bytes());
+    if old {
+        // TimeServerFormatOld (PupGateway, 1982): time, zone (west 0:00),
+        // DST start/end (none), three spare words.
+        body.extend_from_slice(&t.to_be_bytes());
+        body.extend_from_slice(&[0u8; 12]);
+    } else {
+        // Time Protocol v2 response: version 2, type 2 (response), time,
+        // zone west 0:00, DST none (0, 0), accuracy known (1), tolerance 10 ms.
+        for w in [2u16, 2, (t >> 16) as u16, t as u16, 0, 0, 0, 0, 0, 1, 0, 10] {
+            body.extend_from_slice(&w.to_be_bytes());
+        }
+    }
+    let mut pkt = vec![0u8; 30];
+    pkt[2..4].copy_from_slice(&((30 + body.len()) as u16).to_be_bytes());
+    pkt[5] = ptype;
+    pkt[6..18].copy_from_slice(&idp[18..30]); // requester net, host, socket
+    let src_net = if idp[6..10] == [0, 0, 0, 0] { &XNS_NET } else { &idp[6..10] };
+    pkt[18..22].copy_from_slice(src_net);
+    pkt[22..28].copy_from_slice(&SERVER_MAC);
+    pkt[28..30].copy_from_slice(&XNS_TIME_SOCKET.to_be_bytes());
+    pkt.extend_from_slice(&body);
+    let cs = xns_checksum(&pkt[2..]);
+    pkt[0..2].copy_from_slice(&cs.to_be_bytes());
+    log("xns: time response".into());
+    Some(pkt)
+}
+
+/// Local Pup and XNS Time/RIP services (multi-host FTP, LookupFile, Grapevine,
+/// name/time/gateway) bridged onto the 3 Mb/s Ethernet used by Alto, Dolphin
+/// and Dorado.
 pub struct Pup3 {
     net: Arc<PupNet>,
     pub(crate) replies: Receiver<Vec<u16>>,
     next_poll: u64,
+    xns_time: bool,
+    clock_offset: i64,
 }
 
 impl Pup3 {
     pub fn new(pup_net: u8, s: services::Services, clock_offset: i64) -> Self {
+        let xns_time = s.xns_time;
         let (tx, replies) = channel();
         let (net, _) = start_pup_services(Output::Ethernet3(tx), pup_net, s, clock_offset, false);
-        Self { net, replies, next_poll: 0 }
+        Self { net, replies, next_poll: 0, xns_time, clock_offset }
     }
 
     pub fn has_host(&self, host: u8) -> bool {
         self.net.ours.contains(&host)
+    }
+
+    pub fn receive_ns(&mut self, frame: &[u16], now: u64) -> bool {
+        let dst = (frame[0] >> 8) as u8;
+        if dst != 0 && !self.has_host(dst) {
+            return false;
+        }
+        let idp: Vec<u8> = frame[2..].iter().flat_map(|w| w.to_be_bytes()).collect();
+        let Some(reply) = xns_rip_or_time(&idp, self.xns_time, self.clock_offset, &|l| self.net.log(l)) else {
+            return false;
+        };
+        let from = frame[0] as u8;
+        let mut out = vec![u16::from_be_bytes([from, self.net.ours[0]]), u16::from_be_bytes(ET_XNS)];
+        out.extend(words(&reply));
+        self.next_poll = self.next_poll.max(now + 2_000_000);
+        if let Output::Ethernet3(tx) = &self.net.out {
+            let _ = tx.send(out);
+        }
+        true
     }
 
     pub fn receive(&mut self, frame: &[u16], now: u64) -> bool {
@@ -576,22 +690,29 @@ impl LocalLink {
     }
 
     pub fn start(s: services::Services, clock_offset: i64, local: [u8; 6]) -> LocalLink {
+        let xns_time = s.xns_time;
         let (tx_in, rx_in) = channel::<Vec<u8>>();
         let (tx_out, rx_out) = channel::<Vec<u8>>();
         let (net, boot) = start_pup_services(Output::Ethernet10(tx_out), PUP_NET, s, clock_offset, true);
 
         std::thread::spawn(move || {
             while let Ok(f) = rx_in.recv() {
-                net.receive(&f, &|f| boot.xns(&net, f));
+                net.receive(&f, &|f| {
+                    if let Some(reply) = xns_rip_or_time(&f[14..], xns_time, clock_offset, &|l| net.log(l)) {
+                        net.frame(f[6..12].try_into().unwrap(), ET_XNS, &reply);
+                    } else {
+                        boot.xns(&net, f);
+                    }
+                });
             }
         });
         LocalLink { tx: tx_in, rx: rx_out, local }
     }
 }
 
-fn misc(net: &Arc<PupNet>, h: u8, p: &Pup, names: &[(String, u8, u32)], client_name: &str, clock: i64, boot: &Arc<Boot>) {
+fn misc(net: &Arc<PupNet>, h: u8, p: &Pup, names: &[(String, u8, u32)], client_name: &str, clock: i64, pup_time: bool, boot: &Arc<Boot>) {
     match p.ptype {
-        0o206 => {
+        0o206 if pup_time => {
             // Time: seconds since 1901 GMT, then the zone (west, 8 hours:
             // Pacific) and the daylight-time days (121-305), as an IFS.
             let t = (store::now_unix() + clock + SECONDS_1901_TO_1970) as u32;
@@ -1007,5 +1128,50 @@ mod tests {
         assert_eq!(body, b"from-phylum");
         send_3mb(&mut pup3, phylum_host, conn_sock, bsp::END, 100, Vec::new());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn xns_rip_and_time_v1_v2_responses() {
+        // RIP request on socket 1
+        let mut rip = vec![0u8; 32];
+        rip[2..4].copy_from_slice(&32u16.to_be_bytes());
+        rip[5] = IDP_RIP;
+        rip[16..18].copy_from_slice(&XNS_RIP_SOCKET.to_be_bytes());
+        rip[22..28].copy_from_slice(&[0x00, 0x00, 0xaa, 0x11, 0x22, 0x33]);
+        rip[28..30].copy_from_slice(&0x4000u16.to_be_bytes());
+        rip[30..32].copy_from_slice(&RIP_REQUEST.to_be_bytes());
+        let reply = xns_rip_or_time(&rip, false, 0, &|_| {}).expect("RIP should reply even with xns_time off");
+        assert_eq!(reply[5], IDP_RIP);
+        assert_eq!(u16::from_be_bytes([reply[30], reply[31]]), RIP_RESPONSE);
+        assert_eq!(u16::from_be_bytes([reply[0], reply[1]]), xns_checksum(&reply[2..]));
+
+        // XNS Time v2 request on socket 8 (PEX client type 1, version 2, type 1)
+        let mut t2 = vec![0u8; 40];
+        t2[2..4].copy_from_slice(&40u16.to_be_bytes());
+        t2[5] = IDP_PEX;
+        t2[16..18].copy_from_slice(&XNS_TIME_SOCKET.to_be_bytes());
+        t2[22..28].copy_from_slice(&[0x00, 0x00, 0xaa, 0x11, 0x22, 0x33]);
+        t2[28..30].copy_from_slice(&0x4001u16.to_be_bytes());
+        t2[30..34].copy_from_slice(&[0x12, 0x34, 0x56, 0x78]);
+        t2[34..36].copy_from_slice(&PEX_CLIENT_TIME.to_be_bytes());
+        t2[36..38].copy_from_slice(&2u16.to_be_bytes());
+        t2[38..40].copy_from_slice(&1u16.to_be_bytes());
+        assert!(xns_rip_or_time(&t2, false, 0, &|_| {}).is_none());
+        let reply = xns_rip_or_time(&t2, true, 0, &|_| {}).expect("XNS Time v2 should reply");
+        assert_eq!(reply.len(), 30 + 6 + 24);
+        assert_eq!(u16::from_be_bytes([reply[34], reply[35]]), PEX_CLIENT_TIME);
+        assert_eq!(u16::from_be_bytes([reply[36], reply[37]]), 2);
+        assert_eq!(u16::from_be_bytes([reply[38], reply[39]]), 2);
+        assert_eq!(u16::from_be_bytes([reply[0], reply[1]]), xns_checksum(&reply[2..]));
+
+        // Legacy Pilot 10 Time v1 request (IDP_OLD_PEX)
+        let mut t1 = vec![0u8; 36];
+        t1[2..4].copy_from_slice(&36u16.to_be_bytes());
+        t1[5] = IDP_OLD_PEX;
+        t1[16..18].copy_from_slice(&XNS_TIME_SOCKET.to_be_bytes());
+        t1[34..36].copy_from_slice(&PEX_CLIENT_TIME.to_be_bytes());
+        let reply = xns_rip_or_time(&t1, true, 0, &|_| {}).expect("XNS Time v1 should reply");
+        assert_eq!(reply.len(), 30 + 6 + 16);
+        assert_eq!(u16::from_be_bytes([reply[34], reply[35]]), 2);
     }
 }

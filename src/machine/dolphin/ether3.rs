@@ -570,25 +570,6 @@ const BOL_PERIOD_NS: u64 = 5_000_000_000;
 /// 3 Mb Ethernet type of Xerox Network Systems (Internet Datagram Protocol)
 /// packets, which Pilot 11 and later use beside Pup.
 const NS: u16 = 0o3000;
-const IDP_PEX: u16 = 4;
-/// The packet type Pilot 10 (Othello 10.0) gives its time requests: a
-/// Packet Exchange of client type 1 with no request body, from before
-/// the Packet Exchange type was fixed at 4.  The answer carries
-/// TimeServerFormatOld.TimeFormat (cyan PupGateway sources).
-const IDP_OLD_PEX: u16 = 0o173;
-const NS_TIME_SOCKET: u16 = 8;
-/// Routing Information Protocol: IDP packet type 1 to socket 1.  Pilot
-/// broadcasts a request at start-up to learn its network's number and
-/// waits (the hourglass) until a router answers.
-const IDP_RIP: u16 = 1;
-const NS_RIP_SOCKET: u16 = 1;
-const RIP_REQUEST: u16 = 1;
-const RIP_RESPONSE: u16 = 2;
-/// The emulated Ethernet's NS network number (32 bits).
-const NS_NET: [u16; 2] = [0, 0o1];
-const PEX_CLIENT_TIME: u16 = 1;
-/// The server's 48-bit NS host number (a made-up processor ID).
-const NS_HOST: [u16; 3] = [0x0000, 0xaa00, 0x0001];
 /// Seconds from 1 January 1901 (the NS and Pilot epoch) to 1 January 1970.
 const EPOCH_1901_TO_1970: u64 = 2_177_452_800;
 
@@ -638,7 +619,11 @@ impl BootServer {
         if server.boot {
             server.configure_boot_files(&services);
         }
-        let active = services.pup_boot || (services.file_server && !services.shares.is_empty()) || services.grapevine;
+        let active = services.pup_boot
+            || (services.file_server && !services.shares.is_empty())
+            || services.grapevine
+            || services.pup_time
+            || services.xns_time;
         if active {
             server.pup = Some(crate::localnet::Pup3::new(PUP_NET as u8, services, clock_offset));
         }
@@ -694,9 +679,14 @@ impl BootServer {
         if !files.is_empty() {
             s = s.with_files(files);
         } else if boot {
+            let services = crate::localnet::services::Services {
+                pup_time: true,
+                xns_time: true,
+                ..Default::default()
+            };
             s.pup = Some(crate::localnet::Pup3::new(
                 PUP_NET as u8,
-                crate::localnet::services::Services::default(),
+                services,
                 -(PERIOD_SHIFT_SECS as i64),
             ));
         }
@@ -727,6 +717,8 @@ impl BootServer {
         let services = crate::localnet::services::Services {
             file_server: !shares.is_empty(),
             shares,
+            pup_time: true,
+            xns_time: true,
             ..Default::default()
         };
         self.pup = Some(crate::localnet::Pup3::new(PUP_NET as u8, services, -(PERIOD_SHIFT_SECS as i64)));
@@ -845,68 +837,6 @@ impl BootServer {
         f
     }
 
-    /// Answer an NS Time Protocol request (Packet Exchange to socket 8) with
-    /// the host's clock, so Pilot need not ask for the date and time.
-    /// IDP layout after the 3 Mb header: checksum, length (bytes), transport
-    /// control/packet type, destination net (2) host (3) socket, source net
-    /// (2) host (3) socket; PEX adds ID (2) and client type.
-    fn ns_receive(&mut self, frame: &[u16], now: u64) {
-        let dst = (frame[0] >> 8) as u8;
-        if dst != 0 && dst != self.host {
-            return;
-        }
-        let words = frame.len().min(2 + frame[3] as usize / 2);
-        let f = &frame[..words];
-        let ptype = f[4] & 0xff;
-        if f.len() >= 18 && ptype == IDP_RIP && f[10] == NS_RIP_SOCKET && f[17] == RIP_REQUEST {
-            // Answer as the network's router: the local net is one hop away.
-            let from = frame[0] as u8;
-            let mut r = vec![(from as u16) << 8 | self.host as u16, NS, 0xffff, 0, IDP_RIP];
-            r.extend_from_slice(&NS_NET);
-            r.extend_from_slice(&f[13..17]); // requester's host and socket
-            r.extend_from_slice(&NS_NET);
-            r.extend_from_slice(&NS_HOST);
-            r.push(NS_RIP_SOCKET);
-            r.extend_from_slice(&[RIP_RESPONSE, NS_NET[0], NS_NET[1], 1]);
-            r[3] = ((r.len() - 2) * 2) as u16;
-            self.log.push(format!("routing request from {from:o}"));
-            self.pending.push_back((now + 2_000_000, r, false));
-            return;
-        }
-        if f.len() < 20 || !matches!(ptype, IDP_PEX | IDP_OLD_PEX) || f[10] != NS_TIME_SOCKET {
-            return;
-        }
-        // Client type Time; Time Protocol version 2, request (1), or the
-        // old exchange's bare client type.
-        let old = ptype == IDP_OLD_PEX && f[19] == PEX_CLIENT_TIME;
-        if !old && (f.len() < 22 || f[19] != PEX_CLIENT_TIME || f[20] != 2 || f[21] != 1) {
-            return;
-        }
-        let unix = period_unix_time();
-        let t = unix + EPOCH_1901_TO_1970;
-        let from = frame[0] as u8;
-        let mut r = vec![(from as u16) << 8 | self.host as u16, NS, 0xffff, 0, ptype];
-        r.extend_from_slice(&f[11..17]); // requester's net, host, socket
-        r.extend_from_slice(&f[5..7]); // the net it addressed
-        r.extend_from_slice(&NS_HOST);
-        r.push(NS_TIME_SOCKET);
-        // The old exchange's third word is request (1) / response (2).
-        r.extend_from_slice(&[f[17], f[18], if old { 2 } else { PEX_CLIENT_TIME }]);
-        if old {
-            // TimeServerFormatOld (PupGateway, 1982): time, then zone
-            // (west, hours 0, minutes 0), DST start and end (none), three
-            // spare words.
-            r.extend_from_slice(&[(t >> 16) as u16, t as u16, 0, 0, 0, 0, 0, 0]);
-        } else {
-            // Version 2, response; time; zone west 0:00; no daylight
-            // saving; tolerance 10 ms.
-            r.extend_from_slice(&[2, 2, (t >> 16) as u16, t as u16, 0, 0, 0, 0, 0, 1, 0, 10]);
-        }
-        r[3] = ((r.len() - 2) * 2) as u16;
-        self.log.push(format!("time request from {from:o}"));
-        self.pending.push_back((now + 2_000_000, r, false));
-    }
-
     /// Queue the EFTP packet the transfer is waiting to have acknowledged.
     fn eftp_send(&mut self, now: u64) {
         let Some(e) = &self.eftp else { return };
@@ -985,7 +915,9 @@ impl Ether3Node for BootServer {
             return;
         }
         if frame.len() >= 17 && frame[1] == NS {
-            self.ns_receive(frame, now);
+            if let Some(pup) = &mut self.pup {
+                pup.receive_ns(frame, now);
+            }
             return;
         }
         if frame.len() < 13 || frame[1] != PUP {
