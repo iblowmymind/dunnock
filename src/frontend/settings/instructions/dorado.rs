@@ -31,9 +31,13 @@ pub(super) const CATEGORIES: &[Category] = &[
                 add CedarUser.pa with your password.\nStart and enter NetCedar, then Cedar. Wait through \
                 MP 812. Log in, answer N for automatic initialization and enter Iago.\nEnter set p before \
                 each mapping — Cedar Cyan Cyan, User Ivy Ivy, Fonts $ Cyan. Check list p. Enter create u, \
-                accept 0 Alto partitions, answer N twice and accept 32000 VM pages. Y erases RD0.\nT-300 \
-                disk checks passed. On a T-80, BringOver stopped at MP 815 (Germ remote debugger). The desktop remains unverified. \
-                The archive lacks XC1-2-2-Fonts.df.",
+                accept 0 Alto partitions, answer N twice and accept 32000 VM pages. Y erases RD0.\n\
+                After the restart, answer No to a personal profile if Ivy is empty and let BringOver and \
+                BootTool finish (Cedar continues past the missing XC1-2-2-Fonts.df warning). To boot \
+                Cedar from disk thereafter, set Power-on keys back to None (Partition key None) and \
+                start — Initial loads Cedar from RD0 first. Once logged in, run Checkpoint in CommandTool \
+                for fast rollback on subsequent boots.\nT-300 disk checks passed. On a T-80, BringOver \
+                stopped at MP 815 (Germ remote debugger). The archive lacks XC1-2-2-Fonts.df.",
             )
                 .network("1132-cedar61"),
             release(
