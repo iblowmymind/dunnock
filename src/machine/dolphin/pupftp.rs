@@ -722,11 +722,8 @@ impl FtpServer {
     fn requested_name(pl: &[(String, String)]) -> Option<Request> {
         let default = prop(pl, "connect-name").or_else(|| prop(pl, "user-name"));
         let version = prop(pl, "version");
-        if let Some(name) = prop(pl, "server-filename") {
-            Request::parse(None, name, version, default)
-        } else {
-            Request::parse(prop(pl, "directory"), prop(pl, "name-body")?, version, default)
-        }
+        let body = prop(pl, "name-body").or_else(|| prop(pl, "server-filename"))?;
+        Request::parse(prop(pl, "directory"), body, version, default)
     }
 
     /// The share named `name` (names are compared without regard to case,
@@ -761,19 +758,9 @@ impl FtpServer {
         }
     }
 
-    /// The files a request names, with the share each is in.  A name with
-    /// `*` matches every file in the share whose path under it fits, `*`
-    /// spanning `>` as on an IFS; any other name is exactly one path.
-    fn lookup(&self, pl: &[(String, String)]) -> Vec<(usize, PathBuf, Vec<u8>)> {
-        let Some(request) = Self::requested_name(pl) else { return Vec::new() };
-        // One archive can publish several IFS volumes via dircase.tsv.
-        // An explicitly configured share always takes precedence.
-        let volume = &request.comps[0];
-        let Some(k) = self.share(volume).or_else(|| {
-            self.archives.iter().position(|archive| archive.as_ref().is_some_and(|a| a.volume_exists(None, volume)))
-        }) else { return Vec::new() };
+    fn lookup_in_share(&self, k: usize, request: &Request) -> Vec<(usize, PathBuf, Vec<u8>)> {
         if let Some(archive) = &self.archives[k] {
-            return archive.lookup(None, &request).into_iter().map(|entry| {
+            return archive.lookup(None, request).into_iter().map(|entry| {
                 let props = crate::localnet::ftp::plist_for(&entry, &[]);
                 (k, entry.path, props)
             }).collect();
@@ -797,6 +784,34 @@ impl FtpServer {
             }
         }
         Self::find_entry(&p, &rest[rest.len() - 1], false).map(|p| vec![plain(p)]).unwrap_or_default()
+    }
+
+    /// The files a request names, with the share each is in.  A name with
+    /// `*` matches every file in the share whose path under it fits, `*`
+    /// spanning `>` as on an IFS; any other name is exactly one path.
+    fn lookup(&self, pl: &[(String, String)]) -> Vec<(usize, PathBuf, Vec<u8>)> {
+        let Some(request) = Self::requested_name(pl) else { return Vec::new() };
+        // One archive can publish several IFS volumes via dircase.tsv, and
+        // several shares (such as eris/Lisp and phylum/LISP) may share a
+        // volume name. Check explicitly configured shares first.
+        let volume = &request.comps[0];
+        let mut out = Vec::new();
+        for (k, share) in self.shares.iter().enumerate() {
+            if share.name.eq_ignore_ascii_case(volume) {
+                out.extend(self.lookup_in_share(k, &request));
+            }
+        }
+        if !out.is_empty() {
+            return out;
+        }
+        for (k, archive) in self.archives.iter().enumerate() {
+            if !self.shares[k].name.eq_ignore_ascii_case(volume)
+                && archive.as_ref().is_some_and(|a| a.volume_exists(None, volume))
+            {
+                out.extend(self.lookup_in_share(k, &request));
+            }
+        }
+        out
     }
 
     /// Where a stored file goes: the path named, under its share, through
@@ -1035,6 +1050,8 @@ mod tests {
         assert_eq!(find("((Server-Filename <TEST1>b>c.txt!1))"), t1(a.join("b").join("c.txt")));
         assert_eq!(find("((Server-Filename <test1>B>C.TXT))"), t1(a.join("b").join("c.txt")));
         assert_eq!(find("((Directory TEST1>b)(Name-Body c.txt))"), t1(a.join("b").join("c.txt")));
+        assert_eq!(find("((Directory TEST1)(Server-Filename top.txt))"), t1(a.join("top.txt")));
+        assert_eq!(find("((Directory TEST1>b)(Server-Filename c.txt))"), t1(a.join("b").join("c.txt")));
         assert_eq!(find("((Name-Body <TEST1>b>c.txt))"), t1(a.join("b").join("c.txt")));
         assert!(find("((Name-Body c.txt))").is_empty());
         assert_eq!(find("((Server-Filename <TEST2>top.txt))"), vec![("TEST2".to_string(), b.join("top.txt"))]);
