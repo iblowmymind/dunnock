@@ -283,7 +283,10 @@ pub fn listen(net: &Arc<PupNet>, host: u8, socket: u32, worker: Worker) {
                         st: Mutex::new(State {
                             pull_id: p.id,
                             push_id: p.id,
-                            peer_max_bytes: 0,
+                            // Alto BSP sends its first ACK only in reply to
+                            // AData/AMark; start with a 1-Pup window so the
+                            // server's first unit goes out as AData/AMark.
+                            peer_max_bytes: MAX_BYTES_PER_PUP,
                             peer_max_pups: 1,
                             inq: VecDeque::new(),
                             closed: false,
@@ -297,6 +300,9 @@ pub fn listen(net: &Arc<PupNet>, host: u8, socket: u32, worker: Worker) {
                             c2.on_packet(p)
                         }
                     }));
+                    let mut reply = vec![net2.pup_net, host];
+                    reply.extend_from_slice(&local.to_be_bytes());
+                    net2.send(RFC, p.id, p.src, host, socket, &reply);
                     let (worker, net3, conns2) = (worker.clone(), net2.clone(), conns.clone());
                     std::thread::spawn(move || {
                         {
@@ -309,7 +315,7 @@ pub fn listen(net: &Arc<PupNet>, host: u8, socket: u32, worker: Worker) {
                         conns2.lock().unwrap().remove(&key);
                         net3.unlisten(host, local);
                     });
-                    local
+                    return;
                 }
             }
         };

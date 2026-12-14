@@ -919,17 +919,45 @@ mod tests {
         assert_ne!(eris_host, phylum_host);
 
         // Retrieve Lyric.txt from phylum over BSP using (Directory Lisp)(Server-Filename Lyric.txt).
+        // Like Alto FTP.run, send M_VERSION without an initial ACK first.
         send_3mb(&mut pup3, phylum_host, 3, bsp::RFC, 100, vec![1, 0o100, 0, 0, 0o3, 0o77]);
         let rfc = recv_pup(&pup3);
         assert_eq!(rfc.ptype, bsp::RFC);
         assert_eq!(rfc.src.host, phylum_host);
         let conn_sock = u32::from_be_bytes(rfc.data[2..6].try_into().unwrap());
-        send_3mb(&mut pup3, phylum_host, conn_sock, bsp::ACK, 100, vec![2, 0, 0, 4, 4, 0]);
+        // Send M_VERSION (0o10) + version 1 + M_EOC (6) without sending ACK first.
+        send_3mb(&mut pup3, phylum_host, conn_sock, bsp::MARK, 100, vec![0o10]);
+        send_3mb(&mut pup3, phylum_host, conn_sock, bsp::DATA, 101, b"\x01Alto FTP".to_vec());
+        send_3mb(&mut pup3, phylum_host, conn_sock, bsp::AMARK, 110, vec![6]);
+        // Server must reply with M_VERSION herald (AMARK 0o10) even before client ACKs.
+        let mut saw_version = false;
+        for _ in 0..10 {
+            let p = recv_pup(&pup3);
+            if matches!(p.ptype, bsp::MARK | bsp::AMARK) && p.data == [0o10] {
+                saw_version = true;
+                let next = p.id.wrapping_add(p.data.len() as u32);
+                send_3mb(&mut pup3, phylum_host, conn_sock, bsp::ACK, next, vec![2, 0, 0, 4, 4, 0]);
+                break;
+            }
+        }
+        assert!(saw_version);
+        // Drain herald text + EOC, ACKing as requested.
+        for _ in 0..10 {
+            let p = recv_pup(&pup3);
+            if matches!(p.ptype, bsp::ADATA | bsp::AMARK) {
+                let next = p.id.wrapping_add(p.data.len() as u32);
+                send_3mb(&mut pup3, phylum_host, conn_sock, bsp::ACK, next, vec![2, 0, 0, 4, 4, 0]);
+            }
+            if matches!(p.ptype, bsp::MARK | bsp::AMARK) && p.data == [6] {
+                break;
+            }
+        }
         // Send M_RETRIEVE mark (1) + plist + M_EOC mark (6).
         let plist = b"((Directory Lisp)(Server-Filename Lyric.txt))";
-        send_3mb(&mut pup3, phylum_host, conn_sock, bsp::MARK, 100, vec![1]);
-        send_3mb(&mut pup3, phylum_host, conn_sock, bsp::DATA, 101, plist.to_vec());
-        send_3mb(&mut pup3, phylum_host, conn_sock, bsp::AMARK, 101 + plist.len() as u32, vec![6]);
+        let base_id = 111u32;
+        send_3mb(&mut pup3, phylum_host, conn_sock, bsp::MARK, base_id, vec![1]);
+        send_3mb(&mut pup3, phylum_host, conn_sock, bsp::DATA, base_id + 1, plist.to_vec());
+        send_3mb(&mut pup3, phylum_host, conn_sock, bsp::AMARK, base_id + 1 + plist.len() as u32, vec![6]);
 
         // Wait for Here-Is-Property-List (0o13) + EOC (6), then send M_YES (3).
         let mut saw_plist = false;
@@ -953,7 +981,7 @@ mod tests {
         }
         assert!(saw_plist);
 
-        let pos = 102 + plist.len() as u32;
+        let pos = base_id + 2 + plist.len() as u32;
         send_3mb(&mut pup3, phylum_host, conn_sock, bsp::MARK, pos, vec![3]);
         send_3mb(&mut pup3, phylum_host, conn_sock, bsp::DATA, pos + 1, vec![0]);
         send_3mb(&mut pup3, phylum_host, conn_sock, bsp::AMARK, pos + 2, vec![6]);
