@@ -576,6 +576,7 @@ enum Act {
     PopData,
     PushData(usize),
     PushZero,
+    CheckCompare,
     EndBlock(usize),
     Finish,
 }
@@ -937,6 +938,9 @@ impl DiskController {
                 for i in 0..g + 2 {
                     acts.push((at(w + i), Act::PushZero));
                 }
+                if k == Kind::Check {
+                    acts.push((at(w + g + 1), Act::CheckCompare));
+                }
                 g + 1 + self.r1(14) + self.r1(14)
             };
             w += tail;
@@ -1004,6 +1008,11 @@ impl DiskController {
             Act::PushZero => {
                 let k = self.cur_kind.unwrap_or(Kind::Read);
                 self.push_fifo(0, k);
+            }
+            Act::CheckCompare => {
+                if self.compare_err {
+                    self.read_data_err = true;
+                }
             }
             Act::EndBlock(b) => {
                 if self.cur_kind == Some(Kind::Write) {
@@ -1501,14 +1510,20 @@ mod tests {
         h.out(TIOA_CONTROL, 0o274);
         h.block();
         h.out(TIOA_MUFF, 0o2000);
-        // Header: check mode, one word per wakeup.
+        // Header: check mode, one word per wakeup. Microcode clears
+        // CompareErr after checking the data words and before CheckECC.
         let mut got = vec![];
-        for _ in 0..2 + 4 {
+        for _ in 0..2 {
             h.block();
             assert!(h.muff(0o4), "RdFifoTW in check mode");
             got.push(h.inp(TIOA_DATA));
         }
         h.out(TIOA_MUFF, 0o20000);
+        for _ in 0..4 {
+            h.block();
+            assert!(h.muff(0o4), "RdFifoTW in check mode");
+            got.push(h.inp(TIOA_DATA));
+        }
         assert_eq!(&got[..2], &data[0][..]);
         assert_eq!(&got[2..], &[0, 0, 0, 0]);
         for b in 1..3 {
@@ -1535,6 +1550,38 @@ mod tests {
         assert!(h.muff(0o3));
         assert!(!h.muff(0o37), "no read error");
         assert!(!h.d.active);
+    }
+
+    #[test]
+    fn check_error_latched_at_end_of_check_block() {
+        let mut h = harness();
+        h.drive_tag(0o20);
+        h.wait_sector_before(4);
+        // [Check header (2w), Check label (8w), Read data (256w)] = 0o254.
+        h.out(TIOA_CONTROL, 0o254);
+        h.block();
+        h.out(TIOA_MUFF, 0o2000);
+        // Header check passes: clear CompareErr before CheckECC.
+        for _ in 0..2 {
+            h.block();
+            h.inp(TIOA_DATA);
+        }
+        h.out(TIOA_MUFF, 0o20000);
+        for _ in 0..4 {
+            h.block();
+            h.inp(TIOA_DATA);
+        }
+        assert!(!h.muff(0o37), "no read error after matching header check");
+        assert!(!h.muff(0o31), "ReadDataErr clear after matching header check");
+        // Label check fails: microcode leaves CompareErr set and runs CheckECC.
+        for _ in 0..8 + 4 {
+            h.block();
+            h.inp(TIOA_DATA);
+        }
+        // PilotDisk reads muffReadError immediately after CheckECC, before the
+        // data block starts; ReadDataErr must already be latched for the label.
+        assert!(h.muff(0o37), "muffReadError must be set right after failed label CheckECC");
+        assert!(h.muff(0o31), "ReadDataErr must be set right after failed label CheckECC");
     }
 
     #[test]
