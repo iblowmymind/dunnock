@@ -23,6 +23,10 @@ pup 100 [IO]<Murray>MesaNetExec.boot
 pup 3400 [Cyan]<D0>Klamath>Initial.eb
 pup 3411 [IO]<Murray>AltoD0.eb
 pup 0 [IO]<Murray>DMT.boot
+pup 1 [IO]<Murray>NewOs.boot
+pup 2 [IO]<Murray>FTP.boot
+pup 3 [IO]<Murray>Scavenger.boot
+pup 4 [IO]<Murray>DiEx.boot
 pup 10 [IO]<Murray>NetExec.boot
 pup 100 [IO]<Murray>MesaNetExec.boot
 
@@ -63,6 +67,11 @@ pup 100 [IO]<Murray>MesaNetExec.boot
 1132-lisp Interlisp-D
 pup 3110 [IO]<Murray>AltoMesaDorado.eb
 pup 3112 [eris]<Lisp>Harmony>BASICS>DORADOLISPMC.EB
+pup 0 [IO]<Murray>DMT.boot
+pup 1 [IO]<Murray>NewOs.boot
+pup 2 [IO]<Murray>FTP.boot
+pup 3 [IO]<Murray>Scavenger.boot
+pup 4 [IO]<Murray>DiEx.boot
 pup 10 [IO]<Murray>NetExec.boot
 
 1132-smalltalk Smalltalk-76 (supply DSemu)

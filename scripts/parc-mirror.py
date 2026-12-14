@@ -345,6 +345,11 @@ def preset_files(preset):
                       "[_CD8_]<dorado>bootstrap.dm!20>Initial.mb"])
     if preset == "1100-alto":
         files.append("[Cyan]<D0>Klamath>InitialAltoD0.eb")
+    if preset in ("1132-lisp", "1100-alto"):
+        # NewOs.boot and NewUserDisk.cm fetch Alto OS and disk tools over Pup FTP.
+        files.extend("[_CD8_]<alto>" + name for name in
+                     ("EXECUTIVE.RUN", "FTP.RUN", "SYSFONT.AL",
+                      "INSTALLSWAT.RUN", "SYS.ERRORS", "CreateFile.run"))
     if preset == "1100-klamath":
         # Othello installs the disk versions over FTP after the AlphaMesa boot.
         files.extend("[_CD8_]<portola>Klamath>" + name for name in

@@ -56,89 +56,114 @@ pub(super) const CATEGORIES: &[Category] = &[
     },
     Category {
         title: "Interlisp-D",
-        setup: "Use 4 MW, Large format, Pup boot and Pup FTP. Start with a fresh Mesa6-14.bfs from the \
-                Alto OS card. Leave Power-on keys at None.\nBefore first start extend the Alto file system \
-                onto a second drive under Storage → Alto pack import. Set Lisp.VirtualMem to max. Add \
-                comma-separated paths to copies of Lisp.run, DoradoLispMC.eb and AltoD1Mc.eb without \
-                !versions. Share the folder containing the copied LISP.SYSOUT as volume SYSOUT. Run the \
-                Lisp command at the Alto Executive.",
+        setup: "Select 4 MW, Large format and a blank Alto/Pilot T-300 (or T-80). Enable Pup boot and \
+                Pup FTP. Set Power-on keys to NetExec (Backspace + quote) and Partition key to None.\n\
+                At BCPL Net Executive enter NewOs.boot. Answer Y to install, Y to the long dialog, Y to \
+                ERASE, Y to both disks, Y to 406 cylinders and Y to 14 sectors, then OK, a disk name and \
+                N for password. Enter Dunnock as host and Alto as directory (served from _CD8_ / alto). \
+                After NewOs finishes, set Power-on keys back to None so the Dorado boots from disk. (If a \
+                fresh partition needs header initialization run DiEx.boot from NetExec first; \
+                Scavenger.boot checks or repairs it.)\n\
+                At the Alto Executive prepare the swap file as in NewUserDisk.cm:\n\
+                delete DMT.boot\n\
+                FTP Dunnock Dir/c Alto Ret/c InstallSwat.run Sys.Errors CreateFile.run\n\
+                InstallSwat\n\
+                delete InstallSwat.run\n\
+                CreateFile.run LISP.VIRTUALMEM 15002D (use 20000D for Lyric / large sysouts)\n\
+                delete CreateFile.run\n\
+                Retrieve the release's Lisp.run, Lisp.syms, DoradoLispMC.eb and AltoD1MC.eb over FTP \
+                from its mirrored <Lisp> directory, then run the lisp command below (use lisp/M if plain \
+                lisp returns to the Executive without loading DoradoLispMC.eb).",
         releases: &[
             release(
                 "Chorus",
-                "Select the February 1983 sysout. Untested.",
-            )
-                .network("1132-alto")
-                .trees("eris/lisp/chorus/basics")
-                .command(LISP),
-            release(
-                "Fugue.4",
-                "Use the August 1983 sysout. The Basics directory lacks AltoD1Mc.eb for return to Alto. \
-                Untested.",
-            )
-                .network("1132-alto")
-                .trees("eris/lisp/fugue.4/basics")
-                .command(LISP),
-            release(
-                "Fugue.5",
-                "Use LISP.SYSOUT!2 from Current. Untested.",
-            )
-                .network("1132-alto")
-                .trees("eris/lisp/fugue.5/current")
-                .command(LISP),
-            release(
-                "Fugue.6",
-                "Use Lisp.sysout!1. At the Lisp prompt, (TIMES 6 7) should return 42.",
-            )
-                .network("1132-alto")
-                .trees("eris/lisp/fugue.6/basics")
-                .command(LISP),
-            release(
-                "Carol",
-                "Use LISP.SYSOUT!1 from September 1984. Untested.",
-            )
-                .network("1132-alto")
-                .trees("eris/lisp/carol/basics")
-                .command(LISP),
-            release(
-                "Harmony",
-                "Use the mirrored Harmony Basics files. At the Lisp prompt, (PLUS 3 4) should return 7.",
+                "FTP Dunnock Dir/c <Lisp>Chorus>Basics> Ret/c Lisp.run Lisp.syms DoradoLispMC.eb \
+                AltoD1MC.eb. Uses the February 1983 sysout. Untested.",
             )
                 .network("1132-lisp")
-                .command(LISP),
+                .trees("eris/lisp/chorus/basics")
+                .command("lisp {DUNNOCK}<Lisp>Chorus>Basics>LISP.SYSOUT"),
+            release(
+                "Fugue.4",
+                "FTP Dunnock Dir/c <Lisp>Fugue.4>Basics> Ret/c Lisp.run Lisp.syms DoradoLispMC.eb. \
+                Uses the August 1983 sysout; Basics lacks AltoD1MC.eb for return to Alto. Untested.",
+            )
+                .network("1132-lisp")
+                .trees("eris/lisp/fugue.4/basics")
+                .command("lisp {DUNNOCK}<Lisp>Fugue.4>Basics>LISP.SYSOUT"),
+            release(
+                "Fugue.5",
+                "FTP Dunnock Dir/c <Lisp>Fugue.5>Current> Ret/c Lisp.run Lisp.syms DoradoLispMC.eb \
+                AltoD1MC.eb. Uses LISP.SYSOUT!2 from Current. Untested.",
+            )
+                .network("1132-lisp")
+                .trees("eris/lisp/fugue.5/current")
+                .command("lisp {DUNNOCK}<Lisp>Fugue.5>Current>LISP.SYSOUT"),
+            release(
+                "Fugue.6",
+                "FTP Dunnock Dir/c <Lisp>Fugue.6>Basics> Ret/c Lisp.run Lisp.syms DoradoLispMC.eb \
+                AltoD1MC.eb. At the Lisp prompt, (TIMES 6 7) should return 42.",
+            )
+                .network("1132-lisp")
+                .trees("eris/lisp/fugue.6/basics")
+                .command("lisp {DUNNOCK}<Lisp>Fugue.6>Basics>Lisp.sysout"),
+            release(
+                "Carol",
+                "FTP Dunnock Dir/c <Lisp>Carol>Basics> Ret/c Lisp.run Lisp.syms DoradoLispMC.eb \
+                AltoD1MC.eb. Uses LISP.SYSOUT!1 from September 1984. Untested.",
+            )
+                .network("1132-lisp")
+                .trees("eris/lisp/carol/basics")
+                .command("lisp {DUNNOCK}<Lisp>Carol>Basics>LISP.SYSOUT"),
+            release(
+                "Harmony",
+                "FTP Dunnock Dir/c <Lisp>Harmony>Basics> Ret/c Lisp.run Lisp.syms DoradoLispMC.eb \
+                AltoD1MC.eb. At the Lisp prompt, (PLUS 3 4) should return 7.",
+            )
+                .network("1132-lisp")
+                .trees("eris/lisp/harmony/basics")
+                .command("lisp {DUNNOCK}<Lisp>Harmony>Basics>LISP.SYSOUT"),
             release(
                 "Intermezzo",
-                "Use LISP.SYSOUT!11 with DORADOLISPMC.EB!3. Untested.",
+                "FTP Dunnock Dir/c <Lisp>Intermezzo>Basics> Ret/c Lisp.run Lisp.syms DoradoLispMC.eb \
+                AltoD1MC.eb. Uses LISP.SYSOUT!11 with DORADOLISPMC.EB!3. Untested.",
             )
-                .network("1132-alto")
+                .network("1132-lisp")
                 .trees("eris/lisp/intermezzo/basics")
-                .command(LISP),
+                .command("lisp {DUNNOCK}<Lisp>Intermezzo>Basics>LISP.SYSOUT"),
             release(
                 "JCAI",
-                "Use LISP.SYSOUT!4 with DORADOLISPMC.EB!2. Untested.",
+                "FTP Dunnock Dir/c <Lisp>JCAI>Basics> Ret/c Lisp.run Lisp.syms DoradoLispMC.eb \
+                AltoD1MC.eb. Uses LISP.SYSOUT!4 with DORADOLISPMC.EB!2. Untested.",
             )
-                .network("1132-alto")
+                .network("1132-lisp")
                 .trees("eris/lisp/jcai/basics")
-                .command(LISP),
+                .command("lisp {DUNNOCK}<Lisp>JCAI>Basics>LISP.SYSOUT"),
             release(
                 "Koto",
-                "Use LISP.SYSOUT!15. At the Lisp prompt, (EXPT 2 40) should return 1099511627776.",
+                "FTP Dunnock Dir/c <Lisp>Koto>Basics> Ret/c Lisp.run Lisp.syms DoradoLispMC.eb \
+                AltoD1MC.eb. At the Lisp prompt, (EXPT 2 40) should return 1099511627776.",
             )
-                .network("1132-alto")
+                .network("1132-lisp")
                 .trees("eris/lisp/koto/basics")
-                .command(LISP),
+                .command("lisp {DUNNOCK}<Lisp>Koto>Basics>LISP.SYSOUT"),
             release(
                 "Lyric • Xerox Lisp",
-                "Use Koto’s Lisp.run with Lyric microcode and LISP.SYSOUT!1. Verified to XCL Exec.",
+                "Also share archive/phylum/Lisp as phylum / Lisp under Pup File server. Use a 20000D \
+                LISP.VIRTUALMEM for big sysouts (15002D fits LISP.SYSOUT!1).\n\
+                FTP Dunnock Dir/c <Lisp>Koto>Basics> Ret/c Lisp.run Lisp.syms\n\
+                FTP Dunnock Dir/c <Lisp>Lyric>Basics> Ret/c DoradoLispMC.eb AltoD1MC.eb\n\
+                Koto's Lisp.run with Lyric microcode and LISP.SYSOUT!1 was verified to XCL Exec.",
             )
-                .network("1132-alto")
+                .network("1132-lisp")
                 .trees("phylum/lisp/lyric/basics eris/lisp/koto/basics")
-                .command(LISP),
+                .command("lisp {DUNNOCK}<Lisp>Lyric>Basics>LISP.SYSOUT"),
             release(
                 "Medley 1.0",
                 "Medley lacks Dorado microcode. Using Lyric microcode with a Medley sysout remains \
                 unverified.",
             )
-                .network("1132-alto")
+                .network("1132-lisp")
                 .trees("phylum/lisp/lyric/basics phylum/medley/1.0"),
         ],
     },
@@ -199,5 +224,3 @@ pub(super) const CATEGORIES: &[Category] = &[
         ],
     },
 ];
-
-const LISP: &str = "lisp {DUNNOCK}<SYSOUT>LISP.SYSOUT";

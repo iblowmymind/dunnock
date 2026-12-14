@@ -1,7 +1,5 @@
 use super::{release, Category};
 
-const LISP: &str = "lisp {DUNNOCK}<LISP>LISP.SYSOUT";
-
 pub(super) const CATEGORIES: &[Category] = &[
     Category {
         title: "Alto OS and Mesa",
@@ -90,70 +88,90 @@ pub(super) const CATEGORIES: &[Category] = &[
     },
     Category {
         title: "Interlisp-D",
-        setup: "Select four 128K boards, Large format, Pup boot and Pup FTP. Prepare a fresh Mesa6-14.bfs \
-                as in the Alto OS card. Before first start set Lisp.VirtualMem to max.\nIn Alto pack \
-                import keep only \
-                Sys.Boot,Executive.Run,Swat,Swatee,Sys.Errors,SysFont.al,User.cm,Ftp.Run,Com.cm,Rem.cm. \
-                Add comma-separated paths to copies of Lisp.run, DolphinLispMC.eb and AltoD0MC.eb without \
-                !versions. Share the folder containing LISP.SYSOUT as LISP. Run the Lisp command at \
-                the Alto Executive.",
+        setup: "Select four 128K boards, Large format and a blank 29 MB SA4000. Enable Pup boot and \
+                Pup FTP, and share archive/eris/Lisp as eris / Lisp. Set Power-on keys to alto-ether \
+                (BS).\n\
+                At BCPL Net Executive enter NewOs.boot. Answer Y to install, Y to the long dialog, Y to \
+                ERASE, N to both disks (single 11,368-page Alto partition), Y to 406 cylinders and Y to \
+                14 sectors, then OK, a disk name and N for password. Enter Dunnock as host and Alto as \
+                directory (served from _CD8_ / alto).\n\
+                At the Alto Executive prepare the swap file:\n\
+                delete DMT.boot\n\
+                FTP Dunnock Dir/c Alto Ret/c InstallSwat.run Sys.Errors CreateFile.run\n\
+                InstallSwat\n\
+                delete InstallSwat.run\n\
+                CreateFile.run LISP.VIRTUALMEM 8000D\n\
+                delete CreateFile.run\n\
+                Retrieve the release's Lisp.run, Lisp.syms, DolphinLispMC.eb and AltoD0MC.eb over FTP \
+                from <Lisp>, then run the lisp command below. A blank SA4000 has no InitialAltoD0.eb on \
+                cylinder 0, so cold-booting with alto-disk requires installing InitialAltoD0.eb to RD0 \
+                first (otherwise keep alto-ether).",
         releases: &[
             release(
                 "Chorus",
-                "Use the February 1983 sysout and standard Dolphin microcode.",
+                "FTP Dunnock Dir/c <Lisp>Chorus>Basics> Ret/c Lisp.run Lisp.syms DolphinLispMC.eb \
+                AltoD0MC.eb. Uses the February 1983 sysout.",
             )
                 .network("1100-alto")
                 .trees("eris/lisp/chorus/basics")
-                .command(LISP),
+                .command("lisp {DUNNOCK}<Lisp>Chorus>Basics>LISP.SYSOUT"),
             release(
                 "Fugue.4",
-                "Use LISP.SYSOUT!1. Supply AltoD0MC.eb separately for return to Alto.",
+                "FTP Dunnock Dir/c <Lisp>Fugue.4>Basics> Ret/c Lisp.run Lisp.syms DolphinLispMC.eb. \
+                Supply AltoD0MC.eb separately for return to Alto.",
             )
                 .network("1100-alto")
                 .trees("eris/lisp/fugue.4/basics")
-                .command(LISP),
+                .command("lisp {DUNNOCK}<Lisp>Fugue.4>Basics>LISP.SYSOUT"),
             release(
                 "Fugue.5",
-                "Use LISP.SYSOUT!2 and LISP.RUN!2 from Current.",
+                "FTP Dunnock Dir/c <Lisp>Fugue.5>Current> Ret/c Lisp.run Lisp.syms DolphinLispMC.eb \
+                AltoD0MC.eb. Uses LISP.SYSOUT!2 and LISP.RUN!2 from Current.",
             )
                 .network("1100-alto")
                 .trees("eris/lisp/fugue.5/current")
-                .command(LISP),
+                .command("lisp {DUNNOCK}<Lisp>Fugue.5>Current>LISP.SYSOUT"),
             release(
                 "Fugue.6",
-                "Choose the main Lisp.sysout!1. Full, Small and Demo remain untested.",
+                "FTP Dunnock Dir/c <Lisp>Fugue.6>Basics> Ret/c Lisp.run Lisp.syms DolphinLispMC.eb \
+                AltoD0MC.eb. Uses Lisp.sysout!1; Full, Small and Demo remain untested.",
             )
                 .network("1100-alto")
                 .trees("eris/lisp/fugue.6/basics")
-                .command(LISP),
+                .command("lisp {DUNNOCK}<Lisp>Fugue.6>Basics>Lisp.sysout"),
             release(
                 "Carol",
-                "Use the September 1984 LISP.SYSOUT!1 and standard DOLPHINLISPMC.EB.",
+                "FTP Dunnock Dir/c <Lisp>Carol>Basics> Ret/c Lisp.run Lisp.syms DolphinLispMC.eb \
+                AltoD0MC.eb. Uses the September 1984 LISP.SYSOUT!1.",
             )
                 .network("1100-alto")
                 .trees("eris/lisp/carol/basics")
-                .command(LISP),
+                .command("lisp {DUNNOCK}<Lisp>Carol>Basics>LISP.SYSOUT"),
             release(
                 "Carol 9.6",
-                "Use your Carol 9.6 sysout in place of the standard Carol file. Both reached the Lisp prompt.",
+                "Retrieve Carol's loader and microcode as above, then substitute your Carol 9.6 sysout \
+                in place of the standard Carol file. Both reached the Lisp prompt.",
             )
                 .network("1100-alto")
                 .trees("eris/lisp/carol/basics")
-                .command(LISP),
+                .command("lisp {DUNNOCK}<Lisp>Carol>Basics>LISP.SYSOUT"),
             release(
                 "Harmony",
-                "Use LISP.SYSOUT!15. Allow several emulated minutes for the system init prompt.",
+                "FTP Dunnock Dir/c <Lisp>Harmony>Basics> Ret/c Lisp.run Lisp.syms DolphinLispMC.eb \
+                AltoD0MC.eb. Uses LISP.SYSOUT!15; allow several emulated minutes for the system init \
+                prompt.",
             )
                 .network("1100-alto")
                 .trees("eris/lisp/harmony/basics")
-                .command(LISP),
+                .command("lisp {DUNNOCK}<Lisp>Harmony>Basics>LISP.SYSOUT"),
             release(
                 "Intermezzo",
-                "Use LISP.SYSOUT!11 and the Dolphin loader from Basics.",
+                "FTP Dunnock Dir/c <Lisp>Intermezzo>Basics> Ret/c Lisp.run Lisp.syms DolphinLispMC.eb \
+                AltoD0MC.eb. Uses LISP.SYSOUT!11.",
             )
                 .network("1100-alto")
                 .trees("eris/lisp/intermezzo/basics")
-                .command(LISP),
+                .command("lisp {DUNNOCK}<Lisp>Intermezzo>Basics>LISP.SYSOUT"),
             release(
                 "JCAI • Boot fails",
                 "The August 1985 sysout enters Raid with Called from uCode 303Q. The archive includes \

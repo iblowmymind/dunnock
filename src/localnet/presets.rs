@@ -32,8 +32,6 @@ impl Preset {
         }
         let trees = if self.cedar_install() {
             " --cedar-fonts cyan/cedar6.1 cyan/cedarchest6.1 cyan/cedarfonts"
-        } else if self.id == "1132-lisp" {
-            " eris/lisp/harmony/basics"
         } else {
             ""
         };
@@ -56,6 +54,9 @@ impl Preset {
         }
         if self.id.starts_with("1132-") {
             volumes.push(("_CD8_", "dorado"));
+        }
+        if matches!(self.id, "1132-lisp" | "1100-alto") {
+            volumes.push(("_CD8_", "alto"));
         }
         if self.id.starts_with("alto-") || self.id.starts_with("1100-") || self.id.starts_with("1132-") {
             volumes.push(("Indigo", "PupGateway"));
