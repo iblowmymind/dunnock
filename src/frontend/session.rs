@@ -1010,16 +1010,16 @@ pub(crate) fn menu_bar(ui: &mut egui::Ui, st: &MenuState) -> Option<MenuAction> 
             pick(ui, "Settings…", st.selected, MenuAction::Configuration);
             pick(ui, "Remove…", st.selected && !on, MenuAction::Remove);
         });
-        // Storage, laid out as VSEmu's: each drive on a row, "unit: medium ·
-        // drive"; a drive that takes removable media has a submenu to
-        // change or eject it, a sealed one is only shown.
+        // each drive on a row, "unit: medium · drive"; a drive that takes 
+        // removable media has a submenu to change or eject it, unswappable ones
+        // are only shown.
         ui.menu_button("Storage", |ui| {
             ui.spacing_mut().item_spacing.y = 2.;
             let name = |m: &Option<String>, none: &str| m.clone().unwrap_or_else(|| none.into());
             if st.model.has_floppy() {
                 widgets::caption(ui, "Floppy drive");
                 ui.add_enabled_ui(on, |ui| {
-                    ui.menu_button(format!("    0: {} · {}", name(&st.floppy, "No disk"), st.model.floppy_kind()), |ui| {
+                    ui.menu_button(format!("    0: {} ({})", name(&st.floppy, "No disk"), st.model.floppy_kind()), |ui| {
                         pick(ui, if st.floppy.is_some() { "Change Disk…" } else { "Insert Disk…" }, true, MenuAction::FloppyLoad);
                         pick(ui, "Eject", st.floppy.is_some(), MenuAction::FloppyUnload);
                         let mut wp = st.write_protect;
@@ -1031,7 +1031,7 @@ pub(crate) fn menu_bar(ui: &mut egui::Ui, st: &MenuState) -> Option<MenuAction> 
                 ui.separator();
             }
             widgets::caption(ui, "Rigid disk");
-            let row = format!("    0: {} · {}", name(&st.hard_disk, if st.model.rigid_disk_removable() { "No pack" } else { "No image" }), st.model.rigid_disk_kind());
+            let row = format!("    0: {} ({})", name(&st.hard_disk, if st.model.rigid_disk_removable() { "No pack" } else { "No image" }), st.model.rigid_disk_kind());
             if st.model.rigid_disk_removable() {
                 ui.add_enabled_ui(on, |ui| {
                     ui.menu_button(row, |ui| {

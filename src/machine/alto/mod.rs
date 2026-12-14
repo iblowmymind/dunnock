@@ -39,19 +39,15 @@ impl SystemType {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::AltoI => "Alto I · 1K ROM / 1K RAM",
-            Self::Ram1K => "Alto II XM · 1K ROM / 1K RAM",
-            Self::Rom2K => "Alto II XM · 2K ROM / 1K RAM",
-            Self::Ram3K => "Alto II XM · 1K ROM / 3K RAM",
+            Self::AltoI => "Alto I (1K ROM, 1K RAM)",
+            Self::Ram1K => "Alto II XM (1K ROM, 1K RAM)",
+            Self::Rom2K => "Alto II XM (2K ROM, 1K RAM)",
+            Self::Ram3K => "Alto II XM (1K ROM, 3K RAM)",
         }
     }
 
     pub fn name(self) -> &'static str {
-        if self == Self::AltoI {
-            "Xerox Alto I"
-        } else {
-            "Xerox Alto II XM"
-        }
+        "Xerox Alto"
     }
 
     pub fn parse(value: &str) -> Option<Self> {

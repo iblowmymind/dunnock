@@ -43,7 +43,7 @@ pub(super) const CATEGORIES: &[Category] = &[
     },
     Category {
         title: "Mesa and BCPL",
-        setup: "Use Alto II XM with 256K words and 3K RAM for Mesa 6.0. Choose a writable copy of the pack \
+        setup: "Use Alto II XM with 256 KW and 3K RAM for Mesa 6.0. Choose a writable copy of the pack \
                 in Storage and leave Power-on keys at None.",
         releases: &[
             release(
@@ -81,7 +81,7 @@ pub(super) const CATEGORIES: &[Category] = &[
     },
     Category {
         title: "Smalltalk",
-        setup: "Select 256K words and 3K RAM. Boot a copy of the unpacked disk with Power-on keys set to \
+        setup: "Select 256 KW and 3K RAM. Boot a copy of the unpacked disk with Power-on keys set to \
                 None.",
         releases: &[
             release(

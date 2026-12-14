@@ -526,7 +526,7 @@ impl Settings {
             Model::Daybreak | Model::Duke => {
                 let duke = self.edit.model == Model::Duke;
                 if duke {
-                    widgets::hint(ui, "Fixed hardware: MPB-2 with a 16K control store, DCM-2 with 4 MB.");
+                    widgets::hint(ui, "Fixed: MPB-2 with 16K control store, DCM-2 with 4 MB");
                     ui.add_space(style::GAP);
                 }
                 self.section_memory(ui, duke);
@@ -556,9 +556,9 @@ impl Settings {
                     });
                 });
                 widgets::row(ui, "Board size", |ui| {
-                    egui::ComboBox::from_id_salt("d0card").width(240.0).selected_text(format!("{kw}K words")).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("d0card").width(240.0).selected_text(format!("{kw} KW")).show_ui(ui, |ui| {
                         for k in ["64", "96", "128"] {
-                            ui.selectable_value(&mut kw, k.to_string(), format!("{k}K words"));
+                            ui.selectable_value(&mut kw, k.to_string(), format!("{k} KW"));
                         }
                     });
                 });
@@ -575,9 +575,9 @@ impl Settings {
         widgets::card(ui, "Terminal", |ui| {
             widgets::form(ui, "d0term", |ui| {
                 widgets::row(ui, "Monitor", |ui| {
-                    egui::ComboBox::from_id_salt("d0mon").width(240.0).selected_text(if terminal == "csl" { "CSL (608 × 808)" } else { "Large format (1024 × 808)" }).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut terminal, "lf".to_string(), "Large format (1024 × 808)");
-                        ui.selectable_value(&mut terminal, "csl".to_string(), "CSL (608 × 808)");
+                    egui::ComboBox::from_id_salt("d0mon").width(240.0).selected_text(if terminal == "csl" { "CSL (608x808)" } else { "Large format (1024x808)" }).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut terminal, "lf".to_string(), "Large format (1024x808)");
+                        ui.selectable_value(&mut terminal, "csl".to_string(), "CSL (608x808)");
                     });
                 });
             });
@@ -599,7 +599,7 @@ impl Settings {
                     });
                 });
             });
-            widgets::hint(ui, "At power-on Dunnock holds these keys and presses Pause after microcode loads. D boots the Alto disk, P the Pilot disk and BS the Ethernet. To reboot, hold the keys and press Pause.");
+            widgets::hint(ui, "To reboot with these keys, hold the keys and press Pause.");
         });
         opts.insert("dolphin.boot".into(), boot);
         opts.insert("dolphin.storage_boards".into(), boards);
@@ -619,9 +619,9 @@ impl Settings {
         widgets::card(ui, "Processor", |ui| {
             widgets::form(ui, "d1sys", |ui| {
                 widgets::row(ui, "Memory", |ui| {
-                    egui::ComboBox::from_id_salt("d1mem").width(240.0).selected_text(format!("{mem}M words")).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("d1mem").width(240.0).selected_text(format!("{mem} MW")).show_ui(ui, |ui| {
                         for n in ["1", "2", "4"] {
-                            ui.selectable_value(&mut mem, n.to_string(), format!("{n}M words"));
+                            ui.selectable_value(&mut mem, n.to_string(), format!("{n} MW"));
                         }
                     });
                 });
@@ -636,7 +636,7 @@ impl Settings {
                         }
                         match crate::machine::dorado::system::BOOT_KEYS.iter().find(|b| b.0 == k) {
                             Some((k, what, bfn)) => format!("{what} (key {k}, boot file {bfn:o})"),
-                            None => "None (disk, then Ethernet 110)".to_string(),
+                            None => "None (disk, Ethernet 110)".to_string(),
                         }
                     };
                     egui::ComboBox::from_id_salt("d1keys").width(240.0).selected_text(label(&keys)).show_ui(ui, |ui| {
@@ -662,12 +662,12 @@ impl Settings {
                     });
                 });
             });
-            widgets::hint(ui, "At power-on or reset, Initial uses these keys to load microcode over Ethernet. With no keys, it tries the disk first, then Alto/Mesa over Ethernet. Enable a boot server in Connectivity for Ethernet. Use partition keys 1–9 for AltoMesaDorado or DoradoLispMC and 1–5 for 1981 Smalltalk.");
+            widgets::hint(ui, "Use partition keys 1-9 for AltoMesaDorado or DoradoLispMC and 1-5 for Smalltalk-80.");
         });
         widgets::card(ui, "Display", |ui| {
             widgets::form(ui, "d1disp", |ui| {
                 widgets::row(ui, "Boards", |ui| {
-                    egui::ComboBox::from_id_salt("d1dispm").width(240.0).selected_text(if dispm == "true" { "DispY + DispM" } else { "DispY only" }).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("d1dispm").width(240.0).selected_text(if dispm == "true" { "DispY + DispM" } else { "DispY" }).show_ui(ui, |ui| {
                         ui.selectable_value(&mut dispm, "false".to_string(), "DispY only");
                         ui.selectable_value(&mut dispm, "true".to_string(), "DispY + DispM");
                     });
@@ -679,7 +679,7 @@ impl Settings {
                     });
                 });
             });
-            widgets::hint(ui, "Cedar needs the DispM board. Interlisp-D needs the large-format monitor.");
+            widgets::hint(ui, "Cedar and Interlisp-D need the DispM board and large format monitor.");
         });
         opts.insert("dorado.memory_mw".into(), mem);
         opts.insert("dorado.dispm".into(), dispm);
@@ -699,16 +699,16 @@ impl Settings {
                 alto_type_row(ui, &mut system, 250.0);
                 widgets::row(ui, "Memory", |ui| {
                     if system == SystemType::AltoI {
-                        ui.label("64K words");
+                        ui.label("64 KW");
                         return;
                     }
                     let mut banks = system.memory_banks(&self.edit);
                     egui::ComboBox::from_id_salt("altomem")
                         .width(250.0)
-                        .selected_text(format!("{}K words", 64 * banks))
+                        .selected_text(format!("{} KW", 64 * banks))
                         .show_ui(ui, |ui| {
                             for count in 1..=4 {
-                                ui.selectable_value(&mut banks, count, format!("{}K words", 64 * count));
+                                ui.selectable_value(&mut banks, count, format!("{} KW", 64 * count));
                             }
                         });
                     self.edit.options.insert("alto.memory_banks".into(), banks.to_string());
@@ -733,7 +733,7 @@ impl Settings {
                     });
                 });
             });
-            widgets::hint(ui, "BS boots over Ethernet at power-on or reset. Enable a boot server in Connectivity. To reboot, hold the keys and press Pause.");
+            widgets::hint(ui, "To reboot with these keys, hold the keys and press Pause.");
         });
         system.store(&mut self.edit);
         self.edit.options.insert("alto.boot_keys".into(), keys);
@@ -757,7 +757,6 @@ impl Settings {
                     ui.radio_value(&mut display.linear, true, "Linear");
                 });
             });
-            widgets::hint(ui, "Free stretch follows the window size. Whole-number scales always use nearest neighbour.");
             ui.checkbox(&mut display.status_bar, "Show status bar");
             ui.checkbox(&mut self.edit.slow_phosphor, "Slow phosphor simulation");
         });
@@ -857,7 +856,7 @@ impl Settings {
                         });
                     });
                 });
-                widgets::hint(ui, "Alto packs (.dsk/.bfs) chosen as the rigid disk are copied into this partition of a companion .dorado T-300 image. AltoMesaDorado and DoradoLispMC boot partition 19 unless you hold a partition key. 1981 Smalltalk uses partitions 1–5 and boots 5. Selecting another empty partition copies the pack there.");
+                widgets::hint(ui, "Alto packs (.dsk/.bfs) chosen as the rigid disk are copied into this partition of a new T-300 disk. For AltoMesaDorado and DoradoLispMC use partition 19, Smalltalk-80 uses partition 5.");
                 opts.insert("dorado.alto_partition".into(), part);
             }
         });
@@ -949,7 +948,6 @@ impl Settings {
                 });
             });
             ui.radio_value(&mut self.edit.net_interface, NetInterface::Local, "Local network services");
-            widgets::hint(ui, "Built-in boot, file, and name servers for this machine.");
         });
         if self.edit.net_interface == NetInterface::Local {
             self.local_services(ui);
@@ -1001,14 +999,14 @@ impl Settings {
                 if ui.button("Add missing rows").clicked() {
                     preset.add_volume_rows(rows);
                 }
-                widgets::hint(ui, "Then choose a folder for each row and check On.");
+                widgets::hint(ui, "Then choose the folder for each row.");
                 if !media.is_empty() {
                     widgets::hint(ui, &format!("Put {} in Boot, or select each <Boot> row under Boot server and click Choose file.", media.join(", ")));
                 }
                 if preset.cedar_install() {
-                    widgets::hint(ui, "Requires Pup FTP enabled. The mirror command also populates CedarFonts.");
+                    widgets::hint(ui, "Requires Pup FTP");
                 } else if preset.id == "1100-klamath" {
-                    widgets::hint(ui, "Requires Pup boot and Pup FTP. Use alphamesa-ether (BS V) for the September Othello installer.");
+                    widgets::hint(ui, "Requires Pup boot and Pup FTP");
                 }
             });
         }
@@ -1155,15 +1153,15 @@ impl Settings {
                     if caps.xns_boot && caps.pup_boot {
                         widgets::hint(
                             ui,
-                            "Use xns HEX48 FILE (48-bit hex) or pup OCTAL FILE (EFTP). Enter a local path or a shared path such as [Cyan]<Cedar6.1>Top>DLion.germ. Omitting the version selects the latest. Dunnock sets germ checksums automatically.",
+                            "Use xns HEX48 FILE (48-bit hex) or pup OCTAL FILE with a shared File server path or local file.",
                         );
                     } else if caps.xns_boot {
                         widgets::hint(
                             ui,
-                            "Use xns HEX48 FILE (48-bit hex). Enter a local path or a shared path. Omitting the version selects the latest. Dunnock sets germ checksums automatically.",
+                            "Use xns HEX48 FILE (48-bit hex) with a shared File server path or local file.",
                         );
                     } else {
-                        widgets::hint(ui, "Use pup OCTAL FILE with a shared IFS path or local file. The first matching row wins.");
+                        widgets::hint(ui, "Use pup OCTAL FILE with a shared File server path or local file.");
                     }
                 }
             });
@@ -1189,13 +1187,13 @@ impl Settings {
                         }
                         if caps.xns_file {
                             let mut off = false;
-                            ui.add_enabled(false, egui::Checkbox::new(&mut off, "XNS Filing (not yet implemented)"));
+                            ui.add_enabled(false, egui::Checkbox::new(&mut off, "XNS Filing (not implemented)"));
                         }
                     });
                     if caps.pup_ftp {
                         widgets::list_well(ui, |ui| {
                             if rows.is_empty() {
-                                widgets::quiet(ui, "No shared folders.");
+                                widgets::quiet(ui, "No volumes");
                                 return;
                             }
                             let dir_width = (ui.available_width() - 320.).clamp(60., 220.);
@@ -1227,10 +1225,10 @@ impl Settings {
                         });
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.;
-                            if ui.button(" + ").on_hover_text("Share a folder").clicked() {
+                            if ui.button(" + ").on_hover_text("Add volume").clicked() {
                                 pick = Some(usize::MAX);
                             }
-                            if ui.add_enabled(sel.is_some(), egui::Button::new(" − ")).on_hover_text("Stop sharing the selected folder").clicked() {
+                            if ui.add_enabled(sel.is_some(), egui::Button::new(" − ")).on_hover_text("Remove volume").clicked() {
                                 if let Some(k) = sel.take() {
                                     rows.remove(k);
                                 }
@@ -1249,9 +1247,9 @@ impl Settings {
                         }
                         widgets::hint(
                             ui,
-                            "A blank server defaults to Dunnock. Each server name gets its own Pup host: sharing /tmp/a as [Cyan]<TEST1> maps /tmp/a/b/c.txt to [Cyan]<TEST1>b>c.txt.",
+                            "Sharing /some/path/ as [Cyan]<Test1> maps /some/path/folder/file.txt to [Cyan]<Test1>folder>file.txt.",
                         );
-                        widgets::hint(ui, "Folders with MANIFEST.tsv are read-only. Other folders use name!N versions. Names are case-insensitive.");
+                        widgets::hint(ui, "Folders with MANIFEST.tsv are archive fetches and considered read-only.");
                         Self::download_instructions(ui, self.edit.model, &mut rows);
                     }
                 }
@@ -1320,7 +1318,7 @@ impl Settings {
                         }
                         if caps.xns_clearinghouse {
                             let mut off = false;
-                            ui.add_enabled(false, egui::Checkbox::new(&mut off, "XNS Clearinghouse (not yet implemented)"));
+                            ui.add_enabled(false, egui::Checkbox::new(&mut off, "XNS Clearinghouse (not implemented)"));
                         }
                     });
                     if caps.pup_grapevine {
@@ -1353,11 +1351,11 @@ impl Settings {
                         });
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.;
-                            if ui.button(" + ").on_hover_text("Add an account").clicked() {
+                            if ui.button(" + ").on_hover_text("Add account").clicked() {
                                 sel = Some(rows.len());
                                 rows.push(services::Account { on: true, ..Default::default() });
                             }
-                            if ui.add_enabled(sel.is_some(), egui::Button::new(" − ")).on_hover_text("Remove the selected account").clicked() {
+                            if ui.add_enabled(sel.is_some(), egui::Button::new(" − ")).on_hover_text("Remove account").clicked() {
                                 if let Some(k) = sel.take() {
                                     rows.remove(k);
                                 }
@@ -1508,7 +1506,7 @@ impl Settings {
                 }
             });
             widgets::row(ui, "Reserve memory for Smalltalk-80", |ui| {
-                ui.checkbox(&mut reserve, "").on_hover_text("Reports less memory to Pilot so Smalltalk-80 can use the remainder.");
+                ui.checkbox(&mut reserve, "").on_hover_text("Report less memory to Pilot so Smalltalk-80 can use it.");
             });
             if reserve {
                 widgets::row(ui, "Pilot sees", |ui| {
@@ -1572,7 +1570,7 @@ impl Settings {
                     egui::ComboBox::from_id_salt("pc").width(280.0).selected_text(if on { "PC Emulation (80186)" } else { "None" }).show_ui(ui, |ui| {
                         ui.selectable_value(&mut on, false, "None");
                         ui.selectable_value(&mut on, true, "PC Emulation (80186)");
-                        ui.add_enabled(false, egui::Button::selectable(false, "Companion 386 (PCX; not emulated)"));
+                        ui.add_enabled(false, egui::Button::selectable(false, "Companion 386 (not implemented)"));
                     });
                 });
             } else {
@@ -1601,10 +1599,10 @@ impl Settings {
             let large = sysconfig::field_by_key("display_large");
             let mut on = sys.flag(large);
             let size = |large: bool| match (colour, large) {
-                (false, false) => "15 inch (B&W)",
-                (false, true) => "19 inch (B&W)",
-                (true, false) => "13 inch (colour)",
-                (true, true) => "15 inch (colour)",
+                (false, false) => "15 inch (monochrome)",
+                (false, true) => "19 inch (monochrome)",
+                (true, false) => "13 inch (color)",
+                (true, true) => "15 inch (color)",
             };
             widgets::row(ui, "Screen size", |ui| {
                 egui::ComboBox::from_id_salt("screen").selected_text(size(on)).show_ui(ui, |ui| {
@@ -1636,7 +1634,7 @@ impl Settings {
                 Self::field_row(ui, sys, "virtual_memory", "Virtual memory size");
                 let color = sysconfig::field_by_key("display_color");
                 let mut colour = sys.flag(color);
-                widgets::row(ui, "Colour display", |ui| {
+                widgets::row(ui, "Color display", |ui| {
                     if ui.checkbox(&mut colour, "").changed() {
                         sys.set_flag(color, colour);
                     }

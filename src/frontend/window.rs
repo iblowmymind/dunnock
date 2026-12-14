@@ -1,4 +1,4 @@
-//! The desktop front end: the machine manager, modelled after VSEmu's.
+//! The desktop front end / machine manager.
 //!
 //! The manager window lists the machines of the library (`crate::library`)
 //! down the left and shows the selected one's settings and picture on the
@@ -525,7 +525,7 @@ impl App {
                 for index in 0..self.library.profiles.len() {
                     let p = &self.library.profiles[index];
                     let s = self.session_index(&p.id).map(|i| &self.sessions[i]);
-                    let model = if self.is_external(p) { format!("{} · file", p.config.model_label()) } else { p.config.model_label().to_string() };
+                    let model = if self.is_external(p) { format!("{} - file", p.config.model_label()) } else { p.config.model_label().to_string() };
                     let (name, state, lamp, on) = (p.config.display_name(), state_text(s), s.map(|s| s.running), s.is_some());
                     let response = machine_row(ui, &name, &model, state, lamp, self.selected == index);
                     if reorderable {
@@ -626,10 +626,10 @@ impl App {
                     ui.allocate_ui_with_layout(egui::vec2(preview, 0.), egui::Layout::top_down(egui::Align::Min), |ui| monitor(ui, s, &p.config.display_name()));
                 });
                 widgets::card(ui, "Storage", |ui| details(ui, "storage", &storage_rows(&p.config)));
-                widgets::card(ui, "Network", |ui| details(ui, "network", &network_rows(&p.config)));
-                widgets::card(ui, "Files", |ui| {
+                widgets::card(ui, "Perhiperals", |ui| details(ui, "network", &network_rows(&p.config)));
+                widgets::card(ui, "Properties", |ui| {
                     let folder = p.folder();
-                    details(ui, "files", &[("Folder".to_string(), folder.display().to_string())]);
+                    details(ui, "files", &[("Machine directory".to_string(), folder.display().to_string())]);
                     ui.add_space(style::GAP);
                     if ui.button(reveal_label()).clicked() {
                         chosen = Some(Tool::Reveal);
@@ -774,9 +774,9 @@ impl App {
                     let p = self.library.profiles.iter().find(|p| &p.id == id);
                     let name = p.map(|p| p.config.display_name()).unwrap_or_default();
                     if p.is_some_and(|p| self.is_external(p)) {
-                        ("Remove Machine", format!("Remove {name} from the list? The configuration file is kept."), "Remove", false)
+                        ("Remove Machine", format!("Remove {name} from machines? The machine folder is kept."), "Remove", false)
                     } else {
-                        ("Delete Machine", format!("Delete {name} and its folder, including disks created inside it? Disks stored elsewhere are kept."), "Delete", true)
+                        ("Delete Machine", format!("Delete {name} and all of its contents? (Disks stored elsewhere are kept)"), "Delete", true)
                     }
                 }
                 Ask::Quit => {
@@ -814,9 +814,7 @@ impl App {
             widgets::dialog("About Dunnock", &mut open).show(ctx, |ui| {
                 ui.heading("Dunnock");
                 widgets::quiet(ui, format!("Version {}", env!("CARGO_PKG_VERSION")));
-                ui.label("Xerox workstation emulator");
-                ui.add_space(style::GAP);
-                widgets::quiet(ui, format!("Library: {}", self.library.root.display()));
+                ui.label("Xerox D-machine multisystem emulator");
             });
             self.about_open = open;
         }
@@ -946,7 +944,6 @@ fn system_rows(c: &Config) -> Rows {
     match c.model {
         Model::Dandelion => {
             r.push(("Memory".into(), format!("{} KW", c.memory_kw)));
-            r.push(("Control store".into(), format!("{}K", c.control_store_kw)));
         }
         Model::Dolphin => {
             let o = |k: &str, d: &str| c.options.get(&format!("dolphin.{k}")).cloned().unwrap_or_else(|| d.to_string());
@@ -975,7 +972,7 @@ fn system_rows(c: &Config) -> Rows {
         Model::Alto => {
             let system = machine::alto::SystemType::from_config(c);
             r.push(("Hardware".into(), system.label().into()));
-            r.push(("Memory".into(), format!("{}K words", 64 * system.memory_banks(c))));
+            r.push(("Memory".into(), format!("{} KW", 64 * system.memory_banks(c))));
         }
         Model::Daybreak | Model::Duke => {
             use crate::machine::daybreak::sysconfig;
@@ -1008,7 +1005,7 @@ fn storage_rows(c: &Config) -> Rows {
 
 fn network_rows(c: &Config) -> Rows {
     let mut r: Rows = vec![(
-        "Ethernet".into(),
+        "Network".into(),
         match c.net_interface {
             NetInterface::None => "Not attached".into(),
             NetInterface::NetHub => format!("NetHub at {}:{}", c.nethub_host, c.nethub_port),
@@ -1019,7 +1016,7 @@ fn network_rows(c: &Config) -> Rows {
         return r;
     }
     if c.rs232 != "none" {
-        r.push(("RS232C".into(), c.rs232.clone()));
+        r.push(("Serial port".into(), c.rs232.clone()));
     }
     if c.dce != "none" {
         r.push(("Printer port".into(), c.dce.clone()));

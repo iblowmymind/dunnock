@@ -20,8 +20,8 @@ use crate::machine::Model;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-/// How the time-of-day clock is set at power-up (as in VSEmu): the host's
-/// local time, that time shifted by an offset, or a fixed date and time.
+/// How the time-of-day clock is set at power-up: the host's local
+/// time, that time shifted by an offset, or a fixed date and time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TodMode {
     Host,
@@ -739,7 +739,7 @@ impl Config {
             ("system", "control_store") => {
                 let kw: usize = v.trim_end_matches(|c: char| c.is_alphabetic()).trim().parse().map_err(|_| bad())?;
                 if !matches!(kw, 4 | 8 | 12 | 16) {
-                    return Err(format!("{section}.{key}: control store must be 4, 8, 12 or 16 K words"));
+                    return Err(format!("{section}.{key}: control store must be 4, 8, 12 or 16 KW"));
                 }
                 self.control_store_kw = kw;
             }

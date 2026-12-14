@@ -309,10 +309,10 @@ impl NativeMenu {
         self.state = Some(s);
     }
 
-    /// The Storage menu, laid out as VSEmu's (and as the in-window menu):
-    /// each drive on a row, "unit: medium · drive"; a drive that takes
-    /// removable media has a submenu to change or eject it, a sealed one
-    /// is only shown.
+    /// The Storage menu, laid out as the in-window menu: each drive
+    /// on a row, "unit: medium (drive)"; a drive that takes removable
+    /// media has a submenu to change or eject it, unswappable ones
+    /// are only shown.
     fn build_storage(&mut self, s: &MenuState) {
         let menu = &self.storage;
         while menu.remove_at(0).is_some() {}
@@ -321,7 +321,7 @@ impl NativeMenu {
         let label = |t: &str| MenuItem::new(t, false, None);
         if s.model.has_floppy() {
             let _ = menu.append(&label("Floppy Drive"));
-            let row = Submenu::new(format!("    0: {} · {}", s.floppy.as_deref().unwrap_or("No disk"), s.model.floppy_kind()), m);
+            let row = Submenu::new(format!("    0: {} ({})", s.floppy.as_deref().unwrap_or("No disk"), s.model.floppy_kind()), m);
             let _ = row.append(&action_item(a, if s.floppy.is_some() { "Change Disk…" } else { "Insert Disk…" }, m, MenuAction::FloppyLoad));
             let _ = row.append(&action_item(a, "Eject", m && s.floppy.is_some(), MenuAction::FloppyUnload));
             let wp = CheckMenuItem::new("Write Protect", m, s.write_protect, None);
@@ -332,7 +332,7 @@ impl NativeMenu {
         }
         let _ = menu.append(&label("Rigid Disk"));
         let removable = s.model.rigid_disk_removable();
-        let text = format!("    0: {} · {}", s.hard_disk.as_deref().unwrap_or(if removable { "No pack" } else { "No image" }), s.model.rigid_disk_kind());
+        let text = format!("    0: {} ({})", s.hard_disk.as_deref().unwrap_or(if removable { "No pack" } else { "No image" }), s.model.rigid_disk_kind());
         if removable {
             let row = Submenu::new(text, m);
             let _ = row.append(&action_item(a, if s.hard_disk.is_some() { "Change Pack…" } else { "Insert Pack…" }, m, MenuAction::DiskLoad));
