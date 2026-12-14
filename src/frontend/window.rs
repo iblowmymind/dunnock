@@ -408,7 +408,7 @@ impl App {
         let target = target.or_else(|| self.profile().and_then(|p| self.session_index(&p.id)));
         match target {
             Some(i) => self.sessions[i].menu_state(),
-            None => MenuState::idle(self.profile().map(|p| p.config.model)),
+            None => MenuState::idle(self.profile().map(|p| &p.config)),
         }
     }
 
@@ -997,6 +997,12 @@ fn storage_rows(c: &Config) -> Rows {
         None => "None".into(),
     };
     let mut r: Rows = vec![("Rigid disk".into(), disk(&c.hard_disk))];
+    if c.model == Model::Alto {
+        for drive in session::AltoDrive::configured(c) {
+            let path = drive.image(c).map(PathBuf::from);
+            r.push((drive.label(), disk(&path)));
+        }
+    }
     if c.model.has_floppy() {
         r.push(("Floppy".into(), disk(&c.floppy)));
     }

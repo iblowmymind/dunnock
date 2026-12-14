@@ -61,9 +61,9 @@ impl Model {
         matches!(self, Model::Dorado | Model::Alto)
     }
 
-    /// Whether the machine takes the 8010/6085 alternate boot devices.
+    /// Whether the machine takes the 8010's alternate boot devices.
     pub fn has_alternate_boot(self) -> bool {
-        !matches!(self, Model::Dolphin | Model::Dorado | Model::Alto)
+        matches!(self, Model::Dandelion)
     }
 
     /// Whether the machine has a four-digit maintenance panel to show.
@@ -289,6 +289,13 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn alternate_boot_is_only_on_the_8010() {
+        for model in Model::ALL {
+            assert_eq!(model.has_alternate_boot(), model == Model::Dandelion, "{model:?}");
+        }
+    }
 
     #[test]
     fn new_6085_disks_keep_their_drive_type() {

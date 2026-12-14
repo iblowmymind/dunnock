@@ -111,6 +111,75 @@ fn runner(core: Arc<FairMutex<Core>>, beep: Arc<AtomicU32>) {
     }
 }
 
+/// An Alto's removable rigid-disk drives beyond the Diablo in unit 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AltoDrive {
+    Diablo1,
+    Trident(usize),
+}
+
+impl AltoDrive {
+    /// The Alto's drive slots. Diablo drive 1 is part of the machine; a
+    /// Trident is present for its configuration key, with an empty value
+    /// meaning its pack is out.
+    pub(crate) fn configured(cfg: &Config) -> Vec<AltoDrive> {
+        if cfg.model != Model::Alto {
+            return Vec::new();
+        }
+        let mut drives = vec![AltoDrive::Diablo1];
+        for unit in 0..machine::alto::trident::MAX_DRIVES {
+            if cfg.options.contains_key(&format!("alto.trident{unit}")) {
+                drives.push(AltoDrive::Trident(unit));
+            }
+        }
+        drives
+    }
+
+    pub(crate) fn key(self) -> String {
+        match self {
+            AltoDrive::Diablo1 => "alto.disk1".into(),
+            AltoDrive::Trident(unit) => format!("alto.trident{unit}"),
+        }
+    }
+
+    pub(crate) fn image<'a>(self, cfg: &'a Config) -> Option<&'a str> {
+        cfg.option(&self.key()).filter(|path| !path.is_empty())
+    }
+
+    /// The configured drives as menu rows: drive and pack file name, if one is in.
+    pub(crate) fn menu_rows(cfg: &Config) -> Vec<(AltoDrive, Option<String>)> {
+        Self::configured(cfg)
+            .into_iter()
+            .map(|drive| (drive, drive.image(cfg).map(|path| file_name(Path::new(path)))))
+            .collect()
+    }
+
+    pub(crate) fn label(self) -> String {
+        match self {
+            AltoDrive::Diablo1 => "Diablo drive 1".into(),
+            AltoDrive::Trident(unit) => format!("Trident drive {unit}"),
+        }
+    }
+
+    fn unit(self) -> usize {
+        match self {
+            AltoDrive::Diablo1 => 1,
+            AltoDrive::Trident(unit) => unit,
+        }
+    }
+
+    fn kind(self) -> &'static str {
+        match self {
+            AltoDrive::Diablo1 => "Diablo",
+            AltoDrive::Trident(_) => "Trident",
+        }
+    }
+
+    pub(crate) fn row(self, image: Option<&str>) -> String {
+        format!("    {}: {} ({})", self.unit(), image.unwrap_or("No pack"), self.kind())
+    }
+}
+
 /// A menu command (from a machine window's menu bar or the macOS menu bar).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MenuAction {
@@ -127,6 +196,8 @@ pub enum MenuAction {
     DiskLoad,
     DiskNew(&'static str),
     DiskUnload,
+    AltoDiskLoad(AltoDrive),
+    AltoDiskUnload(AltoDrive),
     Configuration,
     /// The machine's settings, at the Storage page.
     StorageSettings,
@@ -171,6 +242,7 @@ enum Pick {
     RigidNew(&'static str),
     ScanPage,
     Screenshot,
+    AltoDisk(AltoDrive),
 }
 
 type Confirm = Box<dyn FnOnce(&mut Session)>;
@@ -704,6 +776,7 @@ impl Session {
             boot: self.cfg.boot,
             floppy: self.cfg.floppy.as_ref().map(|p| file_name(p)),
             hard_disk: self.cfg.hard_disk.as_ref().map(|p| file_name(p)),
+            alto_drives: AltoDrive::menu_rows(&self.cfg),
             write_protect: self.cfg.floppy_write_protect,
             fullscreen: self.fullscreen,
             display: self.cfg.display,
@@ -743,6 +816,14 @@ impl Session {
             MenuAction::DiskUnload => {
                 self.confirm("Removing the rigid disk restarts the machine.", |s| {
                     s.cfg.hard_disk = None;
+                    s.save_config();
+                    s.power_on();
+                });
+            }
+            MenuAction::AltoDiskLoad(drive) => self.open(Pick::AltoDisk(drive)),
+            MenuAction::AltoDiskUnload(drive) => {
+                self.confirm("Removing the pack restarts the machine.", move |s| {
+                    s.cfg.options.insert(drive.key(), String::new());
                     s.save_config();
                     s.power_on();
                 });
@@ -842,6 +923,11 @@ impl Session {
                 Err(e) => self.note(format!("Cannot load {}: {e}", path.display())),
             },
             Pick::RigidLoad => self.confirm("Changing the rigid disk restarts the machine.", move |s| s.load_rigid(path)),
+            Pick::AltoDisk(drive) => self.confirm("Changing the pack restarts the machine.", move |s| {
+                s.cfg.options.insert(drive.key(), path.display().to_string());
+                s.save_config();
+                s.power_on();
+            }),
             Pick::RigidNew(kind) => match machine::new_disk(self.cfg.model, kind, &path, self.cfg.host_id) {
                 Ok(desc) => {
                     self.note(format!("Created {}: {desc}", file_name(&path)));
@@ -887,6 +973,8 @@ pub(crate) struct MenuState {
     pub boot: BootDevice,
     pub floppy: Option<String>,
     pub hard_disk: Option<String>,
+    /// Alto drives beyond rigid-disk unit 0: the drive and its pack, if one is in.
+    pub alto_drives: Vec<(AltoDrive, Option<String>)>,
     pub write_protect: bool,
     pub fullscreen: bool,
     pub display: DisplaySettings,
@@ -895,22 +983,32 @@ pub(crate) struct MenuState {
 }
 
 impl MenuState {
-    /// No machine is on: the manager's commands, for the selected machine's
-    /// model if one is selected.
-    pub fn idle(model: Option<Model>) -> MenuState {
-        MenuState {
+    /// No machine is on: the manager's commands, with the selected machine's
+    /// configuration shown in the disabled media rows.
+    pub fn idle(cfg: Option<&Config>) -> MenuState {
+        let mut state = MenuState {
             has_machine: false,
-            selected: model.is_some(),
+            selected: cfg.is_some(),
             running: false,
-            model: model.unwrap_or(Model::Dandelion),
+            model: cfg.map(|c| c.model).unwrap_or(Model::Dandelion),
             boot: BootDevice::Default,
             floppy: None,
             hard_disk: None,
+            alto_drives: Vec::new(),
             write_protect: false,
             fullscreen: false,
             display: DisplaySettings::default(),
             scanner: None,
+        };
+        if let Some(cfg) = cfg {
+            state.boot = cfg.boot;
+            state.floppy = cfg.floppy.as_ref().map(|p| file_name(p));
+            state.hard_disk = cfg.hard_disk.as_ref().map(|p| file_name(p));
+            state.alto_drives = AltoDrive::menu_rows(cfg);
+            state.write_protect = cfg.floppy_write_protect;
+            state.display = cfg.display;
         }
+        state
     }
 }
 
@@ -993,19 +1091,21 @@ pub(crate) fn menu_bar(ui: &mut egui::Ui, st: &MenuState) -> Option<MenuAction> 
             pick(ui, if on && !st.running { "Resume" } else { "Pause" }, on, MenuAction::StartStop);
             pick(ui, "Reset", on, MenuAction::Reset);
             pick(ui, "Power Off", on, MenuAction::PowerOff);
-            ui.add_enabled_ui(on && st.model.has_alternate_boot(), |ui| {
-                ui.menu_button("Alternate Boot", |ui| {
-                    for b in BootDevice::ALL {
-                        if st.model != Model::Dandelion && b.dandelion_only() {
-                            continue;
+            if st.selected && st.model.has_alternate_boot() {
+                ui.add_enabled_ui(on, |ui| {
+                    ui.menu_button("Alternate Boot", |ui| {
+                        for b in BootDevice::ALL {
+                            if st.model != Model::Dandelion && b.dandelion_only() {
+                                continue;
+                            }
+                            if ui.radio(st.boot == b, b.label()).clicked() {
+                                chosen.set(Some(MenuAction::Boot(b)));
+                                ui.close();
+                            }
                         }
-                        if ui.radio(st.boot == b, b.label()).clicked() {
-                            chosen.set(Some(MenuAction::Boot(b)));
-                            ui.close();
-                        }
-                    }
+                    });
                 });
-            });
+            }
             ui.separator();
             pick(ui, "Settings…", st.selected, MenuAction::Configuration);
             pick(ui, "Remove…", st.selected && !on, MenuAction::Remove);
@@ -1041,6 +1141,15 @@ pub(crate) fn menu_bar(ui: &mut egui::Ui, st: &MenuState) -> Option<MenuAction> 
                 });
             } else {
                 widgets::quiet(ui, row);
+            }
+            for (drive, image) in &st.alto_drives {
+                let row = drive.row(image.as_deref());
+                ui.add_enabled_ui(on, |ui| {
+                    ui.menu_button(row, |ui| {
+                        pick(ui, if image.is_some() { "Change Pack…" } else { "Insert Pack…" }, true, MenuAction::AltoDiskLoad(*drive));
+                        pick(ui, "Eject", image.is_some(), MenuAction::AltoDiskUnload(*drive));
+                    });
+                });
             }
             if let Some(page) = &st.scanner {
                 ui.separator();
@@ -1141,6 +1250,22 @@ fn map_key(k: egui::Key) -> Option<Key> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alto_drive_rows_follow_their_configuration() {
+        let mut cfg = Config { model: Model::Alto, ..Default::default() };
+        assert_eq!(AltoDrive::configured(&cfg), vec![AltoDrive::Diablo1]);
+        cfg.options.insert("alto.trident2".into(), "packs/ifs.dk".into());
+        cfg.options.insert("alto.trident0".into(), String::new());
+        assert_eq!(AltoDrive::configured(&cfg), vec![AltoDrive::Diablo1, AltoDrive::Trident(0), AltoDrive::Trident(2)]);
+        assert_eq!(
+            AltoDrive::menu_rows(&cfg),
+            vec![(AltoDrive::Diablo1, None), (AltoDrive::Trident(0), None), (AltoDrive::Trident(2), Some("ifs.dk".into()))]
+        );
+        assert_eq!(AltoDrive::Trident(2).row(Some("ifs.dk")), "    2: ifs.dk (Trident)");
+        cfg.model = Model::Dandelion;
+        assert!(AltoDrive::configured(&cfg).is_empty());
+    }
 
     #[test]
     fn view_menu_and_display_settings_share_a_saved_profile() {

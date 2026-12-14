@@ -804,10 +804,10 @@ impl Settings {
 
     fn storage(&mut self, ui: &mut egui::Ui) {
         let show_path = |ui: &mut egui::Ui, p: Option<&str>| match p {
-            Some(path) => {
+            Some(path) if !path.is_empty() => {
                 ui.add(egui::Label::new(path).wrap());
             }
-            None => {
+            _ => {
                 widgets::quiet(ui, "None");
             }
         };

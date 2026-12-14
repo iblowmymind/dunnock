@@ -4,7 +4,7 @@
 //! Window menus a Mac application has.
 
 pub(crate) use super::session::MenuState;
-use super::session::{MenuAction, Zoom};
+use super::session::{AltoDrive, MenuAction, Zoom};
 use crate::config::BootDevice;
 use crate::machine::Model;
 use eframe::egui;
@@ -89,7 +89,9 @@ pub struct NativeMenu {
     settings: MenuItem,
     /// Enabled only while a machine's window is active.
     machine_items: Vec<MenuItem>,
+    machine_menu: Submenu,
     boot_menu: Submenu,
+    boot_menu_visible: bool,
     boot: Vec<(BootDevice, CheckMenuItem)>,
     zoom: [MenuItem; 3],
     scale_menu: Submenu,
@@ -109,8 +111,10 @@ fn action_item(actions: &mut HashMap<MenuId, MenuAction>, text: &str, enabled: b
 }
 
 /// What the Storage menu shows; it is rebuilt when this changes.
-fn storage_key(s: &MenuState) -> (Model, bool, bool, Option<String>, Option<String>, bool, Option<Option<String>>) {
-    (s.model, s.has_machine, s.selected, s.floppy.clone(), s.hard_disk.clone(), s.write_protect, s.scanner.clone())
+type StorageKey = (Model, bool, bool, Option<String>, Option<String>, Vec<(AltoDrive, Option<String>)>, bool, Option<Option<String>>);
+
+fn storage_key(s: &MenuState) -> StorageKey {
+    (s.model, s.has_machine, s.selected, s.floppy.clone(), s.hard_disk.clone(), s.alto_drives.clone(), s.write_protect, s.scanner.clone())
 }
 
 impl NativeMenu {
@@ -255,7 +259,9 @@ impl NativeMenu {
             remove,
             settings,
             machine_items: vec![reset, power_off, shot, keyboard_item],
+            machine_menu,
             boot_menu,
+            boot_menu_visible: true,
             boot,
             zoom,
             scale_menu,
@@ -283,7 +289,16 @@ impl NativeMenu {
         for i in &self.machine_items {
             i.set_enabled(m);
         }
-        self.boot_menu.set_enabled(m);
+        let show_boot = s.selected && s.model.has_alternate_boot();
+        if show_boot != self.boot_menu_visible {
+            if show_boot {
+                let _ = self.machine_menu.insert(&self.boot_menu, 4);
+            } else {
+                let _ = self.machine_menu.remove(&self.boot_menu);
+            }
+            self.boot_menu_visible = show_boot;
+        }
+        self.boot_menu.set_enabled(m && show_boot);
         for (b, c) in &self.boot {
             c.set_checked(m && *b == s.boot);
             c.set_enabled(m && (s.model == Model::Dandelion || !b.dandelion_only()));
@@ -340,6 +355,12 @@ impl NativeMenu {
             let _ = menu.append(&row);
         } else {
             let _ = menu.append(&label(&text));
+        }
+        for (drive, image) in &s.alto_drives {
+            let row = Submenu::new(drive.row(image.as_deref()), m);
+            let _ = row.append(&action_item(a, if image.is_some() { "Change Pack…" } else { "Insert Pack…" }, m, MenuAction::AltoDiskLoad(*drive)));
+            let _ = row.append(&action_item(a, "Eject", m && image.is_some(), MenuAction::AltoDiskUnload(*drive)));
+            let _ = menu.append(&row);
         }
         if let Some(page) = &s.scanner {
             let _ = menu.append(&P::separator());
