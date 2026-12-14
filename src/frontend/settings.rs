@@ -1300,7 +1300,6 @@ impl Settings {
                         }
                     });
                     ui.ctx().request_repaint_after(Duration::from_secs(1));
-                    widgets::hint(ui, "Serves host local time plus this offset over the enabled time protocols, independently of the machine's clock.");
                 }
             });
         }
