@@ -2,7 +2,7 @@
 //! Cancel at the foot. The machine's configuration is edited as a copy
 //! and saved to its file on OK.
 
-use crate::config::{Config, DateTime, NetInterface, TodMode};
+use crate::config::{ClockOffset, Config, DateTime, NetInterface, TodMode};
 use crate::machine::alto::SystemType;
 use crate::machine::daybreak::sysconfig::{self, Kind};
 use crate::machine::{self, Model};
@@ -25,6 +25,41 @@ pub(super) fn alto_type_row(ui: &mut egui::Ui, system: &mut SystemType, width: f
                 }
             });
     });
+}
+
+fn signed_offset_field(ui: &mut egui::Ui, v: &mut i64) -> bool {
+    ui.add(
+        egui::DragValue::new(v)
+            .speed(0.1)
+            .custom_formatter(|n, _| format!("{:+}", n as i64))
+            .custom_parser(|s| s.trim().parse::<i64>().ok().map(|n| n as f64)),
+    )
+    .changed()
+}
+
+fn clock_offset_grid(ui: &mut egui::Ui, id: &str, o: &mut ClockOffset) -> bool {
+    let mut changed = false;
+    egui::Grid::new(id).num_columns(6).show(ui, |ui| {
+        ui.label("Years");
+        changed |= signed_offset_field(ui, &mut o.years);
+        ui.label("Months");
+        changed |= signed_offset_field(ui, &mut o.months);
+        ui.label("Days");
+        changed |= signed_offset_field(ui, &mut o.days);
+        ui.end_row();
+        ui.label("Hours");
+        changed |= signed_offset_field(ui, &mut o.hours);
+        ui.label("Minutes");
+        changed |= signed_offset_field(ui, &mut o.minutes);
+        ui.label("Seconds");
+        changed |= signed_offset_field(ui, &mut o.seconds);
+        ui.end_row();
+    });
+    changed
+}
+
+fn weekday(unix: i64) -> &'static str {
+    ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][unix.div_euclid(86_400).rem_euclid(7) as usize]
 }
 
 #[cfg(test)]
@@ -1245,7 +1280,27 @@ impl Settings {
                             flag_default(&mut self.edit.options, ui, "xns_time", true, "XNS time");
                         }
                     });
-                    widgets::hint(ui, "Serves the machine's clock (from Time settings) over the enabled time protocols.");
+
+                    let offset_key = key("time_offset");
+                    let mut offset = self.edit.options.get(&offset_key).and_then(|v| ClockOffset::parse(v)).unwrap_or_default();
+                    ui.add_space(4.0);
+                    widgets::quiet(ui, "Time offset");
+                    if clock_offset_grid(ui, "service-time-offset", &mut offset) {
+                        if offset.is_zero() {
+                            self.edit.options.remove(&offset_key);
+                        } else {
+                            self.edit.options.insert(offset_key.clone(), offset.to_string());
+                        }
+                    }
+                    let serving = offset.apply(DateTime::now().unix_seconds());
+                    ui.horizontal(|ui| {
+                        ui.label(format!("Serves at {} {}", weekday(serving), DateTime::from_unix(serving)));
+                        if ui.add_enabled(!offset.is_zero(), egui::Button::new("Reset")).clicked() {
+                            self.edit.options.remove(&offset_key);
+                        }
+                    });
+                    ui.ctx().request_repaint_after(Duration::from_secs(1));
+                    widgets::hint(ui, "Serves host local time plus this offset over the enabled time protocols, independently of the machine's clock.");
                 }
             });
         }
@@ -1358,31 +1413,7 @@ impl Settings {
         ui.add_space(4.0);
         match self.edit.tod_mode {
             TodMode::Offset => {
-                let o = &mut self.edit.tod_offset;
-                let signed = |ui: &mut egui::Ui, v: &mut i64| {
-                    ui.add(
-                        egui::DragValue::new(v)
-                            .speed(0.1)
-                            .custom_formatter(|n, _| format!("{:+}", n as i64))
-                            .custom_parser(|s| s.trim().parse::<i64>().ok().map(|n| n as f64)),
-                    );
-                };
-                egui::Grid::new("tod-offset").num_columns(6).show(ui, |ui| {
-                    ui.label("Years");
-                    signed(ui, &mut o.years);
-                    ui.label("Months");
-                    signed(ui, &mut o.months);
-                    ui.label("Days");
-                    signed(ui, &mut o.days);
-                    ui.end_row();
-                    ui.label("Hours");
-                    signed(ui, &mut o.hours);
-                    ui.label("Minutes");
-                    signed(ui, &mut o.minutes);
-                    ui.label("Seconds");
-                    signed(ui, &mut o.seconds);
-                    ui.end_row();
-                });
+                clock_offset_grid(ui, "tod-offset", &mut self.edit.tod_offset);
             }
             TodMode::Fixed => {
                 let d = &mut self.edit.tod_date_time;
@@ -1408,9 +1439,8 @@ impl Settings {
             TodMode::Host => {}
         }
         let start = self.edit.tod_start_unix();
-        let weekday = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][start.div_euclid(86_400).rem_euclid(7) as usize];
         ui.horizontal(|ui| {
-            ui.label(format!("Starts at {weekday} {}", DateTime::from_unix(start)));
+            ui.label(format!("Starts at {} {}", weekday(start), DateTime::from_unix(start)));
             if self.edit.tod_mode == TodMode::Offset && ui.add_enabled(!self.edit.tod_offset.is_zero(), egui::Button::new("Reset")).clicked() {
                 self.edit.tod_offset = Default::default();
             }

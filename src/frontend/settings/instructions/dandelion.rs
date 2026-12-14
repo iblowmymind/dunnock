@@ -202,7 +202,8 @@ pub(super) const CATEGORIES: &[Category] = &[
     },
     Category {
         title: "Cedar",
-        setup: "Choose 1536 KW, 16K control store and −40 years. Enable Pup boot, XNS boot and Pup FTP. \
+        setup: "Choose 1536 KW, 16K control store and −40 years. Enable Pup boot, XNS boot and Pup FTP, \
+                and set the Time server offset to −40 years. \
                 Give Ivy / CedarUser an empty writable folder. Add an enabled Grapevine account such as \
                 CedarUser.pa.\nIf login text remains over CommandTool after rollback, click Idle at the far \
                 right of the top bar, even if the label is missing. Press Space and log in again to \

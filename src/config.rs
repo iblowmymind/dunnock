@@ -716,6 +716,10 @@ impl Config {
             }
             // Discard the obsolete mirror root when loading an older profile.
             ("localnet", "archive_dir") => {}
+            ("localnet", "time_offset") => {
+                ClockOffset::parse(v).ok_or_else(bad)?;
+                self.options.insert("localnet.time_offset".into(), v.to_string());
+            }
             ("dorado" | "dolphin" | "alto" | "localnet", k) => {
                 self.options.insert(format!("{section}.{k}"), v.to_string());
             }
@@ -1054,6 +1058,8 @@ mod tests {
         c.options.insert("alto.disk1".into(), "drive1.dsk".into());
         c.options.insert("dorado.alto_add".into(), "Lisp.run,My Files/AltoD1MC.eb".into());
         c.options.insert("dolphin.boot_dir".into(), "boot".into());
+        c.set("localnet", "time_offset", "-40y+2d").unwrap();
+        assert!(c.set("localnet", "time_offset", "40x").is_err());
         c.save(Some(&f)).unwrap();
         let (d, w) = Config::load(&f);
         assert!(w.is_empty(), "{w:?}");

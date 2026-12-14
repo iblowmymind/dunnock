@@ -611,6 +611,7 @@ impl BootServer {
             services.shares = files;
         }
         let clock_offset = cfg.tod_start_unix() - crate::localnet::store::now_unix();
+        let time_clock_offset = crate::localnet::server_clock_offset(services.time_offset);
         let mut server = Self::new(1, dir);
         server.boot = services.pup_boot;
         if !server.boot {
@@ -625,7 +626,7 @@ impl BootServer {
             || services.pup_time
             || services.xns_time;
         if active {
-            server.pup = Some(crate::localnet::Pup3::new(PUP_NET as u8, services, clock_offset));
+            server.pup = Some(crate::localnet::Pup3::with_time_clock(PUP_NET as u8, services, clock_offset, time_clock_offset));
         }
         server
     }

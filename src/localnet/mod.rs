@@ -29,7 +29,7 @@ pub mod services;
 pub mod store;
 pub mod presets;
 
-use crate::config::Config;
+use crate::config::{ClockOffset, Config, DateTime};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -410,11 +410,19 @@ impl crate::net::PacketLink for LocalLink {
 /// Seconds since 1901 (the Alto and Pup time base).
 const SECONDS_1901_TO_1970: i64 = 2_177_452_800;
 
+/// The Time server's clock as a fixed offset from Unix time: host local
+/// time moved by its own configured offset.  This is independent
+/// of the emulated machine's time-of-day clock.
+pub(crate) fn server_clock_offset(offset: ClockOffset) -> i64 {
+    offset.apply(DateTime::now().unix_seconds()) - store::now_unix()
+}
+
 fn start_pup_services(
     out: Output,
     pup_net: u8,
     s: services::Services,
     clock_offset: i64,
+    time_clock_offset: i64,
     handle_boot: bool,
 ) -> (Arc<PupNet>, Arc<Boot>) {
     let logging = std::env::var_os("DUNNOCK_NETLOG").is_some();
@@ -485,7 +493,7 @@ fn start_pup_services(
     let boot = Arc::new(Boot { files, store, busy: Mutex::new(Vec::new()) });
 
     // Gateway information and misc services on every host.
-    let clock = clock_offset;
+    let time_clock = time_clock_offset;
     let pup_time = s.pup_time;
     for &h in &ours {
         let net2 = net.clone();
@@ -502,7 +510,7 @@ fn start_pup_services(
             }
         }));
         let (net2, names, boot, client_name) = (net.clone(), names.clone(), boot.clone(), client_name.clone());
-        net.listen(h, 4, Arc::new(move |p: &Pup| misc(&net2, h, p, &names, &client_name, clock, pup_time, &boot)));
+        net.listen(h, 4, Arc::new(move |p: &Pup| misc(&net2, h, p, &names, &client_name, time_clock, pup_time, &boot)));
     }
 
     (net, boot)
@@ -606,15 +614,19 @@ pub struct Pup3 {
     pub(crate) replies: Receiver<Vec<u16>>,
     next_poll: u64,
     xns_time: bool,
-    clock_offset: i64,
+    time_clock_offset: i64,
 }
 
 impl Pup3 {
     pub fn new(pup_net: u8, s: services::Services, clock_offset: i64) -> Self {
+        Self::with_time_clock(pup_net, s, clock_offset, clock_offset)
+    }
+
+    pub fn with_time_clock(pup_net: u8, s: services::Services, clock_offset: i64, time_clock_offset: i64) -> Self {
         let xns_time = s.xns_time;
         let (tx, replies) = channel();
-        let (net, _) = start_pup_services(Output::Ethernet3(tx), pup_net, s, clock_offset, false);
-        Self { net, replies, next_poll: 0, xns_time, clock_offset }
+        let (net, _) = start_pup_services(Output::Ethernet3(tx), pup_net, s, clock_offset, time_clock_offset, false);
+        Self { net, replies, next_poll: 0, xns_time, time_clock_offset }
     }
 
     pub fn has_host(&self, host: u8) -> bool {
@@ -627,7 +639,7 @@ impl Pup3 {
             return false;
         }
         let idp: Vec<u8> = frame[2..].iter().flat_map(|w| w.to_be_bytes()).collect();
-        let Some(reply) = xns_rip_or_time(&idp, self.xns_time, self.clock_offset, &|l| self.net.log(l)) else {
+        let Some(reply) = xns_rip_or_time(&idp, self.xns_time, self.time_clock_offset, &|l| self.net.log(l)) else {
             return false;
         };
         let from = frame[0] as u8;
@@ -686,19 +698,26 @@ impl Drop for Pup3 {
 impl LocalLink {
     /// The services `cfg`'s machine sees, on its Ethernet address.
     pub fn for_machine(cfg: &Config, local: [u8; 6]) -> LocalLink {
-        LocalLink::start(services::Services::for_machine(cfg), cfg.tod_start_unix() - store::now_unix(), local)
+        let services = services::Services::for_machine(cfg);
+        let clock_offset = cfg.tod_start_unix() - store::now_unix();
+        let time_clock_offset = server_clock_offset(services.time_offset);
+        LocalLink::start_with_time_clock(services, clock_offset, time_clock_offset, local)
     }
 
     pub fn start(s: services::Services, clock_offset: i64, local: [u8; 6]) -> LocalLink {
+        Self::start_with_time_clock(s, clock_offset, clock_offset, local)
+    }
+
+    pub fn start_with_time_clock(s: services::Services, clock_offset: i64, time_clock_offset: i64, local: [u8; 6]) -> LocalLink {
         let xns_time = s.xns_time;
         let (tx_in, rx_in) = channel::<Vec<u8>>();
         let (tx_out, rx_out) = channel::<Vec<u8>>();
-        let (net, boot) = start_pup_services(Output::Ethernet10(tx_out), PUP_NET, s, clock_offset, true);
+        let (net, boot) = start_pup_services(Output::Ethernet10(tx_out), PUP_NET, s, clock_offset, time_clock_offset, true);
 
         std::thread::spawn(move || {
             while let Ok(f) = rx_in.recv() {
                 net.receive(&f, &|f| {
-                    if let Some(reply) = xns_rip_or_time(&f[14..], xns_time, clock_offset, &|l| net.log(l)) {
+                    if let Some(reply) = xns_rip_or_time(&f[14..], xns_time, time_clock_offset, &|l| net.log(l)) {
                         net.frame(f[6..12].try_into().unwrap(), ET_XNS, &reply);
                     } else {
                         boot.xns(&net, f);
@@ -968,6 +987,33 @@ mod tests {
         let q = parse_pup(&r[14..]).unwrap();
         assert_eq!(q.ptype, 0o221);
         assert_eq!(q.data, [PUP_NET, 1, 0, 0, 0, 0o50]);
+    }
+
+    #[test]
+    fn pup_time_uses_the_time_servers_own_offset() {
+        let s = services::Services { pup_time: true, ..Default::default() };
+        let me = [0, 0, 0xaa, 1, 2, 3];
+        let mut link = LocalLink::start_with_time_clock(s, -40 * 365 * 86_400, 3600, me);
+        use crate::net::PacketLink;
+        let p = Pup { ptype: 0o206, id: 10, dst: PupAddr { net: 0, host: 0, socket: 4 }, src: PupAddr { net: 0, host: 0o100, socket: 0o777 }, data: Vec::new() };
+        let mut f = vec![0xff; 6];
+        f.extend_from_slice(&me);
+        f.extend_from_slice(&ET_PUP);
+        f.extend(make_pup(&p));
+        link.send(&f);
+        let mut got = None;
+        for _ in 0..100 {
+            if let Some(r) = link.poll() {
+                got = Some(r);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let reply = parse_pup(&got.expect("a time answer")[14..]).unwrap();
+        assert_eq!(reply.ptype, 0o207);
+        let served = u32::from_be_bytes(reply.data[0..4].try_into().unwrap()) as i64;
+        let expected = store::now_unix() + 3600 + SECONDS_1901_TO_1970;
+        assert!((served - expected).abs() < 5, "served {served}, expected about {expected}");
     }
 
     /// Multi-host Pup FTP over the 3 Mb/s Ethernet bridge: two servers sharing

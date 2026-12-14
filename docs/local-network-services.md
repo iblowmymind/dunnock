@@ -30,7 +30,7 @@ whether the services are on or off.
 | XNS boot server | 8010, 6085, 6085-II | The Ethernet ("6") boot: Boot protocol SimpleRequest/SimpleData, a boot file by its 48-bit number in 512-byte pages, germs with their checksum set as BootSmash did. |
 | Pup File server | all | Pup FTP (socket 3: Retrieve, Store, Enumerate, New-Enumerate, Delete) and LookupFile (61b) over the shared folders. |
 | Grapevine | all | RSPoll and registration enquiries. Authenticates enabled accounts and locates file servers. |
-| Names and time | 8010, 6085, 6085-II (always on) | Pup host numbers for the workstation (over XNS socket 9 and 10 Mb Pup address translation), name and address lookup, the time (from the machine's clock setting, Pacific time), gateway information. |
+| Names and time | 8010, 6085, 6085-II (always on) | Pup host numbers for the workstation (over XNS socket 9 and 10 Mb Pup address translation), name and address lookup, the time (host local time plus the Time service's own offset, Pacific time), gateway information. |
 
 On the 10 Mb machines every server name in the shared folders table is a
 Pup host of its own (Cyan is 5#1#, Ivy 5#2#, ...), so `[Cyan]<Cedar6.1>`
@@ -184,7 +184,8 @@ python3 parc-mirror.py -o archive --preset 8010-cedar61 --cedar-fonts cyan/cedar
 
 Turn on the XNS and Pup boot servers, the Pup File server and Grapevine
 (user `CedarUser.pa`, password `cedar`). The machine: 8010, 1536 KW memory,
-16K control store, clock 40 years back, Ethernet Local network services.
+16K control store, machine clock 40 years back, Time server offset 40
+years back, Ethernet Local network services.
 No parcnet or NetHub is needed.
 
 From the command line, with the services in a configuration file of its
@@ -208,6 +209,7 @@ file_share.4.server = Ivy
 file_share.4.name = CedarUser
 file_share.4.dir = /path/to/writable/CedarUser
 boot_preset = 8010-cedar61
+time_offset = -40y
 grapevine = true
 account.1.on = true
 account.1.user = CedarUser.pa
@@ -220,7 +222,7 @@ dunnock -config cedar.cfg --type 8010 --hd Cedar61-DLion-q2040.img \
 ```
 
 Single settings can also be given for one run, such as
-`--set localnet.grapevine=true`.
+`--set localnet.grapevine=true` or `--set localnet.time_offset=-40y`.
 
 - **From the disk:** log in as `CedarUser.pa` / `cedar`; answer the
   personal profile question with Return (twice); the CommandTool comes up,

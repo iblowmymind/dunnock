@@ -18,11 +18,12 @@
 //! account.1.on = true
 //! account.1.user = CedarUser.pa
 //! account.1.password = cedar
+//! time_offset = -40y       Time server offset from host local time
 //! client_name = Workstation
 //! ```
 
 use super::{BootFile, PREFIX};
-use crate::config::{Config, NetInterface};
+use crate::config::{ClockOffset, Config, NetInterface};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -260,6 +261,8 @@ pub struct Services {
     pub shares: Vec<super::store::Share>,
     pub pup_time: bool,
     pub xns_time: bool,
+    /// The Time server clock's signed offset from host local time.
+    pub time_offset: ClockOffset,
     pub grapevine: bool,
     pub accounts: Vec<Account>,
     pub client_name: String,
@@ -307,6 +310,7 @@ impl Services {
             shares,
             pup_time: time_on && flag_default(o, "pup_time", true),
             xns_time: time_on && flag_default(o, "xns_time", true),
+            time_offset: o.get("localnet.time_offset").and_then(|v| ClockOffset::parse(v)).unwrap_or_default(),
             grapevine: auth_on && flag(o, "grapevine"),
             accounts: accounts(o),
             client_name: Some(get("client_name")).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "Workstation".into()),
@@ -374,6 +378,7 @@ mod tests {
         let mut o = Options::new();
         o.insert("localnet.file_server".into(), "true".into());
         o.insert("localnet.pup_boot".into(), "true".into());
+        o.insert("localnet.time_offset".into(), "-40y+2d-3h".into());
         set_share_rows(
             &mut o,
             &[
@@ -384,6 +389,7 @@ mod tests {
         );
         let s = Services::from_options(&o);
         assert!(s.pup_boot && !s.xns_boot && s.file_server && !s.grapevine);
+        assert_eq!(s.time_offset, ClockOffset { years: -40, days: 2, hours: -3, ..ClockOffset::default() });
         assert_eq!(s.shares.iter().map(|s| (s.server.as_str(), s.volume.as_str())).collect::<Vec<_>>(), [("Cyan", "Cedar6.1"), ("", "Lisp")]);
         let mut cfg = Config::default();
         cfg.options = o;
