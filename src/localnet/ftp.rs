@@ -136,13 +136,8 @@ fn send_cmd(c: &Conn, mark: u8, code: u8, text: &str, eoc: bool) -> Result<(), C
 impl Ftp {
     fn request(&self, pl: &[(String, String)]) -> Option<Request> {
         let default_dir = prop(pl, "connect-name").or_else(|| prop(pl, "user-name")).map(|u| u.split('.').next().unwrap_or(u).to_string());
-        let (dir, body) = match (prop(pl, "name-body"), prop(pl, "server-filename")) {
-            (Some(b), _) => (prop(pl, "directory"), b),
-            (None, Some(sf)) => (None, sf),
-            (None, None) => return None,
-        };
-        let r = Request::parse(dir, body, prop(pl, "version"), default_dir.as_deref());
-        r
+        let body = prop(pl, "name-body").or_else(|| prop(pl, "server-filename"))?;
+        Request::parse(prop(pl, "directory"), body, prop(pl, "version"), default_dir.as_deref())
     }
 
     pub fn serve(&self, c: &Conn, log: &dyn Fn(String)) -> Result<(), Closed> {
@@ -316,4 +311,27 @@ pub fn lookup_file(net: &Arc<PupNet>, host: u8, store: Arc<FileStore>, server: O
             net2.log(format!("lookupfile: {name} -> not found"));
         }
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_filename_uses_directory_property_when_relative() {
+        let ftp = Ftp {
+            store: Arc::new(FileStore::new(vec![])),
+            server: None,
+            herald: String::new(),
+            clock_offset: 0,
+        };
+        let rel = parse_plist(b"((Directory Alto)(Server-Filename Executive.Run))");
+        assert_eq!(ftp.request(&rel).unwrap().comps, ["Alto", "Executive.Run"]);
+        let sub = parse_plist(b"((Directory <Lisp>Harmony>Basics>)(Server-Filename Lisp.run))");
+        assert_eq!(ftp.request(&sub).unwrap().comps, ["Lisp", "Harmony", "Basics", "Lisp.run"]);
+        let abs = parse_plist(b"((Directory Alto)(Server-Filename <Lisp>Harmony>Basics>Lisp.run!2))");
+        let r = ftp.request(&abs).unwrap();
+        assert_eq!(r.comps, ["Lisp", "Harmony", "Basics", "Lisp.run"]);
+        assert_eq!(r.version, "2");
+    }
 }
