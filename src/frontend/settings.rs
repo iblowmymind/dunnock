@@ -789,12 +789,14 @@ impl Settings {
                 let types = machine::disk_types(model);
                 ui.add_enabled_ui(!types.is_empty(), |ui| {
                     ui.menu_button("New Disk", |ui| {
-                        for (key, desc) in types {
-                            if ui.button(desc).clicked() {
-                                self.open(Pick::RigidNew(key));
-                                ui.close();
+                        egui::ScrollArea::vertical().max_height(12.0 * style::CONTROL).show(ui, |ui| {
+                            for (key, desc) in types {
+                                if ui.button(desc).clicked() {
+                                    self.open(Pick::RigidNew(key));
+                                    ui.close();
+                                }
                             }
-                        }
+                        });
                     });
                 });
                 if ui.add_enabled(self.edit.hard_disk.is_some(), egui::Button::new("Remove")).clicked() {
