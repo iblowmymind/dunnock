@@ -490,7 +490,14 @@ fn start_pup_services(
         let net2 = net.clone();
         net.listen(h, 2, Arc::new(move |p: &Pup| {
             if p.ptype == 0o200 {
-                net2.send(0o201, p.id, p.src, h, 2, &[net2.pup_net, net2.pup_net, h, 0]);
+                // Fill in dst.net when the requester doesn't know its net yet:
+                // Alto BCPL Pup learns its local network from dPort.net, while
+                // Cedar reads sPort.net.
+                let mut dst = p.src;
+                if dst.net == 0 {
+                    dst.net = net2.pup_net;
+                }
+                net2.send(0o201, p.id, dst, h, 2, &[net2.pup_net, net2.pup_net, h, 0]);
             }
         }));
         let (net2, names, boot, client_name) = (net.clone(), names.clone(), boot.clone(), client_name.clone());
@@ -881,14 +888,23 @@ mod tests {
             parse_pup(&bytes).unwrap()
         };
 
-        // Gateway reply is held for the 2 ms 3 Mb/s turnaround before poll() delivers it.
-        send_3mb(&mut pup3, 0, 2, 0o200, 0, Vec::new());
+        // Gateway reply fills in dst.net (for Alto BCPL Pup) and src.net (for Cedar),
+        // and is held for the 2 ms 3 Mb/s turnaround before poll() delivers it.
+        let gw_req = Pup {
+            ptype: 0o200, id: 0, data: Vec::new(),
+            dst: PupAddr { net: 0, host: 0, socket: 2 },
+            src: PupAddr { net: 0, host: 0o100, socket: 2 },
+        };
+        let mut gw_req_frame = vec![u16::from_be_bytes([0, 0o100]), u16::from_be_bytes(ET_PUP)];
+        gw_req_frame.extend(words(&make_pup(&gw_req)));
+        assert!(pup3.receive(&gw_req_frame, 10_000_000));
         assert!(pup3.poll(10_000_000).is_none());
         let gw_frame = pup3.poll(12_000_000).expect("gateway reply after 2 ms");
         let gw_bytes: Vec<u8> = gw_frame[2..].iter().flat_map(|w| w.to_be_bytes()).collect();
         let gw = parse_pup(&gw_bytes).unwrap();
         assert_eq!(gw.ptype, 0o201);
         assert_eq!(gw.src.net, 1);
+        assert_eq!(gw.dst.net, 1);
 
         // Name lookup resolves eris and phylum to distinct hosts.
         send_3mb(&mut pup3, 0, 4, 0o220, 1, b"eris".to_vec());
