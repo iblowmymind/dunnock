@@ -1,13 +1,13 @@
 # Dunnock
 
-Dunnock is a multisystem emulator for the Xerox **8010/1108** ("Dandelion"), **6085/1186** ("Dove") and **6085-2** ("Duke") workstations in Rust.
+Dunnock is a multisystem emulator for some machines built by Xerox PARC in Rust.
 
 ## Status
 
 | Machine | State |
 |---|---|
-| 8010/1108/1109 (Dandelion) | Working. Serial and LSEP incomplete. Trident and Tempest drives pending. |
-| 6085/1186 (Daybreak) | Working. SPO pending. Tape drive pending. |
+| 8010(/1108/1109) (Dandelion) | Working. Serial and LSEP incomplete. Trident and Tempest drives pending. |
+| 6085(/1186) (Daybreak) | Working. SPO pending. Tape drive pending. |
 | 6085-2 (Duke) | Working. SPO and PCX pending. Tape drive pending. |
 | 1132 (Dorado) | Working. |
 | 1100 (Dolphin) | Working. RS-232 and printer pending. |
@@ -17,15 +17,34 @@ Dunnock is a multisystem emulator for the Xerox **8010/1108** ("Dandelion"), **6
 
 <details>
 <summary>Click to expand</summary>
-- ViewPoint 2.0 on the 6085 ![ViewPoint 2.0 on the 6085](docs/img/6085-vp2-pce.png)
-- Interlisp-D Medley 1.1 on the 6085 ![Interlisp Medley 1.1 on the 6085](docs/img/6085-medley.png)
-- Interlisp-D Carol on the Dolphin ![Interlisp-D Carol on the Dolphin](docs/img/dolphin-interlisp-carol.png)
-- Interlisp-D Fugue on the Dorado ![Interlisp-D Carol on the Dorado](docs/img/dorado-interlisp-fugue6.png)
-- Smalltalk-80 DV6 on the 6085 ![Smalltalk-80 DV6 on the 6085](docs/img/6085-st80.png)
-- Smalltalk-76 on the Dorado ![Smalltalk-76 on the Dorado](docs/img/dorado-st76.png)
-- Cedar 6.1 on the 8010 ![Cedar 6.1 on the 8010](docs/img/8010-cedar-6.1.jpg)
-- Alto Executive on the Dorado ![Alto Executive on the Dorado](docs/img/dorado-alto-exec.png)
-- Alto Invaders on the Dorado ![Alto Invaders on the Dorado](docs/img/dorado-invaders.png)
+
+ViewPoint 2.0 on the 6085
+![ViewPoint 2.0 on the 6085](docs/img/6085-vp2-pce.png)
+
+Interlisp-D Medley 1.1 on the 6085
+![Interlisp Medley 1.1 on the 6085](docs/img/6085-medley.png)
+
+Interlisp-D Carol on the Dolphin
+![Interlisp-D Carol on the Dolphin](docs/img/dolphin-interlisp-carol.png)
+
+Interlisp-D Fugue on the Dorado
+![Interlisp-D Carol on the Dorado](docs/img/dorado-interlisp-fugue6.png)
+
+Smalltalk-80 DV6 on the 6085
+![Smalltalk-80 DV6 on the 6085](docs/img/6085-st80.png)
+
+Smalltalk-76 on the Dorado
+![Smalltalk-76 on the Dorado](docs/img/dorado-st76.png)
+
+Cedar 6.1 on the 8010
+![Cedar 6.1 on the 8010](docs/img/8010-cedar-6.1.jpg)
+
+Alto Executive on the Dorado
+![Alto Executive on the Dorado](docs/img/dorado-alto-exec.png)
+
+Alto Invaders on the Dorado
+![Alto Invaders on the Dorado](docs/img/dorado-invaders.png)
+
 </details>
 
 ## Running
