@@ -219,7 +219,7 @@ mod tests {
             let name = server.poll(2_000_000).unwrap();
             assert_eq!(&name[12..15], &[0x101, 0, ENQUIRY as u16]);
             server.receive(&poll, 3_000_000);
-            let reply = server.poll(4_000_000).unwrap();
+            let reply = server.poll(5_000_000).unwrap();
             assert_eq!(reply[0], 0x4501);
             let bytes: Vec<_> = reply[2..].iter().flat_map(|w| w.to_be_bytes()).collect();
             let p = parse_pup(&bytes).unwrap();
@@ -240,8 +240,8 @@ mod tests {
             ],
             ..Default::default()
         };
-        let server = crate::localnet::Pup3::new(1, services, 0);
-        let reply = |kind| loop {
+        let mut server = crate::localnet::Pup3::new(1, services, 0);
+        let reply = |server: &crate::localnet::Pup3, kind| loop {
             let frame = server.replies.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
             let bytes: Vec<_> = frame[2..].iter().flat_map(|w| w.to_be_bytes()).collect();
             let p = parse_pup(&bytes).unwrap();
@@ -249,16 +249,16 @@ mod tests {
                 break p;
             }
         };
-        server.receive(&request(ENQUIRY, bsp::RFC, Vec::new()));
-        let rfc = reply(bsp::RFC);
+        server.receive(&request(ENQUIRY, bsp::RFC, Vec::new()), 0);
+        let rfc = reply(&server, bsp::RFC);
         let socket = u32::from_be_bytes(rfc.data[2..].try_into().unwrap());
-        server.receive(&request(socket, bsp::ACK, vec![2, 0, 0, 1, 2, 0]));
+        server.receive(&request(socket, bsp::ACK, vec![2, 0, 0, 1, 2, 0]), 0);
         let mut auth = OP_AUTHENTICATE.to_be_bytes().to_vec();
         auth.extend(gvstring("second.PA"));
         auth.extend(make_key("second").into_iter().flat_map(u16::to_be_bytes));
-        server.receive(&request(socket, bsp::DATA, auth));
-        assert_eq!(reply(bsp::ADATA).data, [DONE, INDIVIDUAL]);
-        server.receive(&request(socket, bsp::END, Vec::new()));
+        server.receive(&request(socket, bsp::DATA, auth), 0);
+        assert_eq!(reply(&server, bsp::ADATA).data, [DONE, INDIVIDUAL]);
+        server.receive(&request(socket, bsp::END, Vec::new()), 0);
     }
 
     #[test]

@@ -519,7 +519,7 @@ impl Pup3 {
         self.net.ours.contains(&host)
     }
 
-    pub fn receive(&self, frame: &[u16]) -> bool {
+    pub fn receive(&mut self, frame: &[u16], now: u64) -> bool {
         let bytes: Vec<u8> = frame[2..].iter().flat_map(|w| w.to_be_bytes()).collect();
         let Some(p) = parse_pup(&bytes) else {
             self.net.log("pup: bad checksum".into());
@@ -531,6 +531,9 @@ impl Pup3 {
         }
         let handler = self.net.st.lock().unwrap().handlers.get(&(host, p.dst.socket)).cloned();
         if let Some(h) = handler {
+            // Leave a 2 ms turnaround before delivering any reply so the
+            // 3 Mb/s Ethernet receiver has re-armed after finishing TX.
+            self.next_poll = self.next_poll.max(now + 2_000_000);
             h(&p);
             true
         } else {
@@ -542,8 +545,9 @@ impl Pup3 {
         if now < self.next_poll {
             return None;
         }
-        self.next_poll = now + 1_000_000;
-        self.replies.try_recv().ok()
+        let frame = self.replies.try_recv().ok();
+        self.next_poll = now + if frame.is_some() { 2_000_000 } else { 1_000_000 };
+        frame
     }
 
     pub fn next_event(&self) -> u64 {
@@ -860,8 +864,8 @@ mod tests {
             ],
             ..Default::default()
         };
-        let pup3 = Pup3::new(1, s, 0);
-        let send_3mb = |dst_host: u8, socket: u32, ptype: u8, id: u32, data: Vec<u8>| {
+        let mut pup3 = Pup3::new(1, s, 0);
+        let send_3mb = |pup3: &mut Pup3, dst_host: u8, socket: u32, ptype: u8, id: u32, data: Vec<u8>| {
             let p = Pup {
                 ptype, id, data,
                 dst: PupAddr { net: 1, host: dst_host, socket },
@@ -869,43 +873,52 @@ mod tests {
             };
             let mut frame = vec![u16::from_be_bytes([dst_host, 0o100]), u16::from_be_bytes(ET_PUP)];
             frame.extend(words(&make_pup(&p)));
-            assert!(pup3.receive(&frame));
+            assert!(pup3.receive(&frame, 10_000_000));
         };
-        let recv_pup = || {
+        let recv_pup = |pup3: &Pup3| {
             let frame = pup3.replies.recv_timeout(Duration::from_secs(2)).unwrap();
             let bytes: Vec<u8> = frame[2..].iter().flat_map(|w| w.to_be_bytes()).collect();
             parse_pup(&bytes).unwrap()
         };
 
+        // Gateway reply is held for the 2 ms 3 Mb/s turnaround before poll() delivers it.
+        send_3mb(&mut pup3, 0, 2, 0o200, 0, Vec::new());
+        assert!(pup3.poll(10_000_000).is_none());
+        let gw_frame = pup3.poll(12_000_000).expect("gateway reply after 2 ms");
+        let gw_bytes: Vec<u8> = gw_frame[2..].iter().flat_map(|w| w.to_be_bytes()).collect();
+        let gw = parse_pup(&gw_bytes).unwrap();
+        assert_eq!(gw.ptype, 0o201);
+        assert_eq!(gw.src.net, 1);
+
         // Name lookup resolves eris and phylum to distinct hosts.
-        send_3mb(0, 4, 0o220, 1, b"eris".to_vec());
-        let eris_addr = recv_pup();
+        send_3mb(&mut pup3, 0, 4, 0o220, 1, b"eris".to_vec());
+        let eris_addr = recv_pup(&pup3);
         assert_eq!(eris_addr.ptype, 0o221);
         let eris_host = eris_addr.data[1];
 
-        send_3mb(0, 4, 0o220, 2, b"phylum".to_vec());
-        let phylum_addr = recv_pup();
+        send_3mb(&mut pup3, 0, 4, 0o220, 2, b"phylum".to_vec());
+        let phylum_addr = recv_pup(&pup3);
         assert_eq!(phylum_addr.ptype, 0o221);
         let phylum_host = phylum_addr.data[1];
         assert_ne!(eris_host, phylum_host);
 
         // Retrieve Lyric.txt from phylum over BSP using (Directory Lisp)(Server-Filename Lyric.txt).
-        send_3mb(phylum_host, 3, bsp::RFC, 100, vec![1, 0o100, 0, 0, 0o3, 0o77]);
-        let rfc = recv_pup();
+        send_3mb(&mut pup3, phylum_host, 3, bsp::RFC, 100, vec![1, 0o100, 0, 0, 0o3, 0o77]);
+        let rfc = recv_pup(&pup3);
         assert_eq!(rfc.ptype, bsp::RFC);
         assert_eq!(rfc.src.host, phylum_host);
         let conn_sock = u32::from_be_bytes(rfc.data[2..6].try_into().unwrap());
-        send_3mb(phylum_host, conn_sock, bsp::ACK, 100, vec![2, 0, 0, 4, 4, 0]);
+        send_3mb(&mut pup3, phylum_host, conn_sock, bsp::ACK, 100, vec![2, 0, 0, 4, 4, 0]);
         // Send M_RETRIEVE mark (1) + plist + M_EOC mark (6).
         let plist = b"((Directory Lisp)(Server-Filename Lyric.txt))";
-        send_3mb(phylum_host, conn_sock, bsp::MARK, 100, vec![1]);
-        send_3mb(phylum_host, conn_sock, bsp::DATA, 101, plist.to_vec());
-        send_3mb(phylum_host, conn_sock, bsp::AMARK, 101 + plist.len() as u32, vec![6]);
+        send_3mb(&mut pup3, phylum_host, conn_sock, bsp::MARK, 100, vec![1]);
+        send_3mb(&mut pup3, phylum_host, conn_sock, bsp::DATA, 101, plist.to_vec());
+        send_3mb(&mut pup3, phylum_host, conn_sock, bsp::AMARK, 101 + plist.len() as u32, vec![6]);
 
         // Wait for Here-Is-Property-List (0o13) + EOC (6), then send M_YES (3).
         let mut saw_plist = false;
         for _ in 0..20 {
-            let p = recv_pup();
+            let p = recv_pup(&pup3);
             if matches!(p.ptype, bsp::DATA | bsp::ADATA | bsp::MARK | bsp::AMARK) {
                 let ack_pos = p.id.wrapping_add(p.data.len() as u32);
                 if p.ptype == bsp::MARK || p.ptype == bsp::AMARK {
@@ -913,26 +926,26 @@ mod tests {
                         saw_plist = true;
                     }
                     if p.data == [6] && saw_plist {
-                        send_3mb(phylum_host, conn_sock, bsp::ACK, ack_pos, vec![2, 0, 0, 4, 4, 0]);
+                        send_3mb(&mut pup3, phylum_host, conn_sock, bsp::ACK, ack_pos, vec![2, 0, 0, 4, 4, 0]);
                         break;
                     }
                 }
                 if matches!(p.ptype, bsp::ADATA | bsp::AMARK) {
-                    send_3mb(phylum_host, conn_sock, bsp::ACK, ack_pos, vec![2, 0, 0, 4, 4, 0]);
+                    send_3mb(&mut pup3, phylum_host, conn_sock, bsp::ACK, ack_pos, vec![2, 0, 0, 4, 4, 0]);
                 }
             }
         }
         assert!(saw_plist);
 
         let pos = 102 + plist.len() as u32;
-        send_3mb(phylum_host, conn_sock, bsp::MARK, pos, vec![3]);
-        send_3mb(phylum_host, conn_sock, bsp::DATA, pos + 1, vec![0]);
-        send_3mb(phylum_host, conn_sock, bsp::AMARK, pos + 2, vec![6]);
+        send_3mb(&mut pup3, phylum_host, conn_sock, bsp::MARK, pos, vec![3]);
+        send_3mb(&mut pup3, phylum_host, conn_sock, bsp::DATA, pos + 1, vec![0]);
+        send_3mb(&mut pup3, phylum_host, conn_sock, bsp::AMARK, pos + 2, vec![6]);
 
         let mut body = Vec::new();
         let mut in_file = false;
         for _ in 0..20 {
-            let p = recv_pup();
+            let p = recv_pup(&pup3);
             if matches!(p.ptype, bsp::MARK | bsp::AMARK) {
                 if p.data == [5] {
                     in_file = true;
@@ -944,11 +957,11 @@ mod tests {
             }
             if matches!(p.ptype, bsp::ADATA | bsp::AMARK) {
                 let next = p.id.wrapping_add(p.data.len() as u32);
-                send_3mb(phylum_host, conn_sock, bsp::ACK, next, vec![2, 0, 0, 4, 4, 0]);
+                send_3mb(&mut pup3, phylum_host, conn_sock, bsp::ACK, next, vec![2, 0, 0, 4, 4, 0]);
             }
         }
         assert_eq!(body, b"from-phylum");
-        send_3mb(phylum_host, conn_sock, bsp::END, 100, Vec::new());
+        send_3mb(&mut pup3, phylum_host, conn_sock, bsp::END, 100, Vec::new());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

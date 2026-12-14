@@ -1027,8 +1027,8 @@ impl Ether3Node for BootServer {
                 return;
             }
         }
-        if let Some(pup) = &self.pup {
-            pup.receive(frame);
+        if let Some(pup) = &mut self.pup {
+            pup.receive(frame, now);
         }
     }
 
