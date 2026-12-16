@@ -79,21 +79,24 @@ Dunnock offers some new and exciting features:
 
 ## Changelog 
 
+**v1.1.1 (12/16/2026)**
+- Add Leaf file service for Interpress file access (under Pup)
+
 **v1.1.0 (12/13/2026)**
 - Add machine manager GUI, significantly rework configurations and add multiple machines
 - Add Alto, Dolphin and Dorado machine types
-- Add basic Local network services (Pup & XNS file, boot, auth, time)
-- Add software installation instructions for each machine (suggestions and corrections welcome!)
+- Add basic local network services (Pup file, Pup & NS boot, Pup auth, Pup & NS time)
+- Add software installation instructions for each machine under Settings (suggestions and corrections welcome!)
 
 **v1.0.3 (12/11/2026)**
 - Corrections to Dandelion IOP clock speeds, implement dumpmem command
 - Finish up LPO and SPO
 
 **v1.0.2 (12/11/2026)**
-- Cedar microcode boots (fetched from `[Cyan]<Cedar6.1>Top` on the CHM PARC archive, premade disk to be provided soon)
+- Fix Cedar microcode under Dandelion
 
 **v1.0.1 (12/07/2026)**
-- Please build this time...
+- Build fixes
 
 **v1.0.0 (12/07/2026)**
 - Initial release
@@ -101,6 +104,8 @@ Dunnock offers some new and exciting features:
 ## Roadmap
 
 - Npcap networking
+- NS file, auth (maybe mail and print?) for local services
+- Pup (Grapevine) mail for local services
 - Alto tape controller and Spruce page output
 - Dolphin RS-232 and printer support
 - Dorado diagnostics and Cedar 5.2 boot
