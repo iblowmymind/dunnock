@@ -12,9 +12,10 @@
 //!   translation, Ethernet type 1001b); the Pup misc services (socket 4:
 //!   time, name lookup, address lookup), gateway information (socket 2) and
 //!   the EFTP boot server (bootFileSend, 244b);
-//! - **Pup FTP** (socket 3) and **LookupFile** (socket 61b) over the shared
-//!   folders, each published as a volume of a named server (Cyan, Ivy, ...),
-//!   every server a Pup host of its own;
+//! - **Pup FTP** (socket 3), **Leaf** random-access file service (socket 43b,
+//!   packet type 260b, sequenced by Sequin) and **LookupFile** (socket 61b)
+//!   over the shared folders, each published as a volume of a named server
+//!   (Cyan, Ivy, ...), every server a Pup host of its own;
 //! - **Grapevine** (RSPoll 52b, RSEnquiry 50b), authenticating configured
 //!   users on both 3 Mb and 10 Mb Ethernet.
 //!
@@ -25,6 +26,7 @@
 pub mod bsp;
 pub mod ftp;
 pub mod gv;
+pub mod leaf;
 pub mod services;
 pub mod store;
 pub mod presets;
@@ -464,7 +466,9 @@ fn start_pup_services(
     }
     let client_name = s.client_name.clone();
 
-    // FTP and LookupFile on every server host.
+    // FTP, Leaf and LookupFile on every server host.  FTP and Leaf are
+    // alternative clients of the same volumes: FTP transfers whole files
+    // sequentially, while Leaf gives Interlisp-D random access to them.
     if s.file_server {
         for (name, &h) in servers.iter().zip(&ours) {
             let server = if name == "Dunnock" && !named_dunnock {
@@ -480,6 +484,7 @@ fn start_pup_services(
             });
             let net2 = net.clone();
             bsp::listen(&net, h, 3, Arc::new(move |c| ftp.serve(c, &|l| net2.log(l))));
+            leaf::listen(&net, h, Arc::new(leaf::Leaf::new(store.clone(), server.clone())));
             ftp::lookup_file(&net, h, store.clone(), server);
         }
     }
