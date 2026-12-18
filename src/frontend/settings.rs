@@ -164,7 +164,8 @@ impl Page {
     /// The pages a machine of `model` has.
     fn all(model: Model) -> Vec<Page> {
         let mut v = vec![Page::General, Page::System, Page::Display, Page::Storage, Page::Network];
-        if model == Model::Dandelion {
+        // The 8010's TOD clock; the ViewBoards take the time from the PC.
+        if model == Model::Dandelion || model.is_viewboard() {
             v.push(Page::Time);
         }
         v.push(Page::Instructions);
