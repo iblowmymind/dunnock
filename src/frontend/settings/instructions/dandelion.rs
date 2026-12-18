@@ -240,8 +240,10 @@ pub(super) const CATEGORIES: &[Category] = &[
         releases: &[
             release(
                 "Network Services 11.2",
-                "Use a blank Q2080 with 130K35791.IMD. The installer stops on a black screen at MP 0940 \
-                before Partition for Services.",
+                "These floppies are the 80/300MB (Trident) edition. Choose Trident disks in Storage with a new \
+                T-300 or T-80 in unit 0, set the Printer port to console and boot 130K35791.IMD from Floppy. \
+                At the console: Partition for Services, then Install System Software (insert 130K35801.IMD and \
+                130K35811.IMD when asked). Starting the installed system does not work yet.",
             )
                 .media(&[
                     SERVICES_DISKS,

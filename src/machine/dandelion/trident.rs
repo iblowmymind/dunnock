@@ -34,7 +34,11 @@
 //! Series Rigid Disk Diagnostics 8.0 (Large Capacity Disk Diagnostic,
 //! floppy 130K00541): Format Disk, the Confidence Test, the Physical Volume
 //! Scavenger and the bad page table display all complete on both drives.
-//! * KIData/KOData move one word per data request; KStrobe drops the request.
+//! * KIData/KOData move one word per data request; KStrobe drops one.  The
+//!   controller double-buffers (KODataA/B), so up to two requests stand.
+//! * A KCtl write whose low nibble is zero keeps the sequencer function
+//!   already loaded: the boot PROM (TridentBootDLion.mc) loads F882 and
+//!   then waits for data requests with F840.
 //!
 //! The pack is kept by field rather than as a bit stream: every one of the
 //! 30 sectors of a track holds a 2-word header (cylinder, head << 8 | sector),
@@ -368,10 +372,15 @@ pub struct TridentController {
     kcmd: u16,
     /// Rotational position (all drives turn in step).
     tick: u32,
+    /// Word times since power-on, for the trace.
+    ticks: u64,
     sector: usize,
     index_latch: bool,
     sector_latch: bool,
-    data_request: bool,
+    /// Data requests outstanding: the controller's two data registers
+    /// (KODataA/B, and the matching input pair) let the CP fall a word
+    /// behind between its disk clicks and catch up.
+    data_request: u8,
     /// The field transfer under way: sector it belongs to, field number
     /// (0 header, 1 label, 2 data, 3 ECC syndrome), mode and word index.
     xfer: Option<(usize, usize, Mode, usize)>,
@@ -379,7 +388,11 @@ pub struct TridentController {
     sector_buf_for: Option<(usize, usize, usize, usize)>,
     sector_buf_dirty: bool,
     errors: u16,
+    /// The word sequencer's function, latched by a KCtl write that names one.
+    seq_fn: u16,
     log: bool,
+    /// DUNNOCK_TRIDENT_LOG=seconds: start the trace that far into the run.
+    log_from: Option<u64>,
 }
 
 impl Default for TridentController {
@@ -404,16 +417,19 @@ impl TridentController {
             kctl: 0,
             kcmd: 0,
             tick: 0,
+            ticks: 0,
             sector: 0,
             index_latch: false,
             sector_latch: false,
-            data_request: false,
+            data_request: 0,
             xfer: None,
             sector_buf: [0; SECTOR_WORDS],
             sector_buf_for: None,
             sector_buf_dirty: false,
             errors: 0,
-            log: std::env::var_os("DUNNOCK_TRIDENT_LOG").is_some(),
+            seq_fn: 0,
+            log: std::env::var("DUNNOCK_TRIDENT_LOG").is_ok_and(|v| v.parse::<f64>().map_or(true, |s| s <= 0.0)),
+            log_from: std::env::var("DUNNOCK_TRIDENT_LOG").ok().and_then(|v| v.parse::<f64>().ok()).filter(|&s| s > 0.0).map(|s| (s * 1e9 / WORD_NS as f64) as u64),
         }
     }
 
@@ -468,7 +484,7 @@ impl TridentController {
             WU_ANY_ATTENTION => self.drives.iter().any(|d| d.attention),
             WU_INDEX => self.index_latch,
             WU_SECTOR => self.sector_latch,
-            WU_DATA => self.data_request,
+            WU_DATA => self.data_request > 0,
             WU_READY => self.selected().map(|u| self.drives[u].ready() && self.drives[u].seek_until.is_none()).unwrap_or(false),
             _ => false,
         };
@@ -493,7 +509,12 @@ impl TridentController {
         let old = self.kctl;
         self.kctl = v;
         if self.log && v != old {
-            eprintln!("tri KCtl {v:04x} cmd {:04x} sec {} tick {} cyl {:?}", self.kcmd, self.sector, self.tick, self.selected().map(|u| (self.drives[u].cylinder, self.drives[u].head)));
+            eprintln!("tri KCtl {v:04x} cmd {:04x} sec {} tick {} cyl {:?} t {:.3}ms", self.kcmd, self.sector, self.tick, self.selected().map(|u| (self.drives[u].cylinder, self.drives[u].head)), self.ticks as f64 * WORD_NS as f64 / 1e6);
+        }
+        // A non-zero low nibble loads the sequencer's function; a write with
+        // none keeps it (the boot PROM loads F882, then waits with F840).
+        if v & 0x0f != 0 {
+            self.seq_fn = v & 0x0f;
         }
         let was_data = old & 0x70 == WU_DATA;
         let is_data = v & 0x70 == WU_DATA;
@@ -505,7 +526,7 @@ impl TridentController {
             self.errors = 0;
         }
         if is_data && !was_data {
-            self.start_field(v);
+            self.start_field(self.seq_fn);
         }
         self.update_wake(wake);
     }
@@ -521,7 +542,7 @@ impl TridentController {
         // (written under the write gate, compared otherwise): 82 header
         // noop, 83 header verify, 84 label noop, 8C label read, 8E data read,
         // C8 the ECC syndrome after a data check.
-        let f = v & 0x0f;
+        let f = v;
         let field = match (f >> 1) & 3 {
             1 => 0,
             2 => 1,
@@ -547,10 +568,10 @@ impl TridentController {
             self.sector_buf_for = Some(key);
         }
         if self.log {
-            eprintln!("tri   field {field} {mode:?} drive {u} c/h/s {}/{}/{} kctl {v:04x} kcmd {:04x}", key.1, key.2, key.3, self.kcmd);
+            eprintln!("tri   field {field} {mode:?} drive {u} c/h/s {}/{}/{} fn {v:x} kcmd {:04x}", key.1, key.2, key.3, self.kcmd);
         }
         self.xfer = Some((self.sector, field, mode, 0));
-        self.data_request = false;
+        self.data_request = 0;
     }
 
     fn end_field(&mut self) {
@@ -560,7 +581,7 @@ impl TridentController {
                 eprintln!("tri   end field {field} {mode:?} words {n} errors {:04x} [{:04x?}]", self.errors, &self.sector_buf[b..b + len.min(12)]);
             }
         }
-        self.data_request = false;
+        self.data_request = 0;
     }
 
     fn commit_sector(&mut self) {
@@ -684,7 +705,7 @@ impl TridentController {
     }
 
     pub fn kstrobe(&mut self, wake: &mut u8) {
-        self.data_request = false;
+        self.data_request = self.data_request.saturating_sub(1);
         self.update_wake(wake);
     }
 
@@ -759,6 +780,10 @@ impl TridentController {
             }
         }
         self.tick += 1;
+        self.ticks += 1;
+        if self.log_from == Some(self.ticks) {
+            self.log = true;
+        }
         if self.tick >= SECTOR_TICKS {
             self.tick = 0;
             self.sector = (self.sector + 1) % SECTORS;
@@ -772,7 +797,7 @@ impl TridentController {
         // requests its two words (and a third to end the loop) by itself.
         if let Some((_, field, _, _)) = self.xfer {
             if field == 3 || self.read_gate() || self.write_gate() {
-                self.data_request = true;
+                self.data_request = (self.data_request + 1).min(2);
             }
         }
         self.update_wake(wake);
