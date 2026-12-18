@@ -204,7 +204,11 @@ impl DiskFile {
             return Ok(());
         }
         if decode_id(t) != id {
-            return Err(format!("{} belongs to another ViewBoard (processor ID {})", self.path.display(), decode_id(t).iter().map(|b| format!("{b:02X}")).collect::<String>()));
+            return Err(format!(
+                "{} belongs to another ViewBoard (processor ID {}); re-bind it to this machine in Settings ▸ Storage or with --rebind-disk",
+                self.path.display(),
+                decode_id(t).iter().map(|b| format!("{b:02X}")).collect::<String>()
+            ));
         }
         Ok(())
     }

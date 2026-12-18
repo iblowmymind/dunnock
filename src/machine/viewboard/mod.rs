@@ -456,3 +456,25 @@ pub fn new_disk(variant: Variant, kind: &str, path: &Path) -> Result<String, Str
     DiskFile::create(path, mb, &bp).map_err(|e| e.to_string())?;
     Ok(format!("{mb} MB XGV-PC virtual disk (BOOTPAGE installed; bound to the board on first use)"))
 }
+
+/// The processor ID a BTYDSK01.DSK is bound to (None while unbound).
+pub fn disk_owner(path: &Path) -> Result<Option<[u8; 6]>, String> {
+    let mut d = DiskFile::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let t = d.trailer().map_err(|e| e.to_string())?;
+    Ok((t != [0; 6]).then(|| host::decode_id(t)))
+}
+
+/// SECURE.EXE: bind a BTYDSK01.DSK to the board with processor ID `id`
+/// (rewrite its trailer), so that board's TCALLEE accepts it.
+pub fn rebind_disk(path: &Path, id: [u8; 6]) -> Result<String, String> {
+    let before = disk_owner(path)?;
+    let mut f = std::fs::OpenOptions::new().write(true).open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    use std::io::{Seek, SeekFrom, Write};
+    f.seek(SeekFrom::End(-6)).and_then(|_| f.write_all(&host::encode_id(id))).map_err(|e| e.to_string())?;
+    let hex = |i: [u8; 6]| i.iter().map(|b| format!("{b:02X}")).collect::<String>();
+    Ok(match before {
+        Some(old) if old == id => format!("{} is already bound to processor {}", path.display(), hex(id)),
+        Some(old) => format!("{} re-bound from processor {} to {}", path.display(), hex(old), hex(id)),
+        None => format!("{} bound to processor {}", path.display(), hex(id)),
+    })
+}

@@ -48,6 +48,8 @@ machine specific:
 
 disks:
   --new-disk TYPE PATH create a new, formatted rigid disk image and exit
+  --rebind-disk PATH   (ViewBoards) bind a BTYDSK01.DSK to this machine's processor
+                       ID (--host-id), as SECURE.EXE does, and exit
   --alto-pack N PACK DISK
                        1100: install a 12- or 14-sector Alto pack into partition
                        N (1 or 2) of SA4000 DISK. For a new disk use --hd PACK
@@ -252,6 +254,19 @@ fn main() {
                 match dunnock::machine::new_disk(cfg.model, &t, &p, cfg.host_id) {
                     Ok(desc) => {
                         println!("created {}: {desc}", p.display());
+                        return;
+                    }
+                    Err(e) => die(e),
+                }
+            }
+            "--rebind-disk" => {
+                let p = PathBuf::from(need(&mut i));
+                if !cfg.model.is_viewboard() {
+                    die("--rebind-disk is for the ViewBoards (--type viewboard1/2/3)");
+                }
+                match dunnock::machine::viewboard::rebind_disk(&p, cfg.host_mac()) {
+                    Ok(msg) => {
+                        println!("{msg}");
                         return;
                     }
                     Err(e) => die(e),

@@ -630,3 +630,24 @@ mod streams {
         assert_eq!(command(&mut b, &mut s, 1, c.rec).0, 2);
     }
 }
+
+/// SECURE.EXE's re-binding: a disk bound to one board can be moved to
+/// another, which then accepts it.
+#[test]
+fn disks_rebind_to_another_board() {
+    let dir = std::env::temp_dir().join(format!("dunnock-vb-rebind-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let disk = dir.join("btydsk01.dsk");
+    let _ = std::fs::remove_file(&disk);
+    super::new_disk(super::Variant::Two, "20mb", &disk).unwrap();
+    assert_eq!(super::disk_owner(&disk).unwrap(), None);
+    let a = [0, 0, 0xaa, 1, 0x23, 0x45];
+    let b = [0, 0, 0xaa, 1, 0x23, 0x47];
+    super::host::DiskFile::open(&disk).unwrap().bind(a).unwrap();
+    assert_eq!(super::disk_owner(&disk).unwrap(), Some(a));
+    assert!(super::host::DiskFile::open(&disk).unwrap().bind(b).is_err());
+    super::rebind_disk(&disk, b).unwrap();
+    assert_eq!(super::disk_owner(&disk).unwrap(), Some(b));
+    super::host::DiskFile::open(&disk).unwrap().bind(b).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}

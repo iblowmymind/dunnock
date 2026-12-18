@@ -574,6 +574,26 @@ impl Settings {
         }
     }
 
+    /// The virtual disk's owner (TCALLEE refuses a disk bound to another
+    /// board) and SECURE.EXE's re-binding.
+    fn viewboard_binding(&mut self, ui: &mut egui::Ui, path: &std::path::Path) {
+        let me = self.edit.host_mac();
+        let hex = |i: [u8; 6]| i.iter().map(|b| format!("{b:02X}")).collect::<String>();
+        match machine::viewboard::disk_owner(path) {
+            Ok(None) => widgets::hint(ui, "Not yet bound: the board binds the disk to itself when it starts."),
+            Ok(Some(id)) if id == me => widgets::hint(ui, &format!("Bound to this machine (processor {}).", hex(id))),
+            Ok(Some(id)) => {
+                widgets::hint(ui, &format!("Bound to another board (processor {}); this machine will refuse it.", hex(id)));
+                if ui.button("Re-bind to This Machine").clicked() {
+                    if let Err(e) = machine::viewboard::rebind_disk(path, me) {
+                        self.error = Some(e);
+                    }
+                }
+            }
+            Err(e) => widgets::hint(ui, &e),
+        }
+    }
+
     fn viewboard_system(&mut self, ui: &mut egui::Ui) {
         use crate::config::BootDevice;
         let vb1 = self.edit.model == Model::ViewBoard1;
@@ -941,6 +961,12 @@ impl Settings {
                 if matches!(model, Model::Daybreak | Model::Duke) {
                     widgets::divider(ui, style::GAP);
                     self.section_disk(ui, model == Model::Duke);
+                }
+                if model.is_viewboard() {
+                    if let Some(path) = self.edit.hard_disk.clone() {
+                        widgets::divider(ui, style::GAP);
+                        self.viewboard_binding(ui, &path);
+                    }
                 }
                 if model == Model::Dorado {
                     widgets::divider(ui, style::GAP);
