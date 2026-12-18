@@ -190,6 +190,16 @@ impl Link {
         }
     }
 
+    /// Whether a peer is attached (a TCP client connected; files and
+    /// printers always are): the modem inputs a serial port would see.
+    pub fn connected(&mut self) -> bool {
+        match self {
+            Link::None => false,
+            Link::Listen { .. } | Link::Connect { .. } => self.stream().is_some(),
+            _ => true,
+        }
+    }
+
     /// Let a printer hand over a finished job (for links nothing is read
     /// from, such as a printer on an output-only port).
     pub fn poll(&mut self) {

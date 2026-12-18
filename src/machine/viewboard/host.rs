@@ -335,14 +335,24 @@ fn advance(va: Va, words: u32) -> Va {
 /// Serial (RS-232C) agent state, COM-port semantics.
 struct Serial {
     link: crate::serial::Link,
+    /// Command 0200h (start) given, and not stopped since: both threads
+    /// process their lists only while started.
     started: bool,
+    /// setParameters chose an asynchronous line: the rx thread reads.
     async_line: bool,
     abort_rx: bool,
+    /// w1Bh's low byte as of setParameters: 4 makes short reads succeed.
+    correspondent: u8,
+    /// The DCB's read timeout, ns.
+    rx_timeout: u64,
+    /// An rx pass is running (w15h = 0 meanwhile).
+    rx_pass: bool,
     /// Bytes received so far into the current receive IOCB, and when the
     /// read times out.
     rx_fill: usize,
     rx_deadline: Option<u64>,
-    rx_pending: bool,
+    /// The next device-status poll.
+    status_at: u64,
 }
 
 pub struct Host {
@@ -427,7 +437,7 @@ impl Host {
         let (w, h) = cfg.display.size();
         let station = cfg.id;
         Host {
-            serial: serial.filter(|_| cfg.serial).map(|link| Serial { link, started: false, async_line: false, abort_rx: false, rx_fill: 0, rx_deadline: None, rx_pending: false }),
+            serial: serial.filter(|_| cfg.serial).map(|link| Serial { link, started: false, async_line: false, abort_rx: false, correspondent: 0, rx_timeout: 4_010_000_000, rx_pass: false, rx_fill: 0, rx_deadline: None, status_at: 0 }),
             streams: super::streams::Streams::new(cfg.pc_drives.clone(), std::env::var_os("DUNNOCK_VB_TRACE").is_some()),
             cfg,
             state: State::Running,
@@ -866,7 +876,11 @@ impl Host {
                 self.drain_fifo(b);
                 true
             }
-            // TTY: the agent's dispatcher is never called in this TCALLEE.
+            // TTY: TCALLEE's ttymain only re-arms its semaphore on this kick
+            // (37:016e); the command dispatcher (seg38:0000) is never
+            // called, so the TTY port (which Pilot's TTYPortHeadBounty and
+            // the local draft printer's "Serial" interface would use) never
+            // works, and the host presents no TTY block.
             cause::TTY => true,
             _ => true,
         }
@@ -1753,6 +1767,8 @@ impl Host {
         }
     }
 
+    /// The command thread (srlwklst, 33:0660): run the command word's bits
+    /// in TCALLEE's order, each that notifies notifying once.
     fn serial_command(&mut self, b: &mut Board) -> bool {
         let Some(s) = self.serial.as_mut() else { return true };
         if b.word(SRL + 0x14) == 0 {
@@ -1762,45 +1778,52 @@ impl Host {
                 b.set_word(SRL + 0x23, 3);
                 notes += 1;
             }
+            let mut abort_tx = false;
             for bit in [0x2000u16, 0x1000, 0x8000, 0x4000, 0x0400, 0x0200, 0x0800, 0x0080, 0x0100] {
                 if cmd & bit == 0 {
                     continue;
                 }
                 match bit {
+                    // Abort receive / transmit: the rx and tx threads
+                    // complete what is queued, then answer.
                     0x8000 => {
-                        // Abort receive: the rx thread completes what is queued.
                         s.abort_rx = true;
                         continue;
                     }
                     0x4000 => {
-                        let n = Self::serial_abort(b, Queue(SRL));
-                        let _ = n;
-                        b.set_word(SRL + 0x23, 1);
+                        abort_tx = true;
+                        continue;
                     }
-                    0x0400 => {
-                        s.started = false;
-                        b.set_word(SRL + 0x23, 1);
-                    }
-                    0x0200 => {
-                        s.started = true;
-                        b.set_word(SRL + 0x23, 1);
-                    }
+                    0x0400 => s.started = false,
+                    0x0200 => s.started = true,
                     0x0080 => {
+                        // setParameters (33:0cae).  A speed COM ports lack
+                        // fails without touching the command status.
                         let p = b.word(SRL + 0x19);
                         let speed = (p >> 8) & 0x1f;
-                        let ok = p & 0xe000 == 0x4000 && speed <= 13 && speed != 3 && (p & 3) < 2 && ((p >> 2) & 7) <= 4 && b.word(SRL + 0x1b) & 0x8000 == 0;
-                        s.async_line = ok;
-                        b.set_word(SRL + 0x23, if ok { 1 } else { 2 });
+                        if speed <= 13 && speed != 3 {
+                            let p2 = b.word(SRL + 0x1b);
+                            let line_ok = (p >> 5) & 7 <= 3 && (p >> 2) & 7 <= 4 && p & 3 < 2;
+                            let ok = line_ok && p2 & 0x8000 == 0 && p & 0xe000 == 0x4000;
+                            if line_ok && p2 & 0x8000 == 0 && p & 0xe000 != 0x4000 {
+                                s.async_line = false;
+                            }
+                            if ok {
+                                s.async_line = true;
+                                s.correspondent = p2 as u8;
+                                // The DCB's read timeout, in hundredths of
+                                // a second, one more than the value set.
+                                s.rx_timeout = (b.word(SRL + 0x1c) as u64 / 10 + 1) * 10_000_000;
+                            }
+                            b.set_word(SRL + 0x23, if ok { 1 } else { 2 });
+                        }
+                        Self::serial_status(s, b);
+                        notes += 1;
+                        continue;
                     }
-                    _ => b.set_word(SRL + 0x23, 1),
+                    0x0800 => Self::serial_status(s, b),
+                    _ => {}
                 }
-                notes += 1;
-            }
-            if s.abort_rx {
-                s.abort_rx = false;
-                s.rx_fill = 0;
-                s.rx_deadline = None;
-                Self::serial_abort(b, Queue(SRL + 8));
                 b.set_word(SRL + 0x23, 1);
                 notes += 1;
             }
@@ -1808,14 +1831,37 @@ impl Host {
             for _ in 0..notes {
                 self.notify(b, bits);
             }
+            if abort_tx {
+                self.serial_abort(b, Queue(SRL));
+            }
+            if self.serial.as_ref().is_some_and(|s| s.abort_rx) {
+                self.serial_abort(b, Queue(SRL + 8));
+            }
         }
         b.set_word(SRL + 0x17, b.word(SRL + 0x14));
         true
     }
 
-    /// Complete every queued IOCB with status 2.
-    fn serial_abort(b: &mut Board, q: Queue) -> u32 {
-        let mut n = 0;
+    /// The device status poll (33:0932): break, data lost and the modem
+    /// inputs.  A connected host link has DCD, CTS and DSR up.
+    fn serial_status(s: &mut Serial, b: &mut Board) {
+        b.set_word(SRL + 0x22, if s.link.connected() { 0x1c00 } else { 0 });
+    }
+
+    /// Rx/tx abort (34:08d2, 35:0556): end the thread's pass and complete
+    /// every queued IOCB with status 2 (leaving its count), then answer
+    /// the command once.
+    fn serial_abort(&mut self, b: &mut Board, q: Queue) {
+        let Some(s) = self.serial.as_mut() else { return };
+        if q.0 == SRL + 8 {
+            s.abort_rx = false;
+            s.rx_fill = 0;
+            s.rx_deadline = None;
+            if s.rx_pass {
+                s.rx_pass = false;
+                b.set_word(SRL + 0x15, b.word(SRL + 0x14));
+            }
+        }
         let mut iocb = q.current(b);
         while iocb != 0 {
             let Some(base) = translate(b, iocb) else { break };
@@ -1823,11 +1869,14 @@ impl Host {
             write_lp(b, q.0 + 4, next);
             b.set_word(base + 4, (b.word(base + 4) & 0xff00) | 2);
             iocb = next;
-            n += 1;
         }
-        n
+        b.set_word(SRL + 0x23, 1);
+        let bits = b.word(SRL + 0x13);
+        self.notify(b, bits);
     }
 
+    /// The tx thread's pass (35:01c2): send each IOCB, one notification
+    /// per IOCB.
     fn serial_tx_pass(&mut self, b: &mut Board) -> bool {
         let q = Queue(SRL);
         if Self::mesa_holds(b, q.lock_mask(b)) {
@@ -1861,19 +1910,30 @@ impl Host {
         true
     }
 
-    fn serial_rx_kick(&mut self, _b: &mut Board) -> bool {
+    /// Rx kick: the rx thread starts a pass if the channel is started (a
+    /// kick while stopped is lost).
+    fn serial_rx_kick(&mut self, b: &mut Board) -> bool {
         if let Some(s) = self.serial.as_mut() {
-            s.rx_pending = true;
+            if s.started && !s.abort_rx && !s.rx_pass {
+                s.rx_pass = true;
+                b.set_word(SRL + 0x15, 0);
+            }
         }
         true
     }
 
-    /// The receive thread: fill receive IOCBs, completing each when full
-    /// or when no byte has come for the read timeout.
+    /// The rx thread's pass (34:022e), run from the host's polling: fill
+    /// receive IOCBs, completing each when full or when no byte has come
+    /// for the read timeout; the pass ends when the list is empty.
     fn serial_poll(&mut self, b: &mut Board) {
         let now = self.now;
         let Some(s) = self.serial.as_mut() else { return };
-        if !s.rx_pending || !s.started || !s.async_line || b.word(SRL + 0x14) == 1 {
+        // The COMSTAT timer: poll the device status every 500 ms.
+        if now >= s.status_at {
+            s.status_at = now + 500_000_000;
+            Self::serial_status(s, b);
+        }
+        if !s.rx_pass {
             return;
         }
         let q = Queue(SRL + 8);
@@ -1883,28 +1943,28 @@ impl Host {
         let mut notes = 0;
         loop {
             let iocb = q.current(b);
-            let Some(base) = translate(b, iocb).filter(|_| iocb != 0) else {
-                s.rx_pending = false;
+            let base = translate(b, iocb).filter(|_| iocb != 0 && s.async_line && b.word(SRL + 0x14) != 1);
+            let Some(base) = base else {
+                s.rx_pass = false;
+                s.rx_fill = 0;
+                s.rx_deadline = None;
+                b.set_word(SRL + 0x15, b.word(SRL + 0x14));
                 break;
             };
             let buf = read_lp(b, base);
             let count = b.word(base + 2) as usize;
-            let timeout = match b.word(SRL + 0x1c) {
-                0 => 4_000_000_000,
-                ms => ms as u64 * 1_000_000,
-            };
-            let deadline = *s.rx_deadline.get_or_insert(now + timeout);
-            let got = s.link.receive(count - s.rx_fill);
+            let deadline = *s.rx_deadline.get_or_insert(now + s.rx_timeout);
+            let got = s.link.receive(count.saturating_sub(s.rx_fill));
             if !got.is_empty() {
                 vwrite(b, buf, s.rx_fill, &got);
                 s.rx_fill += got.len();
-                s.rx_deadline = Some(now + timeout);
+                s.rx_deadline = Some(now + s.rx_timeout);
             }
             let full = s.rx_fill >= count;
             if !full && now < deadline {
                 break;
             }
-            let st = if full || b.word(SRL + 0x1b) & 0xff == 4 { 1 } else { 8 };
+            let st = if full || s.correspondent == 4 { 1 } else { 8 };
             b.set_word(base + 3, s.rx_fill as u16);
             let next = read_lp(b, base + 5);
             write_lp(b, q.0 + 4, next);
