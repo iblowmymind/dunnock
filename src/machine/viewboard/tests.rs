@@ -159,3 +159,35 @@ fn boards_use_their_own_installation_disk_files() {
     }
     assert_eq!(read(One, "btygerm.dat"), read(Two, "btygerm.dat"));
 }
+
+/// The 19-inch display's cursor: Pilot's DCB w1/w2 carry the board's
+/// display-timing origin (280, 30), so (280, 30) is the top-left corner.
+/// The host VGA's DCB holds screen coordinates, and its cursor moves with
+/// the DCB alone (no FIFO command).
+#[test]
+fn cursor_position_follows_the_dcb() {
+    use crate::machine::Machine;
+    for (model, variant) in [(crate::machine::Model::ViewBoard1, super::Variant::One), (crate::machine::Model::ViewBoard2, super::Variant::Two)] {
+        let cfg = crate::config::Config { model, ..Default::default() };
+        let mut m = super::ViewBoard::new(variant, &cfg).unwrap();
+        m.run_for(100_000_000);
+        let dcb = m.host.cfg.display.dcb();
+        let origin = if variant == super::Variant::One { (280, 30) } else { (0, 0) };
+        let (w, h) = m.host.cfg.display.size();
+        for a in 0..(w * h / 16) as u32 {
+            m.board.set_word(a, 0);
+        }
+        m.board.set_word(dcb, 0);
+        for i in 0..16 {
+            m.board.set_word(dcb + 0x80 + i, if i == 0 { 0x8000 } else { 0 });
+        }
+        for (x, y) in [(0, 0), (100, 50), (517, 300)] {
+            m.board.set_word(dcb + 1, (x + origin.0) as u16);
+            m.board.set_word(dcb + 2, (y + origin.1) as u16);
+            m.refresh_display();
+            let fb = m.framebuffer();
+            let lit: Vec<(usize, usize)> = (0..fb.height).flat_map(|py| (0..fb.width).map(move |px| (px, py))).filter(|&(px, py)| fb.pixels[py * fb.width + px] != fb.pixels[fb.width * fb.height - 1]).collect();
+            assert_eq!(lit, vec![(x, y)], "{variant:?}");
+        }
+    }
+}

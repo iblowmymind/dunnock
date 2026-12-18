@@ -32,6 +32,11 @@ use std::time::Instant;
 pub const NS_PER_CLOCK: u64 = 125;
 /// Microcycles between visits of the host.
 const SLICE: u32 = 512;
+/// The longest one call waits in real time for a network reply (see
+/// `Host::await_reply`) before returning to its caller.
+const MAX_HOLD: std::time::Duration = std::time::Duration::from_millis(2);
+/// Emulated time carried over a reply wait, at most.
+const MAX_DEBT_NS: i64 = 100_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Variant {
@@ -237,6 +242,45 @@ impl ViewBoard {
         &self.host
     }
 
+    /// Run the processor and the host for the time owed (`debt`).  While
+    /// Mesa waits for a network reply emulated time stands still; with
+    /// `yield_on_hold` the call returns after a couple of milliseconds of
+    /// that, keeping what is still owed, instead of waiting it out.
+    fn run_debt(&mut self, yield_on_hold: bool) {
+        if let Some(f) = self.host.floppy.as_mut() {
+            f.flush_due();
+        }
+        if let Some((t, path)) = std::env::var("DUNNOCK_VB_DUMP_AT").ok().and_then(|v| v.split_once(':').map(|(a, b)| (a.parse::<f64>().unwrap_or(0.0), b.to_string()))) {
+            if self.now as f64 / 1e9 >= t && !std::path::Path::new(&path).exists() {
+                let _ = std::fs::write(&path, &self.board.ram);
+            }
+        }
+        let mut held: Option<Instant> = None;
+        while self.debt > 0 {
+            if self.host.state == State::Running {
+                if !self.host.await_reply() {
+                    // Mesa waits for a network reply: emulated time stands
+                    // still.  Poll for it briefly, then give the caller its
+                    // thread back and resume on the next call, keeping the
+                    // time owed (bounded, like the front ends' catch-up).
+                    let t = *held.get_or_insert_with(Instant::now);
+                    if yield_on_hold && t.elapsed() >= MAX_HOLD {
+                        self.debt = self.debt.min(MAX_DEBT_NS);
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_micros(100));
+                    continue;
+                }
+                self.board.run(SLICE);
+            }
+            let ns = SLICE as u64 * NS_PER_CLOCK + self.clock_frac;
+            self.clock_frac = 0;
+            self.now += ns;
+            self.debt -= ns as i64;
+            self.host.service(&mut self.board, self.now);
+        }
+    }
+
     fn render(&mut self) {
         self.host.render(&self.board);
         self.last_render = Some(Instant::now());
@@ -249,34 +293,21 @@ impl crate::machine::Machine for ViewBoard {
     }
 
     fn run_for(&mut self, ns: u64) {
-        self.run_for_deferred(ns);
+        // Scripted callers (the console, tests) expect the whole time to
+        // pass, so this one waits out a network reply.
+        self.debt += ns as i64;
+        self.run_debt(false);
+        // Rendering redraws only what changed, so it runs at every frame
+        // time: the cursor moves through the DCB without marking the frame.
         let due = self.last_render.map(|t| t.elapsed().as_millis() >= 15).unwrap_or(true);
-        if due && (self.host.frame_dirty || self.host.cfg.display == Display::Internal) {
+        if due {
             self.render();
         }
     }
 
     fn run_for_deferred(&mut self, ns: u64) {
-        if let Some(f) = self.host.floppy.as_mut() {
-            f.flush_due();
-        }
         self.debt += ns as i64;
-        if let Some((t, path)) = std::env::var("DUNNOCK_VB_DUMP_AT").ok().and_then(|v| v.split_once(':').map(|(a, b)| (a.parse::<f64>().unwrap_or(0.0), b.to_string()))) {
-            if self.now as f64 / 1e9 >= t && !std::path::Path::new(&path).exists() {
-                let _ = std::fs::write(&path, &self.board.ram);
-            }
-        }
-        while self.debt > 0 {
-            if self.host.state == State::Running {
-                self.host.await_reply();
-                self.board.run(SLICE);
-            }
-            let ns = SLICE as u64 * NS_PER_CLOCK + self.clock_frac;
-            self.clock_frac = 0;
-            self.now += ns;
-            self.debt -= ns as i64;
-            self.host.service(&mut self.board, self.now);
-        }
+        self.run_debt(true);
     }
 
     fn now_ns(&self) -> u64 {

@@ -77,6 +77,20 @@ mod cause {
 /// ETHDD filling it.
 const RX_TURNAROUND_NS: u64 = 200_000;
 
+/// The longest real time emulated time stands still for a network reply.
+const REPLY_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+/// Emulated time without reply waits once `UNANSWERED_LIMIT` waits in a row
+/// go unanswered, doubling each time up to the maximum.
+const WAITS_OFF_NS: u64 = 2_000_000_000;
+const MAX_WAITS_OFF_NS: u64 = 32_000_000_000;
+/// Unanswered waits in a row that turn waits off.
+const UNANSWERED_LIMIT: u32 = 3;
+
+/// The 19-inch display's cursor origin: DCB w1/w2 hold the cursor position
+/// plus these (TCALLEE seg67's power-up values, which put the cursor at the
+/// top-left corner).
+const INTERNAL_ORIGIN: (i32, i32) = (0x118, 0x1e);
+
 /// The MP-code font (TCALLEE DS:0D0Eh): 5x7 digits in bits 7-3.
 const DIGITS: [[u8; 8]; 10] = [
     [0x70, 0x88, 0x88, 0x88, 0x88, 0x88, 0x70, 0],
@@ -341,6 +355,9 @@ pub struct Host {
     ctrl_alt: u8,
     pub mouse: (i32, i32),
     mouse_dirty: bool,
+    /// The latest positions written to the mouse block, to tell when
+    /// Pilot's cursor is following the mouse.
+    mouse_seen: VecDeque<(i32, i32)>,
     pub buttons: [bool; 3],
     // storage
     pub floppy: Option<FloppyImage>,
@@ -355,6 +372,14 @@ pub struct Host {
     awaiting: Option<u64>,
     /// No frame goes into a freshly posted receive buffer before this time.
     rx_ready_at: u64,
+    /// While Mesa waits for a reply: the real time the hold ends.
+    hold_until: Option<std::time::Instant>,
+    /// After unanswered waits, no waits before this emulated time.
+    waits_off_until: u64,
+    /// How long waits are turned off for next time.
+    waits_off: u64,
+    /// Unanswered waits since the last answered one.
+    unanswered: u32,
     ether_running: bool,
     pub frames_sent: u64,
     // beeper
@@ -371,6 +396,11 @@ pub struct Host {
     cursor: [u16; 16],
     cursor_at: (i32, i32),
     ink_black: bool,
+    /// What `render` last drew: the bitmap words (without the cursor), the
+    /// cursor (shape, clamped position) and the polarity.
+    shown: Vec<u16>,
+    shown_cursor: Option<([u16; 16], (i32, i32))>,
+    shown_ink: Option<bool>,
     pub frame_dirty: bool,
     /// DUNNOCK_VB_TRACE: log the host's traffic with the board.
     trace: bool,
@@ -395,6 +425,7 @@ impl Host {
             ctrl_alt: 0,
             mouse: (0, 0),
             mouse_dirty: false,
+            mouse_seen: VecDeque::new(),
             buttons: [false; 3],
             floppy: None,
             disk: None,
@@ -405,6 +436,10 @@ impl Host {
             missed: 0,
             awaiting: None,
             rx_ready_at: 0,
+            hold_until: None,
+            waits_off_until: 0,
+            waits_off: WAITS_OFF_NS,
+            unanswered: 0,
             ether_running: true,
             frames_sent: 0,
             beep: None,
@@ -413,8 +448,11 @@ impl Host {
             fb: Framebuffer::new(w, h),
             vga: vec![0; w * h / 16],
             cursor: [0xffff; 16],
-            cursor_at: (280, 30),
+            cursor_at: (0, 0),
             ink_black: false,
+            shown: Vec::new(),
+            shown_cursor: None,
+            shown_ink: None,
             frame_dirty: true,
             trace: std::env::var_os("DUNNOCK_VB_TRACE").is_some(),
         }
@@ -783,6 +821,7 @@ impl Host {
                 b.set_word(MOU, x);
                 b.set_word(MOU + 1, y);
                 self.mouse = (x as i16 as i32, y as i16 as i32);
+                self.note_mouse();
                 true
             }
             cause::SET_TIME => {
@@ -838,6 +877,7 @@ impl Host {
             self.mouse_dirty = false;
             b.set_word(MOU, self.mouse.0 as u16);
             b.set_word(MOU + 1, self.mouse.1 as u16);
+            self.note_mouse();
         }
         self.ether_poll(b);
         self.serial_poll(b);
@@ -930,6 +970,14 @@ impl Host {
         } else {
             b.set_word(a, w | mask);
         }
+    }
+
+    /// Remember a mouse position Mesa has been given.
+    fn note_mouse(&mut self) {
+        if self.mouse_seen.len() >= 64 {
+            self.mouse_seen.pop_front();
+        }
+        self.mouse_seen.push_back(self.mouse);
     }
 
     /// Mouse motion in mickeys: added as is, clamped at 0.
@@ -1467,26 +1515,50 @@ impl Host {
     /// network a server answers within a millisecond or so, and the Bounty
     /// germ abandons a boot when a reply takes much longer than that; the
     /// emulated network answers only when the host gets to it.  So after
-    /// Mesa transmits with a receive buffer posted, the host waits (in real
-    /// time, emulated time standing still) for the answer, up to 300 ms.
-    pub fn await_reply(&mut self) {
-        let Some(sent) = self.awaiting else { return };
-        if !self.cfg.ether || !self.rx_ring.is_empty() || self.now.saturating_sub(sent) > 20_000_000 {
-            self.awaiting = None;
-            return;
-        }
-        if !self.rx_posted {
-            // Mesa arms its receive buffer a few milliseconds later.
-            return;
-        }
-        self.awaiting = None;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
-        while std::time::Instant::now() < deadline {
-            if self.pull_frames() {
-                return;
+    /// Mesa transmits with a receive buffer posted, emulated time stands
+    /// still until the answer arrives, for up to `REPLY_WAIT` of real time;
+    /// when several in a row go unanswered there are no waits for a while
+    /// (`WAITS_OFF_NS`, doubling): Pilot keeps a buffer posted and sends
+    /// much that nobody answers.
+    ///
+    /// The wait never blocks: this returns false while the processor must
+    /// hold, and the caller stops emulating (keeping its time owed) and
+    /// asks again later.
+    pub fn await_reply(&mut self) -> bool {
+        if let Some(sent) = self.awaiting {
+            if !self.cfg.ether || !self.rx_ring.is_empty() || self.now.saturating_sub(sent) > 20_000_000 {
+                self.awaiting = None;
+                return true;
             }
-            std::thread::sleep(std::time::Duration::from_micros(200));
+            if !self.rx_posted {
+                // Mesa arms its receive buffer a few milliseconds later.
+                return true;
+            }
+            self.awaiting = None;
+            self.hold_until = Some(std::time::Instant::now() + REPLY_WAIT);
         }
+        let Some(until) = self.hold_until else { return true };
+        if self.pull_frames() {
+            self.hold_until = None;
+            self.unanswered = 0;
+            self.waits_off = WAITS_OFF_NS;
+            return true;
+        }
+        if std::time::Instant::now() >= until {
+            // Unanswered.  After a few in a row the peer is not one that
+            // replies at once (a slow first answer must not end the germ's
+            // waits): run freely for a while rather than stall at every
+            // transmit, the longer the more waits go unanswered.
+            self.hold_until = None;
+            self.unanswered += 1;
+            if self.unanswered >= UNANSWERED_LIMIT {
+                self.unanswered = 0;
+                self.waits_off_until = self.now + self.waits_off;
+                self.waits_off = (self.waits_off * 2).min(MAX_WAITS_OFF_NS);
+            }
+            return true;
+        }
+        false
     }
 
     fn ether_poll(&mut self, b: &mut Board) {
@@ -1559,7 +1631,13 @@ impl Host {
                     }
                     self.link.send(&f);
                     self.frames_sent += 1;
-                    self.awaiting = Some(self.now);
+                    // Wait for the answer only while waits are being
+                    // answered (Pilot sends routing and time requests
+                    // that often get none).  The germ's boot request is a
+                    // broadcast, so broadcasts wait too.
+                    if self.now >= self.waits_off_until {
+                        self.awaiting = Some(self.now);
+                    }
                 }
             }
             let next = read_lp(b, base + 6);
@@ -1915,7 +1993,7 @@ impl Host {
         for i in 0..16 {
             self.cursor[i] = b.word(dcb + 0x80 + i as u32);
         }
-        self.cursor_at = (b.word(dcb + 1) as i16 as i32, b.word(dcb + 2) as i16 as i32);
+        self.cursor_at = self.cursor_position(b.word(dcb + 1), b.word(dcb + 2));
         self.frame_dirty = true;
     }
 
@@ -1975,28 +2053,84 @@ impl Host {
         self.frame_dirty = true;
     }
 
-    /// Draw the screen.
+    /// Where the cursor's top-left pixel is on the screen.  Pilot writes
+    /// DCB w1/w2; for the 19-inch display (display type 1) it adds the
+    /// board's display-timing origin, the power-up defaults 280, 30 (seg67):
+    /// at run time w1/w2 = mouse x/y + (280, 30), so the visible position is
+    /// w1 - 280, w2 - 30.  For the host VGA (type 2) w1/w2 are the mouse
+    /// position itself.
+    fn cursor_position(&self, w1: u16, w2: u16) -> (i32, i32) {
+        let (x, y) = (w1 as i16 as i32, w2 as i16 as i32);
+        match self.cfg.display {
+            Display::Internal => (x - INTERNAL_ORIGIN.0, y - INTERNAL_ORIGIN.1),
+            Display::Vga { .. } => (x, y),
+        }
+    }
+
+    /// Draw the screen, redrawing only the rows that changed since the last
+    /// call.  The cursor (position and shape) is taken from the DCB at each
+    /// call on both displays: Pilot moves it by writing DCB w1/w2 and posts
+    /// no FIFO command for that (the Installer of 1990 never does).
     pub fn render(&mut self, b: &Board) {
         let (w, h) = self.cfg.display.size();
         let stride = w / 16;
         let internal = self.cfg.display == Display::Internal;
+        let dcb = self.cfg.display.dcb();
         if internal {
-            let dcb = self.cfg.display.dcb();
             self.ink_black = b.word(dcb) & 0xe000 != 0;
-            for i in 0..16 {
-                self.cursor[i] = b.word(dcb + 0x80 + i as u32);
-            }
-            self.cursor_at = (b.word(dcb + 1) as i16 as i32, b.word(dcb + 2) as i16 as i32);
         }
+        for i in 0..16 {
+            self.cursor[i] = b.word(dcb + 0x80 + i as u32);
+        }
+        self.cursor_at = self.cursor_position(b.word(dcb + 1), b.word(dcb + 2));
+        // Pilot moves the cursor to the mouse only at its process tick
+        // (50 ms), which looks jerky.  While the cursor is where Pilot last
+        // saw the mouse, draw it where the mouse is now, as a hardware
+        // cursor would.
+        let at = if self.mouse_seen.contains(&self.cursor_at) {
+            (self.mouse.0.min(w as i32 - 1), self.mouse.1.min(h as i32 - 1))
+        } else {
+            self.cursor_at
+        };
+        let cursor = (self.cursor, (at.0.max(0), at.1.max(0)));
+        let full = self.shown.len() != stride * h || self.shown_ink != Some(self.ink_black);
+        if full {
+            self.shown = vec![0; stride * h];
+        }
+        let old_cursor = self.shown_cursor;
+        let cursor_moved = old_cursor != Some(cursor);
+        let cursor_rows = |c: Option<([u16; 16], (i32, i32))>, y: usize| c.is_some_and(|(_, (_, cy))| (cy..cy + 16).contains(&(y as i32)));
         let mut row = vec![0u16; stride];
+        let mut drew = false;
         for y in 0..h {
-            for (x, r) in row.iter_mut().enumerate() {
-                *r = if internal { b.word((y * stride + x) as u32) } else { self.vga[y * stride + x] };
+            let cached = &mut self.shown[y * stride..(y + 1) * stride];
+            let fresh = if internal {
+                // The board scans real word 0 on: compare the raw bytes.
+                let raw = &b.ram[y * stride * 2..(y + 1) * stride * 2];
+                let same = cached.iter().zip(raw.chunks_exact(2)).all(|(c, r)| c.to_be_bytes() == [r[0], r[1]]);
+                if !same {
+                    for (c, r) in cached.iter_mut().zip(raw.chunks_exact(2)) {
+                        *c = u16::from_be_bytes([r[0], r[1]]);
+                    }
+                }
+                !same
+            } else {
+                let src = &self.vga[y * stride..(y + 1) * stride];
+                let same = cached == src;
+                if !same {
+                    cached.copy_from_slice(src);
+                }
+                !same
+            };
+            if !(full || fresh || (cursor_moved && (cursor_rows(old_cursor, y) || cursor_rows(Some(cursor), y)))) {
+                continue;
             }
-            let cy = y as i32 - self.cursor_at.1.max(0);
-            if (0..16).contains(&cy) {
-                let bits = self.cursor[cy as usize] as u32;
-                let cx = self.cursor_at.0.max(0) as usize;
+            row.copy_from_slice(cached);
+            let (bitmap, (cx, cy)) = cursor;
+            let r = y as i32 - cy;
+            if (0..16).contains(&r) {
+                let bits = bitmap[r as usize] as u32;
+                let cx = cx as usize;
                 let (wi, sh) = (cx / 16, cx % 16);
                 let wide = (bits << 16) >> sh;
                 if wi < stride {
@@ -2007,8 +2141,13 @@ impl Host {
                 }
             }
             self.fb.draw_words(y, 0, &row, !self.ink_black);
+            drew = true;
         }
-        self.fb.frames += 1;
+        self.shown_cursor = Some(cursor);
+        self.shown_ink = Some(self.ink_black);
+        if drew {
+            self.fb.frames += 1;
+        }
         self.frame_dirty = false;
     }
 }
