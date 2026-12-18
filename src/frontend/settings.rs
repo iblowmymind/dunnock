@@ -975,7 +975,7 @@ impl Settings {
         if d {
             widgets::card(ui, "Monitor", |ui| {
                 ui.checkbox(&mut self.edit.headless, "Headless operation");
-                widgets::hint(ui, "No monitor: the screen stays black. Use a serial console.");
+                widgets::hint(ui, "No monitor: the screen stays black. Use a serial console on the Printer port.");
             });
         }
     }
