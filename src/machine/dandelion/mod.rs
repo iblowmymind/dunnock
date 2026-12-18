@@ -198,6 +198,7 @@ impl Dandelion {
         }
         let mut m = Dandelion { iop: I8085::new(), cp: DlionCp::new(), dev, iop_debt: 0, floppy_wp: cfg.floppy_write_protect, cp_cycle_rem: 0, trace_from: std::env::var("DUNNOCK_TRACE_PORTS").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| (s * 1e9) as u64) };
         m.cp.print_server = cfg.print_server;
+        m.cp.disk_spare_clicks = m.dev.trident.is_some();
         m.cp.banks = (cfg.control_store_kw / 4).clamp(1, 4);
         m.cp.rh_mask = if kw > 1024 { 0x8f } else { 0xf };
         m.start_events();

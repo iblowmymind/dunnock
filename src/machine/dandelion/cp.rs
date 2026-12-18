@@ -127,6 +127,8 @@ pub struct DlionCp {
     pub refresh_enabled: bool,
     /// Allow the LSEP print-server wakeup emulation.
     pub print_server: bool,
+    /// The Trident controller's disk task may also run in idle clicks.
+    pub disk_spare_clicks: bool,
     printer_event: crate::sched::EventId,
     pub chan: IopChannel,
     /// Set whenever an IBDisp dispatches (for macro-level stepping/tracing).
@@ -184,6 +186,7 @@ impl DlionCp {
             printer_active: false,
             refresh_enabled: false,
             print_server: false,
+            disk_spare_clicks: false,
             printer_event: crate::sched::EventId::NONE,
             chan: IopChannel::default(),
             ib_dispatched: false,
@@ -717,6 +720,8 @@ impl DlionCp {
             T_KERNEL
         } else if wake & (1 << want) != 0 {
             want
+        } else if self.disk_spare_clicks && wake & (1 << T_DISK) != 0 {
+            T_DISK
         } else {
             T_EMU
         };

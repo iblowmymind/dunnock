@@ -61,12 +61,12 @@ const FILE_HEADER: usize = 16;
 const PATTERN: u16 = 0x6db6;
 const MAGIC: &[u8; 8] = b"DUNTRID1";
 
-/// One word time.  The real drive moves a word every 1.65 us; the CP disk
-/// task gets a click only every 2.06 us, the real controller's FIFO making
-/// up the difference.  Without one the drive turns slower: 2.47 us a word.
-pub const WORD_NS: u64 = 2466;
-/// Word times per sector, enough for the microcode's per-sector work.
-const SECTOR_TICKS: u32 = 400;
+/// One word time: the drive turns at 3600 rpm with 10080 words a track.
+/// The disk task's own click comes only every 2.06 us, so it also takes
+/// the clicks other tasks leave idle (see `Cp::disk_spare_clicks`).
+pub const WORD_NS: u64 = 1653;
+/// Word times per sector: 30 sectors a track.
+const SECTOR_TICKS: u32 = 336;
 /// Track-to-track seek and per-cylinder increment.
 const SEEK_BASE_NS: u64 = 6_000_000;
 const SEEK_PER_CYL_NS: u64 = 30_000;
@@ -567,7 +567,7 @@ impl TridentController {
         let old = self.kcmd;
         self.kcmd = v;
         if self.log && v != old {
-            eprintln!("tri KCmd {v:04x}");
+            eprintln!("tri KCmd {v:04x} xfer {:?} dreq {} tick {}", self.xfer, self.data_request, self.tick);
         }
         let rising = v & !old;
         if let Some(u) = self.selected() {
