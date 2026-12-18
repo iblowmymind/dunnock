@@ -342,6 +342,8 @@ impl ConsoleWindow {
                 self.open = false;
                 return;
             }
+            super::menu::edit_events(&ctx);
+            super::menu::edit_window_bar(root);
             egui::CentralPanel::default().frame(egui::Frame::NONE.fill(egui::Color32::from_rgb(15, 17, 20))).show(root, |ui| {
                 for input in self.view.show(ui, &mut self.terminal) {
                     self.pipe.type_bytes(&input.serial_bytes(false, false));

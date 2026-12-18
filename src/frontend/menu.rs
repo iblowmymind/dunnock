@@ -375,17 +375,22 @@ pub(crate) fn shortcut(ctx: &egui::Context, st: &MenuState, captured: bool) -> O
 }
 
 /// The in-window menu bar, the same in the manager and in every machine's
-/// window (on macOS the system menu bar has the same menus instead).
+/// window, with the Edit menu after File (on macOS the system menu bar has
+/// the same menus instead).
 pub(crate) fn menu_bar(ui: &mut egui::Ui, st: &MenuState) -> Option<MenuAction> {
     let mut chosen = None;
     egui::MenuBar::new().ui(ui, |ui| {
-        for (title, nodes) in menus(st) {
+        for (index, (title, nodes)) in menus(st).into_iter().enumerate() {
             ui.menu_button(title, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.;
                 for node in nodes {
                     egui_node(ui, node, &mut chosen);
                 }
             });
+            // Edit, for the text fields, after File as on every platform.
+            if index == 0 {
+                edit_menu(ui);
+            }
         }
     });
     chosen
@@ -447,10 +452,207 @@ fn native_nodes(nodes: Vec<Node>) -> Vec<Node> {
 }
 
 #[cfg(target_os = "macos")]
-pub use native::{edit_events, NativeMenu};
+pub use native::NativeMenu;
 
-#[cfg(not(target_os = "macos"))]
-pub fn edit_events(_: &egui::Context) {}
+/// The Edit menu's commands, delivered to the text field (or console) that
+/// has focus. The native menu and the in-window one share them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EditAction {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+    Find,
+}
+
+struct EditItem {
+    action: EditAction,
+    /// Native menu identifier.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    id: &'static str,
+    title: &'static str,
+    /// The command's key, with ⌘/Ctrl, and whether Shift is held too.
+    key: egui::Key,
+    shift: bool,
+}
+
+const fn edit_item(action: EditAction, id: &'static str, title: &'static str, key: egui::Key, shift: bool) -> EditItem {
+    EditItem { action, id, title, key, shift }
+}
+
+const EDIT_ITEMS: [EditItem; 7] = [
+    edit_item(EditAction::Undo, "edit-undo", "Undo", egui::Key::Z, false),
+    edit_item(EditAction::Redo, "edit-redo", "Redo", egui::Key::Z, true),
+    edit_item(EditAction::Cut, "edit-cut", "Cut", egui::Key::X, false),
+    edit_item(EditAction::Copy, "edit-copy", "Copy", egui::Key::C, false),
+    edit_item(EditAction::Paste, "edit-paste", "Paste", egui::Key::V, false),
+    edit_item(EditAction::SelectAll, "edit-select-all", "Select All", egui::Key::A, false),
+    edit_item(EditAction::Find, "edit-find", "Find…", egui::Key::F, false),
+];
+
+/// A separator comes before these items.
+const EDIT_SEPARATORS: [usize; 2] = [2, 6];
+
+impl EditItem {
+    fn shortcut(&self) -> egui::KeyboardShortcut {
+        let shift = if self.shift { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
+        egui::KeyboardShortcut::new(egui::Modifiers::COMMAND | shift, self.key)
+    }
+
+    /// The event that performs the command in the focused widget: the
+    /// clipboard's own events, or the command's key as the platform sends
+    /// it. Paste has none: the window is asked for the clipboard instead.
+    fn event(&self) -> Option<egui::Event> {
+        let command = if cfg!(target_os = "macos") { egui::Modifiers::MAC_CMD } else { egui::Modifiers::CTRL };
+        match self.action {
+            EditAction::Cut => Some(egui::Event::Cut),
+            EditAction::Copy => Some(egui::Event::Copy),
+            EditAction::Paste => None,
+            EditAction::Undo | EditAction::Redo | EditAction::SelectAll | EditAction::Find => Some(egui::Event::Key {
+                key: self.key,
+                physical_key: Some(self.key),
+                pressed: true,
+                repeat: false,
+                modifiers: self.shortcut().modifiers | command,
+            }),
+        }
+    }
+}
+
+/// Where the viewport that last had focus is kept, for the native Edit menu.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn last_viewport_id() -> egui::Id {
+    egui::Id::unique("dunnock-last-edit-viewport")
+}
+/// The Edit commands waiting for a viewport's next frame.
+fn pending_id(viewport: egui::ViewportId) -> egui::Id {
+    egui::Id::unique(("dunnock-edit-events", viewport))
+}
+/// The widget the in-window Edit menu acts on, while it is open.
+fn focus_id(viewport: egui::ViewportId) -> egui::Id {
+    egui::Id::unique(("dunnock-edit-focus", viewport))
+}
+/// The selection of the text field the in-window Edit menu acts on.
+fn selection_id(viewport: egui::ViewportId) -> egui::Id {
+    egui::Id::unique(("dunnock-edit-selection", viewport))
+}
+/// The widget that gets the focus back with the command.
+fn refocus_id(viewport: egui::ViewportId) -> egui::Id {
+    egui::Id::unique(("dunnock-edit-refocus", viewport))
+}
+
+/// Queue an Edit command for `viewport`'s next frame.
+fn queue_edit(ctx: &egui::Context, viewport: egui::ViewportId, item: &EditItem) {
+    match item.event() {
+        Some(event) => {
+            ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<egui::Event>>(pending_id(viewport)).push(event));
+            ctx.request_repaint_of(viewport);
+        }
+        None => ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::RequestPaste),
+    }
+}
+
+/// A command from the native Edit menu: for the window that last had focus.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn dispatch_native_edit(ctx: &egui::Context, item: &EditItem) {
+    if let Some(viewport) = ctx.data(|d| d.get_temp::<egui::ViewportId>(last_viewport_id())) {
+        queue_edit(ctx, viewport, item);
+    }
+}
+
+/// A command from the in-window Edit menu. The click that chose it may have
+/// pressed and released in one frame, and egui takes focus from a widget,
+/// later in such a frame, for a press anywhere else. So the focus comes
+/// back, with its selection, and the command's event arrives, at the start
+/// of the viewport's next frame (`edit_events`), as a Paste does (the
+/// window reads the clipboard between frames). With nothing focused (a machine's own
+/// window) there is nothing to act on.
+fn dispatch_edit(ctx: &egui::Context, item: &EditItem) {
+    let viewport = ctx.viewport_id();
+    let Some(widget) = ctx.data(|d| d.get_temp::<Option<egui::Id>>(focus_id(viewport)).flatten()) else { return };
+    ctx.data_mut(|d| d.insert_temp(refocus_id(viewport), Some(widget)));
+    queue_edit(ctx, viewport, item);
+    ctx.request_repaint();
+}
+
+/// Call at the start of every window's frame: remembers which window has
+/// focus (for the native Edit menu), gives the in-window Edit menu's target
+/// its focus back, and hands the window the Edit commands chosen for it.
+pub fn edit_events(ctx: &egui::Context) {
+    let viewport = ctx.viewport_id();
+    if NATIVE_MENU && ctx.input(|i| i.viewport().focused.unwrap_or(false)) {
+        ctx.data_mut(|d| d.insert_temp(last_viewport_id(), viewport));
+    }
+    if let Some(widget) = ctx.data_mut(|d| d.remove_temp::<Option<egui::Id>>(refocus_id(viewport)).flatten()) {
+        ctx.memory_mut(|m| m.request_focus(widget));
+        // egui narrows a text field's selection to its cursor once the field
+        // has lost focus; the command acts on the selection it had.
+        if let Some(range) = ctx.data_mut(|d| d.remove_temp::<egui::text::CCursorRange>(selection_id(viewport))) {
+            if let Some(mut state) = egui::text_edit::TextEditState::load(ctx, widget) {
+                state.cursor.set_char_range(Some(range));
+                state.store(ctx, widget);
+            }
+        }
+    }
+    let events: Vec<egui::Event> = ctx.data_mut(|d| d.remove_temp(pending_id(viewport))).unwrap_or_default();
+    if !events.is_empty() {
+        ctx.input_mut(|i| i.events.extend(events));
+    }
+}
+
+/// The in-window Edit menu. Its keys are the platform's own, handled by the
+/// focused widget; only clicks need dispatching.
+fn edit_menu(ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
+    let focus_before_open = ctx.memory(|m| m.focused());
+    let response = ui.menu_button("Edit", |ui| {
+        ui.spacing_mut().item_spacing.y = 2.;
+        for (index, item) in EDIT_ITEMS.iter().enumerate() {
+            if EDIT_SEPARATORS.contains(&index) {
+                ui.separator();
+            }
+            let button = egui::Button::new(item.title).shortcut_text(ctx.format_shortcut(&item.shortcut()));
+            if ui.add(button).clicked() {
+                dispatch_edit(&ctx, item);
+                ui.close();
+            }
+        }
+    });
+    // Remember the focused widget, and its selection, when the pointer goes
+    // down on Edit: egui takes the focus away later in that same frame, and
+    // the menu bar comes before the window's widgets, so it is still named
+    // here. A press that
+    // finds nothing focused (Edit pressed again to close the menu) keeps
+    // the earlier target.
+    let pressed = response.response.contains_pointer() && ctx.input(|i| i.pointer.any_pressed());
+    if focus_before_open.is_some() && pressed {
+        let viewport = ctx.viewport_id();
+        let selection = focus_before_open.and_then(|w| egui::text_edit::TextEditState::load(&ctx, w)).and_then(|s| s.cursor.char_range());
+        ctx.data_mut(|d| {
+            d.insert_temp(focus_id(viewport), focus_before_open);
+            match selection {
+                Some(range) => {
+                    d.insert_temp(selection_id(viewport), range);
+                }
+                None => d.remove::<egui::text::CCursorRange>(selection_id(viewport)),
+            }
+        });
+    }
+}
+
+/// The menu bar of a window that has only text to edit (a serial console):
+/// Edit alone. On macOS the system menu bar has it.
+pub(crate) fn edit_window_bar(root: &mut egui::Ui) {
+    if NATIVE_MENU {
+        return;
+    }
+    let height = menu_bar_height(root.ctx());
+    egui::Panel::top("menu").exact_size(height).show(root, |ui| {
+        egui::MenuBar::new().ui(ui, edit_menu);
+    });
+}
 
 /// Other platforms draw the menu in the window.
 #[cfg(not(target_os = "macos"))]
@@ -472,77 +674,11 @@ impl NativeMenu {
 /// application, Edit and Window menus a Mac application has.
 #[cfg(target_os = "macos")]
 mod native {
-    use super::{menus, native_nodes, MenuAction, MenuState, Node};
+    use super::{dispatch_native_edit, menus, native_nodes, MenuAction, MenuState, Node, EDIT_ITEMS, EDIT_SEPARATORS};
     use eframe::egui;
-    use muda::accelerator::{Accelerator, Code, Modifiers};
+    use muda::accelerator::Accelerator;
     use muda::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem as P, Submenu};
     use std::sync::mpsc::{channel, Receiver};
-
-    /// The Edit menu's commands, delivered to the text field that has focus.
-    #[derive(Clone, Copy, PartialEq, Debug)]
-    enum EditAction {
-        Undo,
-        Redo,
-        Cut,
-        Copy,
-        Paste,
-        SelectAll,
-    }
-
-    const EDIT_ITEMS: [(EditAction, &str, &str, Code, bool); 6] = [
-        (EditAction::Undo, "edit-undo", "Undo", Code::KeyZ, false),
-        (EditAction::Redo, "edit-redo", "Redo", Code::KeyZ, true),
-        (EditAction::Cut, "edit-cut", "Cut", Code::KeyX, false),
-        (EditAction::Copy, "edit-copy", "Copy", Code::KeyC, false),
-        (EditAction::Paste, "edit-paste", "Paste", Code::KeyV, false),
-        (EditAction::SelectAll, "edit-select-all", "Select All", Code::KeyA, false),
-    ];
-
-    /// Where the viewport that last had focus is kept, for the Edit menu.
-    fn last_viewport_id() -> egui::Id {
-        egui::Id::unique("dunnock-last-edit-viewport")
-    }
-
-    fn pending_id(viewport: egui::ViewportId) -> egui::Id {
-        egui::Id::unique(("dunnock-native-edit", viewport))
-    }
-
-    /// Call at the start of every window's frame: remembers which window has
-    /// focus and hands it the Edit menu commands chosen for it.
-    pub fn edit_events(ctx: &egui::Context) {
-        let viewport = ctx.viewport_id();
-        if ctx.input(|i| i.viewport().focused.unwrap_or(false)) {
-            ctx.data_mut(|d| d.insert_temp(last_viewport_id(), viewport));
-        }
-        let events: Vec<egui::Event> = ctx.data_mut(|d| d.remove_temp(pending_id(viewport))).unwrap_or_default();
-        if !events.is_empty() {
-            ctx.input_mut(|i| i.events.extend(events));
-        }
-    }
-
-    fn dispatch_edit(ctx: &egui::Context, action: EditAction) {
-        let Some(viewport) = ctx.data(|d| d.get_temp::<egui::ViewportId>(last_viewport_id())) else { return };
-        let key = |key: egui::Key, shift: bool| egui::Event::Key {
-            key,
-            physical_key: Some(key),
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers { mac_cmd: true, command: true, shift, ..Default::default() },
-        };
-        let event = match action {
-            EditAction::Paste => {
-                ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::RequestPaste);
-                return;
-            }
-            EditAction::Cut => egui::Event::Cut,
-            EditAction::Copy => egui::Event::Copy,
-            EditAction::Undo => key(egui::Key::Z, false),
-            EditAction::Redo => key(egui::Key::Z, true),
-            EditAction::SelectAll => key(egui::Key::A, false),
-        };
-        ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<egui::Event>>(pending_id(viewport)).push(event));
-        ctx.request_repaint_of(viewport);
-    }
 
     /// A built row of a native menu, matching a `Node`.
     enum Entry {
@@ -680,12 +816,12 @@ mod native {
             // Edit, for the text fields (machine names, paths): after File,
             // as on every Mac.
             let edit = Submenu::new("Edit", true);
-            for (n, (_, id, title, code, shift)) in EDIT_ITEMS.iter().enumerate() {
-                if n == 2 || n == 5 {
+            for (n, item) in EDIT_ITEMS.iter().enumerate() {
+                if EDIT_SEPARATORS.contains(&n) {
                     edit.append(&P::separator()).ok()?;
                 }
-                let modifiers = if *shift { Modifiers::SUPER | Modifiers::SHIFT } else { Modifiers::SUPER };
-                edit.append(&MenuItem::with_id(*id, *title, true, Some(Accelerator::new(Some(modifiers), *code)))).ok()?;
+                let accelerator = format!("CmdOrCtrl+{}{}", if item.shift { "Shift+" } else { "" }, item.key.name()).parse().ok();
+                edit.append(&MenuItem::with_id(item.id, item.title, true, accelerator)).ok()?;
             }
             let window = Submenu::with_items("Window", true, &[&P::minimize(None), &P::maximize(None), &P::separator(), &P::close_window(None)]).ok()?;
 
@@ -720,8 +856,8 @@ mod native {
             let (sender, receiver) = channel();
             let repaint = ctx.clone();
             MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-                if let Some((action, ..)) = EDIT_ITEMS.iter().find(|e| e.1 == event.id.0) {
-                    dispatch_edit(&repaint, *action);
+                if let Some(item) = EDIT_ITEMS.iter().find(|e| e.id == event.id.0) {
+                    dispatch_native_edit(&repaint, item);
                 } else {
                     let _ = sender.send(event.id);
                 }
@@ -805,6 +941,100 @@ mod tests {
         assert!(out.modifiers.command && !out.modifiers.shift);
         let new = MenuAction::NewMachine.shortcut().unwrap();
         assert!(new.modifiers.command && new.modifiers.shift && new.logical_key == egui::Key::N);
+    }
+
+    #[test]
+    fn edit_menu_commands_go_to_the_widget_focused_before_the_menu() {
+        // A press on Edit, or on one of its items, takes focus from the
+        // field (egui surrenders it on a press elsewhere), and a quick click
+        // presses and releases in one frame. The target is remembered from
+        // the press on Edit and gets focus back in the next frame, with the
+        // command.
+        let ctx = egui::Context::default();
+        let text = std::cell::RefCell::new(String::from("abc"));
+        let field = std::cell::Cell::new(None);
+        let edit_at = std::cell::Cell::new(egui::Pos2::ZERO);
+        let frame = |events: Vec<egui::Event>, command: Option<EditAction>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |root| {
+                edit_events(root.ctx());
+                egui::Panel::top("menu").show(root, |ui| {
+                    egui::MenuBar::new().ui(ui, |ui| {
+                        edit_at.set(ui.cursor().min + egui::vec2(8.0, 8.0));
+                        edit_menu(ui);
+                    });
+                });
+                if let Some(action) = command {
+                    let item = EDIT_ITEMS.iter().find(|i| i.action == action).unwrap();
+                    dispatch_edit(root.ctx(), item);
+                }
+                egui::CentralPanel::default().show(root, |ui| {
+                    let response = ui.text_edit_singleline(&mut *text.borrow_mut());
+                    if field.get().is_none() {
+                        response.request_focus();
+                        field.set(Some(response.id));
+                    }
+                });
+            });
+            output.textures_delta.clear();
+            (ctx.memory(|m| m.focused()), output)
+        };
+        frame(vec![], None);
+        frame(vec![], None);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: edit_at.get(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let click = vec![egui::Event::PointerMoved(edit_at.get()), button(true), button(false)];
+        // Edit > Paste: the window is asked for the clipboard.
+        let (focus, _) = frame(click.clone(), None);
+        assert_eq!(focus, None, "the press took focus");
+        let (_, output) = frame(vec![button(true), button(false)], Some(EditAction::Paste));
+        assert!(output.viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::RequestPaste));
+        let (focus, _) = frame(vec![egui::Event::Paste("xyz".into())], None);
+        assert_eq!(focus, field.get());
+        assert_eq!(*text.borrow(), "abcxyz");
+        // Edit > Select All, then Cut, reach the field the same way.
+        for action in [EditAction::SelectAll, EditAction::Cut] {
+            frame(click.clone(), None);
+            frame(vec![button(true), button(false)], Some(action));
+            let (focus, _) = frame(vec![], None);
+            assert_eq!(focus, field.get());
+        }
+        assert_eq!(*text.borrow(), "");
+    }
+
+    #[test]
+    fn edit_clicks_emit_clipboard_events_or_keys_not_both() {
+        let event = |action| EDIT_ITEMS.iter().find(|i| i.action == action).unwrap().event();
+        assert!(matches!(event(EditAction::Cut), Some(egui::Event::Cut)));
+        assert!(matches!(event(EditAction::Copy), Some(egui::Event::Copy)));
+        assert!(event(EditAction::Paste).is_none());
+        for (action, key, shift) in [(EditAction::Undo, egui::Key::Z, false), (EditAction::Redo, egui::Key::Z, true), (EditAction::SelectAll, egui::Key::A, false), (EditAction::Find, egui::Key::F, false)] {
+            assert!(matches!(
+                event(action),
+                Some(egui::Event::Key { key: actual, modifiers, pressed: true, .. }) if actual == key && modifiers.command && modifiers.shift == shift
+            ));
+        }
+    }
+
+    #[test]
+    fn edit_window_bar_takes_the_reserved_height() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))), ..Default::default() };
+        let mut output = ctx.run_ui(input, |root| {
+            let before = root.available_rect_before_wrap().top();
+            edit_window_bar(root);
+            let used = root.available_rect_before_wrap().top() - before;
+            assert!((used - menu_bar_height(root.ctx())).abs() < 1.0, "used {used}");
+        });
+        output.textures_delta.clear();
     }
 
     #[test]
