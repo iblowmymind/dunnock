@@ -190,6 +190,16 @@ impl Link {
         }
     }
 
+    /// Let a printer hand over a finished job (for links nothing is read
+    /// from, such as a printer on an output-only port).
+    pub fn poll(&mut self) {
+        match self {
+            Link::Printer(p) => p.poll(),
+            Link::Laser(p) => p.poll(),
+            _ => {}
+        }
+    }
+
     /// Bytes waiting from the host (at most `max`).
     pub fn receive(&mut self, max: usize) -> Vec<u8> {
         if let Link::Printer(p) = self {

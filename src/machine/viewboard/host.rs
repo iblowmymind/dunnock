@@ -902,6 +902,7 @@ impl Host {
             self.note_mouse();
         }
         self.ether_poll(b);
+        self.printer.poll();
         self.serial_poll(b);
         if let Display::Vga { .. } = self.cfg.display {
             self.drain_fifo(b);
@@ -1688,13 +1689,16 @@ impl Host {
             let buf = read_lp(b, base);
             let count = b.word(base + 2) as usize;
             let status = if b.word(base + 5) == 0 {
-                // Control: "o..." opens, "c" closes.
-                match vread(b, buf, 0, count.min(2)).unwrap_or_default().first() {
-                    Some(b'o') => {
-                        self.printer_open = self.cfg.printer;
+                // Control: "o" opens the configured port ("o0" too;
+                // "o1".."o3" LPT1-3, all the one printer here), "c"
+                // closes; anything else is ignored.
+                let ctl = if buf != 0 && count != 0 { vread(b, buf, 0, count.min(2)).unwrap_or_default() } else { Vec::new() };
+                match (ctl.first(), count) {
+                    (Some(b'o'), _) => {
+                        self.printer_open = self.cfg.printer && (count == 1 || matches!(ctl.get(1), Some(b'0'..=b'3')));
                         if self.printer_open { 1 } else { 2 }
                     }
-                    Some(b'c') => {
+                    (Some(b'c'), _) => {
                         self.printer_open = false;
                         1
                     }
