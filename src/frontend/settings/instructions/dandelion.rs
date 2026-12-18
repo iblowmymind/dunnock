@@ -263,7 +263,9 @@ pub(super) const CATEGORIES: &[Category] = &[
                 ]),
             release(
                 "Rigid Disk Diagnostics 8.0",
-                "Boot 130K00541.IMD with a scratch server disk. Untested.",
+                "Create an 80MB or 300MB Trident disk (Storage, New Disk), set the Printer port to console and boot \
+                130K00541.IMD from Floppy. Log in at the console as System Administrator (password \
+                STSNEP). Format Disk, Confidence Test and Physical Volume Scavenger complete.",
             )
                 .media(&[
                     SERVICES_DISKS,

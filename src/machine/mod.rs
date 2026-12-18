@@ -155,6 +155,18 @@ pub trait Machine: Send {
     fn take_tty_output(&mut self) -> Vec<u8> {
         Vec::new()
     }
+    /// Characters typed at the maintenance TTY (the 8000 server terminal),
+    /// or else at the first serial port set to `console`.
+    fn tty_input(&mut self, bytes: &[u8]) {
+        if let Some((_, pipe)) = self.consoles().first() {
+            pipe.type_bytes(bytes);
+        }
+    }
+    /// The machine's serial ports set to `console`: each port's name and
+    /// the pipe a terminal window exchanges its characters through.
+    fn consoles(&self) -> Vec<(&'static str, std::sync::Arc<crate::serial::ConsolePipe>)> {
+        Vec::new()
+    }
     /// Hard reset (power cycle) preserving loaded media.
     fn reset(&mut self);
     /// Keyboard bell / speaker tone currently sounding, in Hz.
@@ -196,6 +208,8 @@ pub fn disk_types(model: Model) -> Vec<(&'static str, String)> {
             ("sa4008", "29MB Shugart SA4008 disk console (202 cyl, 8 heads, 28 sectors)".to_string()),
             ("q2040", "40MB Quantum Q2040 (512 cyl, 8 heads)".to_string()),
             ("q2080", "80MB Quantum Q2080 (1172 cyl, 7 heads)".to_string()),
+            ("t80", "80MB Trident T-80, large-disk controller (815 cyl, 5 heads, 30 sectors)".to_string()),
+            ("t300", "300MB Trident T-300, large-disk controller (815 cyl, 19 heads, 30 sectors)".to_string()),
         ],
         Model::Daybreak | Model::Duke => daybreak::sysconfig::DRIVE_TYPES
             .iter()
@@ -232,12 +246,17 @@ pub fn new_disk(model: Model, kind: &str, path: &std::path::Path, host_id: u64) 
     }
     match model {
         Model::Dandelion => {
+            if let Some(t) = dandelion::trident::TridentType::from_key(kind) {
+                let seq = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as u32).unwrap_or(1);
+                dandelion::trident::TridentPack::diag_formatted(t, host_id, seq, path).map_err(|e| e.to_string())?;
+                return Ok(format!("8010 {} pack for the large-disk (TriDLion) controller, formatted with physical volume Rd0", t.label()));
+            }
             let t = match kind.to_ascii_lowercase().as_str() {
                 "sa1004" => dandelion::disk::DriveType::Sa1004,
                 "q2040" => dandelion::disk::DriveType::Q2040,
                 "q2080" => dandelion::disk::DriveType::Q2080,
                 "sa4008" => dandelion::disk::DriveType::Sa4008,
-                _ => return Err(format!("unknown 8010 disk type {kind} (sa1004, sa4008, q2040, q2080)")),
+                _ => return Err(format!("unknown 8010 disk type {kind} (sa1004, sa4008, q2040, q2080, t80, t300)")),
             };
             let seq = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as u32).unwrap_or(1);
             let mut d = dandelion::format::diag_formatted(t, host_id, seq, path);

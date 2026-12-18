@@ -21,6 +21,8 @@ pub mod settings;
 #[cfg(feature = "gui")]
 pub mod style;
 #[cfg(feature = "gui")]
+pub mod terminal;
+#[cfg(feature = "gui")]
 pub mod widgets;
 #[cfg(feature = "gui")]
 pub mod window;

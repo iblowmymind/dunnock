@@ -10,12 +10,16 @@
 //!                        through the print pipeline when the host goes quiet
 //! * `4045[:PAPER]`       a Xerox 4045 Laser CP in Diablo 630 emulation
 //!                        (ViewPoint's Local Character Printing 630)
+//! * `console`            a terminal window the GUI opens when the machine
+//!                        starts (a VT100-style console on the port)
 //!
 //! All sockets are non-blocking; the machine polls the link from its
 //! emulation loop.
 
 use std::io::{ErrorKind, Read, Write};
+use std::collections::VecDeque;
 use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub enum Link {
@@ -25,13 +29,44 @@ pub enum Link {
     File(std::fs::File),
     Printer(crate::print::text::TextPrinter),
     Laser(crate::print::diablo::DiabloPrinter),
+    Console(Arc<ConsolePipe>),
+}
+
+/// The two directions of a `console` link, shared between the machine and
+/// the terminal window that shows it.
+#[derive(Default)]
+pub struct ConsolePipe {
+    /// What the guest sent, not yet shown.
+    to_host: Mutex<Vec<u8>>,
+    /// What was typed, not yet received by the guest.
+    to_guest: Mutex<VecDeque<u8>>,
+}
+
+impl ConsolePipe {
+    /// Take what the guest sent since the last call.
+    pub fn take_output(&self) -> Vec<u8> {
+        std::mem::take(&mut *self.to_host.lock().unwrap())
+    }
+
+    /// Queue typed bytes for the guest.
+    pub fn type_bytes(&self, bytes: &[u8]) {
+        let mut q = self.to_guest.lock().unwrap();
+        if q.len() < 1 << 16 {
+            q.extend(bytes);
+        }
+    }
+}
+
+/// Whether `spec` names a console link.
+pub fn is_console(spec: &str) -> bool {
+    spec.trim().eq_ignore_ascii_case("console")
 }
 
 impl Link {
     /// Validate a specification without opening anything.
     pub fn check(spec: &str) -> Result<(), String> {
         let s = spec.trim();
-        if s.is_empty() || s.eq_ignore_ascii_case("none") {
+        if s.is_empty() || s.eq_ignore_ascii_case("none") || is_console(s) {
             return Ok(());
         }
         match s.split_once(':') {
@@ -43,7 +78,7 @@ impl Link {
             Some(("file", p)) if !p.is_empty() => Ok(()),
             Some(("printer" | "4045", p)) => crate::print::Paper::by_name(p).map(|_| ()).ok_or_else(|| format!("unknown paper size in '{s}'")),
             None if s.eq_ignore_ascii_case("printer") || s == "4045" => Ok(()),
-            _ => Err(format!("expected none, listen:PORT, connect:HOST:PORT, file:PATH, printer[:PAPER] or 4045[:PAPER], got '{s}'")),
+            _ => Err(format!("expected none, console, listen:PORT, connect:HOST:PORT, file:PATH, printer[:PAPER] or 4045[:PAPER], got '{s}'")),
         }
     }
 
@@ -52,6 +87,9 @@ impl Link {
         let s = spec.trim();
         if s.is_empty() || s.eq_ignore_ascii_case("none") {
             return Ok(Link::None);
+        }
+        if is_console(s) {
+            return Ok(Link::Console(Arc::new(ConsolePipe::default())));
         }
         if s == "4045" || s.starts_with("4045:") {
             let paper = s.split_once(':').and_then(|(_, p)| crate::print::Paper::by_name(p)).unwrap_or(crate::print::Paper::LETTER);
@@ -73,6 +111,14 @@ impl Link {
                 let f = std::fs::OpenOptions::new().create(true).append(true).open(rest).map_err(|e| format!("rs232 {s}: {e}"))?;
                 Ok(Link::File(f))
             }
+        }
+    }
+
+    /// The pipe of a console link.
+    pub fn console(&self) -> Option<Arc<ConsolePipe>> {
+        match self {
+            Link::Console(p) => Some(p.clone()),
+            _ => None,
         }
     }
 
@@ -128,6 +174,13 @@ impl Link {
             p.write(data);
             return;
         }
+        if let Link::Console(p) = self {
+            let mut out = p.to_host.lock().unwrap();
+            if out.len() < 1 << 20 {
+                out.extend_from_slice(data);
+            }
+            return;
+        }
         let failed = match self.stream() {
             Some(s) => s.write_all(data).is_err(),
             None => false,
@@ -146,6 +199,11 @@ impl Link {
         if let Link::Laser(p) = self {
             p.poll();
             return p.take_replies(max.max(1));
+        }
+        if let Link::Console(p) = self {
+            let mut q = p.to_guest.lock().unwrap();
+            let n = q.len().min(max.max(1));
+            return q.drain(..n).collect();
         }
         let mut buf = vec![0u8; max.max(1)];
         let r = match self.stream() {
@@ -182,6 +240,19 @@ mod tests {
         assert!(Link::check("file:/tmp/x").is_ok());
         assert!(Link::check("listen:x").is_err());
         assert!(Link::check("serial").is_err());
+        assert!(Link::check("console").is_ok());
+    }
+
+    #[test]
+    fn console_round_trip() {
+        let mut l = Link::open("console").unwrap();
+        let pipe = l.console().unwrap();
+        l.send(b"login: ");
+        assert_eq!(pipe.take_output(), b"login: ");
+        assert!(pipe.take_output().is_empty());
+        pipe.type_bytes(b"ab");
+        assert_eq!(l.receive(1), b"a");
+        assert_eq!(l.receive(8), b"b");
     }
 
     #[test]

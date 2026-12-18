@@ -1342,6 +1342,11 @@ impl Daybreak {
 }
 
 impl Machine for Daybreak {
+    fn consoles(&self) -> Vec<(&'static str, std::sync::Arc<crate::serial::ConsolePipe>)> {
+        let ports = [("RS232C port A", &self.rs232), ("DCE port", &self.dce)];
+        ports.into_iter().filter_map(|(name, l)| l.console().map(|p| (name, p))).collect()
+    }
+
     fn name(&self) -> &'static str {
         "Xerox 6085 (Daybreak)"
     }

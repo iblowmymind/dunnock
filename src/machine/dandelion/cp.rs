@@ -342,11 +342,21 @@ impl DlionCp {
             fsz::IOX_IN => match m.fz {
                 0x0 => self.xbus = dev.eth.eidata(cycle, &mut dev.sched, &mut dev.wake),
                 0x1 => self.xbus = dev.eth.estatus(),
-                0x2 => self.xbus = dev.disk.read_kidata(&mut dev.wake),
-                0x3 => self.xbus = dev.disk.read_kstatus(),
-                0x4 => {} // KStrobe
+                0x2 => {
+                    self.xbus = match dev.trident.as_mut() {
+                        Some(t) => t.read_kidata(&mut dev.wake),
+                        None => dev.disk.read_kidata(&mut dev.wake),
+                    }
+                }
+                0x3 => self.xbus = dev.trident.as_ref().map(|t| t.read_kstatus()).unwrap_or_else(|| dev.disk.read_kstatus()),
+                0x4 => {
+                    // KStrobe
+                    if let Some(t) = dev.trident.as_mut() {
+                        t.kstrobe(&mut dev.wake);
+                    }
+                }
                 0x5 => self.xbus = dev.mem.mstatus,
-                0x6 => self.xbus = dev.disk.read_ktest(),
+                0x6 => self.xbus = dev.trident.as_ref().map(|t| t.read_ktest()).unwrap_or_else(|| dev.disk.read_ktest()),
                 0x7 => dev.eth.estrobe(cycle, &mut dev.sched, &mut dev.wake),
                 0x8 => self.xbus = self.read_iop_data(&mut dev.wake) as u16,
                 0x9 => self.xbus = self.read_iop_status() as u16,
@@ -518,7 +528,10 @@ impl DlionCp {
                     }
                 },
                 fyn::CLR_REF_RQ => dev.wake &= !(1 << T_REFRESH),
-                fyn::CLR_K_FLAGS => dev.disk.clr_kflags(&mut dev.wake),
+                fyn::CLR_K_FLAGS => match dev.trident.as_mut() {
+                    Some(t) => t.clr_kflags(&mut dev.wake),
+                    None => dev.disk.clr_kflags(&mut dev.wake),
+                },
                 _ => {}
             },
             fsy::DISP_BR => {
@@ -545,8 +558,14 @@ impl DlionCp {
             fsy::IO_OUT => match m.fy {
                 0x0 => self.write_iop_data(self.xbus as u8, &mut dev.wake),
                 0x1 => self.write_iop_ctl(self.xbus as u8, &mut dev.wake),
-                0x2 => dev.disk.set_kodata(self.xbus, &mut dev.wake),
-                0x3 => dev.disk.set_kctl(self.xbus, &mut dev.wake),
+                0x2 => match dev.trident.as_mut() {
+                    Some(t) => t.set_kodata(self.xbus, &mut dev.wake),
+                    None => dev.disk.set_kodata(self.xbus, &mut dev.wake),
+                },
+                0x3 => match dev.trident.as_mut() {
+                    Some(t) => t.set_kctl(self.xbus, &mut dev.wake),
+                    None => dev.disk.set_kctl(self.xbus, &mut dev.wake),
+                },
                 0x4 => dev.eth.eodata(self.xbus),
                 0x5 => dev.eth.eictl(self.xbus, &mut dev.sched, &mut dev.wake),
                 0x6 => dev.display.set_dctl_fifo(self.ybus),
@@ -555,7 +574,12 @@ impl DlionCp {
                 0x9 => self.pctl(self.xbus, dev),
                 0xa => dev.mem.set_mctl(self.ybus),
                 0xc => dev.eth.eoctl(self.xbus, &mut dev.sched, &mut dev.wake),
-                0xd => {} // KCmd: unused by the SA1000 controller
+                0xd => {
+                    // KCmd: the Trident controller's tag and bus
+                    if let Some(t) = dev.trident.as_mut() {
+                        t.set_kcmd(self.xbus, &mut dev.wake, &dev.sched);
+                    }
+                }
                 _ => {}   // POData / invalid
             },
             _ => {}

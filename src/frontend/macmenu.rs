@@ -98,6 +98,7 @@ pub struct NativeMenu {
     scales: Vec<(u8, CheckMenuItem)>,
     view_checks: Vec<CheckMenuItem>,
     display: MenuItem,
+    consoles: MenuItem,
     fullscreen: MenuItem,
     /// The Storage menu, rebuilt whenever the drives or their media change.
     storage: Submenu,
@@ -221,8 +222,9 @@ impl NativeMenu {
         view.append(&P::separator()).ok()?;
         let fullscreen = item(&mut actions, "Enter Full Screen", MenuAction::FullScreen, cmd_with(Modifiers::CONTROL, Code::KeyF));
         let shot = item(&mut actions, "Save Screenshot…", MenuAction::Screenshot, None);
+        let consoles = item(&mut actions, "Serial Consoles", MenuAction::Consoles, None);
         let display = item(&mut actions, "Display Settings…", MenuAction::DisplaySettings, None);
-        view.append_items(&[&fullscreen, &shot, &display]).ok()?;
+        view.append_items(&[&fullscreen, &shot, &consoles, &display]).ok()?;
         menu.append(&view).ok()?;
 
         let window = Submenu::with_items("Window", true, &[&P::minimize(None), &P::maximize(None), &P::separator(), &P::close_window(None)]).ok()?;
@@ -268,6 +270,7 @@ impl NativeMenu {
             scales,
             view_checks,
             display,
+            consoles,
             fullscreen,
             storage,
             state: None,
@@ -316,6 +319,7 @@ impl NativeMenu {
             entry.set_checked(m && checked);
         }
         self.display.set_enabled(s.selected);
+        self.consoles.set_enabled(m && s.consoles);
         self.fullscreen.set_enabled(m);
         self.fullscreen.set_text(if s.fullscreen { "Exit Full Screen" } else { "Enter Full Screen" });
         if self.state.as_ref().map(storage_key) != Some(storage_key(&s)) {

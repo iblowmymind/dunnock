@@ -57,13 +57,15 @@ headless / automation:
   --shot-every S       also write PATH.<n>.png every S emulated seconds
   --type-text TEXT@T   type TEXT at emulated time T (repeatable; \\n = Return)
   --key NAME@T         press and release key NAME at time T (repeatable)
+  --tty-text TEXT@T    send TEXT to the maintenance TTY / server terminal at time T
+                       (8010 printer port; \\n = Return)
   --swap PATH@T        change the floppy at time T (repeatable)
   --print-mp           log maintenance-panel code changes
   --realtime           headless: run at the real machine's speed (for network peers
                        that keep wall-clock time, e.g. a Dodo boot service)
 
 While running (window or headless), commands can be typed on stdin:
-  floppy PATH | eject | type TEXT | key NAME | keydown NAME | keyup NAME | scan CODE | scandown CODE | scanup CODE |
+  floppy PATH | eject | type TEXT | tty TEXT | key NAME | keydown NAME | keyup NAME | scan CODE | scandown CODE | scanup CODE |
   dumpmem PATH |
   mouse DX DY | click [BUTTON] | press [BUTTON] | release [BUTTON] |
   screenshot PATH | reset | status | quit
@@ -76,6 +78,7 @@ struct Script {
 
 enum Action {
     Type(String),
+    Tty(String),
     Key(Key),
     Floppy(String),
 }
@@ -264,6 +267,10 @@ fn main() {
             "--screenshot" => shot = Some(need(&mut i).into()),
             "--shot-every" => shot_every = Some(need(&mut i).parse().unwrap_or_else(|_| die("--shot-every S"))),
             "--print-mp" => print_mp = true,
+            "--tty-text" => {
+                let (t, at) = parse_at(&need(&mut i)).unwrap_or_else(|| die("--tty-text TEXT@SECONDS"));
+                script.push(Script { at, action: Action::Tty(t.replace("\\n", "\r")) });
+            }
             "--type-text" | "--typein" => {
                 let (t, at) = parse_at(&need(&mut i)).unwrap_or_else(|| die("--type-text TEXT@SECONDS"));
                 script.push(Script { at, action: Action::Type(t.replace("\\n", "\n")) });
@@ -327,6 +334,7 @@ fn run_headless(
     let slice = 10_000_000u64; // 10 ms
     let end = (seconds * 1e9) as u64;
     let mut last_mp = None;
+    let consoles = m.consoles();
     let mut next_shot = shot_every.map(|s| (s * 1e9) as u64);
     let mut shot_n = 0;
     let mut pending: std::collections::VecDeque<(Key, bool)> = Default::default();
@@ -374,6 +382,7 @@ fn run_headless(
                     pending.push_back((*k, true));
                     pending.push_back((*k, false));
                 }
+                Action::Tty(s) => m.tty_input(s.as_bytes()),
                 Action::Floppy(p) => {
                     if let Err(e) = m.insert_floppy(Some(std::path::Path::new(p))) {
                         eprintln!("floppy {p}: {e}");
@@ -416,9 +425,16 @@ fn run_headless(
                 last_mp = mp;
             }
         }
-        let tty = m.take_tty_output();
+        let mut tty = m.take_tty_output();
+        if tty.is_empty() {
+            // Without a window, `console` ports print here.
+            for (_, pipe) in &consoles {
+                tty.extend(pipe.take_output());
+            }
+        }
         if !tty.is_empty() {
             print!("{}", String::from_utf8_lossy(&tty));
+            let _ = std::io::Write::flush(&mut std::io::stdout());
         }
         if let (Some(ns), Some(p)) = (next_shot, &shot) {
             if m.now_ns() >= ns {

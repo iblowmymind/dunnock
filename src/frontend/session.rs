@@ -219,6 +219,8 @@ pub enum MenuAction {
     ScanRemove,
     Import,
     Remove,
+    /// Open the serial console windows again.
+    Consoles,
 }
 
 /// What a session asks of the manager.
@@ -287,6 +289,55 @@ pub struct Session {
     raise: bool,
     /// The picture a screenshot dialog is open for.
     shot: Option<Vec<u8>>,
+    /// Terminal windows on the serial ports set to `console`.
+    consoles: Vec<ConsoleWindow>,
+}
+
+/// A terminal window on a serial port set to `console`.
+struct ConsoleWindow {
+    port: &'static str,
+    pipe: Arc<crate::serial::ConsolePipe>,
+    terminal: super::terminal::Terminal,
+    view: super::terminal::View,
+    open: bool,
+}
+
+impl ConsoleWindow {
+    fn new(port: &'static str, pipe: Arc<crate::serial::ConsolePipe>) -> Self {
+        ConsoleWindow { port, pipe, terminal: super::terminal::Terminal::default(), view: super::terminal::View::new(), open: true }
+    }
+
+    /// Show what the guest sent since the last frame.
+    fn pump(&mut self) -> bool {
+        let out = self.pipe.take_output();
+        if out.is_empty() {
+            return false;
+        }
+        // The guests' terminals are 7-bit; drop parity and NULs.
+        let text: Vec<u8> = out.iter().map(|b| b & 0x7f).filter(|&b| b != 0).collect();
+        self.terminal.feed(&text);
+        true
+    }
+
+    fn window(&mut self, ctx: &egui::Context, machine: &str, id: &str) {
+        let vid = egui::ViewportId::from_hash_of(("console", id, self.port));
+        let builder = egui::ViewportBuilder::default()
+            .with_title(format!("{machine} – {} console", self.port))
+            .with_inner_size([660., 420.])
+            .with_min_inner_size([240., 120.]);
+        ctx.show_viewport_immediate(vid, builder, |root, _| {
+            let ctx = root.ctx().clone();
+            if ctx.input(|i| i.viewport().close_requested()) {
+                self.open = false;
+                return;
+            }
+            egui::CentralPanel::default().frame(egui::Frame::NONE.fill(egui::Color32::from_rgb(15, 17, 20))).show(root, |ui| {
+                for input in self.view.show(ui, &mut self.terminal) {
+                    self.pipe.type_bytes(&input.serial_bytes(false, false));
+                }
+            });
+        });
+    }
 }
 
 impl Session {
@@ -339,6 +390,7 @@ impl Session {
             keyboard_open: false,
             raise: true,
             shot: None,
+            consoles: Vec::new(),
         };
         s.power_on();
         s
@@ -365,6 +417,8 @@ impl Session {
                 None
             }
         };
+        // Each serial port set to `console` gets a window, open from the start.
+        self.consoles = machine.as_ref().map(|m| m.consoles().into_iter().map(|(port, pipe)| ConsoleWindow::new(port, pipe)).collect()).unwrap_or_default();
         {
             let mut g = self.core.lock();
             g.machine = machine;
@@ -485,6 +539,7 @@ impl Session {
     /// and window drawing run concurrently with the emulator.
     pub fn begin_frame(&mut self, ctx: &egui::Context, preview: bool) {
         let texture_size = self.texture.as_ref().map(|t| t.size());
+        let headless = self.headless();
         let mut g = self.core.lock();
         self.speed = g.speed;
         if let Some(e) = g.crashed.take() {
@@ -496,6 +551,10 @@ impl Session {
         }
         let Some(m) = g.machine.as_mut() else { return };
         self.mp = m.mp_code();
+        if headless {
+            // No monitor: nothing to show.
+            return;
+        }
         let frame = m.now_ns() / 16_000_000;
         if frame == self.last_frame && self.texture.is_some() {
             return;
@@ -539,14 +598,31 @@ impl Session {
         }
     }
 
+    /// An 8010 run without a monitor, from its serial console.
+    fn headless(&self) -> bool {
+        self.cfg.headless && self.cfg.model == Model::Dandelion
+    }
+
     /// The window's size for the picture at the configured scale.
     fn fit_size(&self, ctx: &egui::Context) -> egui::Vec2 {
         let raster = self.texture.as_ref().map(|t| t.size_vec2()).unwrap_or(egui::vec2(1024., 808.));
         self.cfg.display.window_size(raster, ctx.pixels_per_point(), menu_bar_height(ctx))
     }
 
-    /// Draw the machine's window, if it is open.
+    /// Draw the machine's window, if it is open, and its console windows.
     pub fn ui(&mut self, ctx: &egui::Context) {
+        let name = self.name();
+        let mut output = false;
+        for c in &mut self.consoles {
+            output |= c.pump();
+            if c.open {
+                c.window(ctx, &name, &self.id);
+            }
+        }
+        if !self.consoles.is_empty() {
+            // Keep the consoles fed while the guest runs.
+            ctx.request_repaint_after(std::time::Duration::from_millis(if output { 16 } else { 50 }));
+        }
         if !self.visible {
             return;
         }
@@ -617,8 +693,13 @@ impl Session {
         }
         self.sizing.resize(&ctx, self.fit_size(&ctx), display.free_stretch, expanded);
 
+        let headless = self.headless();
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(egui::Color32::BLACK)).show(root, |ui| {
-            if let (Some(tex), None) = (&mut self.texture, &self.error) {
+            if headless && self.error.is_none() {
+                // No monitor: the screen area stays dark.
+                let text = egui::RichText::new("(Screen disabled, use serial console)").color(egui::Color32::from_gray(150));
+                ui.centered_and_justified(|ui| ui.label(text));
+            } else if let (Some(tex), None) = (&mut self.texture, &self.error) {
                 let (rect, sampling) = display.picture(ui.max_rect(), tex.size_vec2(), ctx.pixels_per_point(), expanded);
                 if self.sampling != sampling {
                     // Texture options travel with an upload. Re-send one cached
@@ -781,6 +862,7 @@ impl Session {
             fullscreen: self.fullscreen,
             display: self.cfg.display,
             scanner: (self.has_scanner()).then(|| crate::scan::page().map(|p| p.name)),
+            consoles: !self.consoles.is_empty(),
         }
     }
 
@@ -793,6 +875,12 @@ impl Session {
         let old_display = self.cfg.display;
         match a {
             MenuAction::StartStop => self.set_running(!self.running),
+            MenuAction::Consoles => {
+                for c in &mut self.consoles {
+                    c.open = true;
+                    c.view.request_focus();
+                }
+            }
             MenuAction::Reset => self.power_on(),
             MenuAction::PowerOff => self.requests.push(Request::PowerOff),
             MenuAction::Boot(b) => {
@@ -980,6 +1068,8 @@ pub(crate) struct MenuState {
     pub display: DisplaySettings,
     /// With an SPO fitted: the page on the scanner glass, if any.
     pub scanner: Option<Option<String>>,
+    /// The machine has serial ports set to `console`.
+    pub consoles: bool,
 }
 
 impl MenuState {
@@ -999,6 +1089,7 @@ impl MenuState {
             fullscreen: false,
             display: DisplaySettings::default(),
             scanner: None,
+            consoles: false,
         };
         if let Some(cfg) = cfg {
             state.boot = cfg.boot;
@@ -1194,6 +1285,7 @@ pub(crate) fn menu_bar(ui: &mut egui::Ui, st: &MenuState) -> Option<MenuAction> 
                 ui.close();
             }
             pick(ui, "Save Screenshot…", on, MenuAction::Screenshot);
+            pick(ui, "Serial Consoles", on && st.consoles, MenuAction::Consoles);
             pick(ui, "Display Settings…", st.selected, MenuAction::DisplaySettings);
         });
         ui.menu_button("Help", |ui| {

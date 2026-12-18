@@ -967,8 +967,17 @@ impl Settings {
                     });
                 }
             });
-            widgets::hint(ui, "none, printer[:PAPER], 4045[:PAPER], listen:PORT, connect:HOST:PORT or file:PATH");
+            widgets::hint(ui, "none, console, printer[:PAPER], 4045[:PAPER], listen:PORT, connect:HOST:PORT or file:PATH");
+            if d {
+                widgets::hint(ui, "For TTY Services operation (an 8000 server without a monitor), set the Printer port to console.");
+            }
         });
+        if d {
+            widgets::card(ui, "Monitor", |ui| {
+                ui.checkbox(&mut self.edit.headless, "Headless operation");
+                widgets::hint(ui, "No monitor: the screen stays black. Use a serial console.");
+            });
+        }
     }
 
     fn download_instructions(ui: &mut egui::Ui, model: Model, rows: &mut Vec<crate::localnet::services::ShareRow>) {

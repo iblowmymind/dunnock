@@ -18,6 +18,9 @@ pub struct Devices {
     pub display: Display,
     pub fb: Framebuffer,
     pub disk: ShugartController,
+    /// The large-disk (Trident) controller, fitted in place of the Shugart
+    /// one when the rigid disk is a Trident pack.
+    pub trident: Option<super::trident::TridentController>,
     pub eth: Ethernet,
 
     // IOP side
@@ -71,6 +74,7 @@ impl Devices {
             display: Display::new(),
             fb: Framebuffer::new(super::display::WIDTH, super::display::HEIGHT),
             disk: ShugartController::new(),
+            trident: None,
             eth,
             rom,
             ram: vec![0; 0x6000],

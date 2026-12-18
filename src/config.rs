@@ -444,6 +444,9 @@ pub struct Config {
     pub start: bool,
     /// 8010: emulate the LSEP print-server wakeup chain (Services print servers).
     pub print_server: bool,
+    /// 8010: no monitor attached (a server run from its TTY console); the
+    /// window shows no picture.
+    pub headless: bool,
     /// 8010 control store in K words: 4 (the standard CP) or 8, 12 or 16
     /// (the extended "CPE" CP of the XSIS 1108/1109 and Cedar Dandelions,
     /// banked through `Bank<-`).
@@ -518,6 +521,7 @@ impl Default for Config {
             throttle: true,
             start: false,
             print_server: false,
+            headless: false,
             control_store_kw: 4,
             hard_disk: None,
             floppy: None,
@@ -736,6 +740,7 @@ impl Config {
             // Older configurations; the ROM directory is located automatically now.
             ("system", "rom_dir") => {}
             ("system", "print_server") => self.print_server = parse_bool(v).ok_or_else(bad)?,
+            ("system", "headless") => self.headless = parse_bool(v).ok_or_else(bad)?,
             ("system", "control_store") => {
                 let kw: usize = v.trim_end_matches(|c: char| c.is_alphabetic()).trim().parse().map_err(|_| bad())?;
                 if !matches!(kw, 4 | 8 | 12 | 16) {
@@ -826,6 +831,9 @@ impl Config {
         let _ = writeln!(s, "throttle = {}", self.throttle);
         let _ = writeln!(s, "start = {}", self.start);
         let _ = writeln!(s, "print_server = {}", self.print_server);
+        if self.headless {
+            let _ = writeln!(s, "headless = true");
+        }
         let _ = writeln!(s, "control_store = {}", self.control_store_kw);
         let _ = writeln!(s, "\n[disks]");
         let _ = writeln!(s, "rigid = {}", p(&self.hard_disk));

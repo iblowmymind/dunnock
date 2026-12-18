@@ -6,7 +6,7 @@ Dunnock is a multisystem emulator for some machines built by Xerox PARC in Rust.
 
 | Machine | State |
 |---|---|
-| 8010(/1108/1109) (Dandelion) | Working. Serial and LSEP incomplete. Trident and Tempest drives pending. |
+| 8010(/1108/1109) (Dandelion) | Working. Serial and LSEP incomplete. Tempest drives pending. |
 | 6085(/1186) (Daybreak) | Working. SPO pending. Tape drive pending. |
 | 6085-2 (Duke) | Working. SPO and PCX pending. Tape drive pending. |
 | 1132 (Dorado) | Working. |
@@ -68,6 +68,9 @@ Dunnock offers some new and exciting features:
 - Machine manager
 - Pre-formatted (NOT PARTITIONED!) disks upon creation, so you no longer need to go through diagnostics
 - 29Mb disk for 8010
+- 80 and 300MB Trident disks (T-80, T-300) on the 8010's large-disk controller, pre-formatted as the diagnostics format them
+- Serial console windows: set any serial or printer port to `console`
+- Headless 8010 servers, run from the TTY console
 - Fixes for loading the Cedar microcode on the 8010
 - RS-232 serial support
 - 6085 and 6085-2
@@ -78,6 +81,11 @@ Dunnock offers some new and exciting features:
 - Read/write IMD, DMK and raw floppy disk image support
 
 ## Changelog 
+
+**Unreleased**
+- Add the 8010 large-disk (Trident) controller with T-80 and T-300 drives; the Large Capacity Disk Diagnostic's Format Disk, Confidence Test and Physical Volume Scavenger pass on both
+- Add `console` serial links, shown in terminal windows (ported from VSEmu)
+- Add headless operation for the 8010
 
 **v1.1.1 (12/16/2026)**
 - Add Leaf file service for Interpress file access (under Pup)
@@ -110,7 +118,7 @@ Dunnock offers some new and exciting features:
 - Dolphin RS-232 and printer support
 - Dorado diagnostics and Cedar 5.2 boot
 - 8010 finish serial and LSEP
-- 8010 Trident & Tempest 80/300MB drive support, opens the way up for a Services File Service
+- 8010 Tempest drive support, and Services installation on Trident disks
 - 6085 Tape drive support
 - 6085 finish SPO: scanning software to test with (none found yet) and the second part of the diagnostics scanner loopback
 

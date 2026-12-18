@@ -12,6 +12,7 @@ pub mod fdc;
 pub mod format;
 pub mod iopdev;
 pub mod memory;
+pub mod trident;
 
 use crate::config::Config;
 use crate::cpu::i8085::I8085;
@@ -41,6 +42,7 @@ pub enum Ev {
     LostSync,
     DiskWord,
     DiskSeekDone,
+    TridentWord,
     FloppyIndex,
     FdcIndexReset,
     Fdc(fdc::FdcOp),
@@ -177,7 +179,11 @@ impl Dandelion {
         });
         dev.alt_boot = cfg.boot.alt_boot_count();
         dev.alt_boot_counter = dev.alt_boot;
-        if let Some(hd) = &cfg.hard_disk {
+        if let Some(hd) = cfg.hard_disk.as_ref().filter(|p| trident::is_trident_image(p)) {
+            let mut t = trident::TridentController::new();
+            t.attach(0, trident::TridentPack::open(hd)?);
+            dev.trident = Some(t);
+        } else if let Some(hd) = &cfg.hard_disk {
             if hd.exists() {
                 dev.disk.drive.load(hd)?;
             } else {
@@ -200,7 +206,11 @@ impl Dandelion {
 
     fn start_events(&mut self) {
         let s = &mut self.dev.sched;
-        s.schedule(self.dev.disk.drive.kind.word_ns(), Ev::DiskWord);
+        if self.dev.trident.is_some() {
+            s.schedule(trident::WORD_NS, Ev::TridentWord);
+        } else {
+            s.schedule(self.dev.disk.drive.kind.word_ns(), Ev::DiskWord);
+        }
         s.schedule(fdc::INDEX_INTERVAL_NS, Ev::FloppyIndex);
         s.schedule(ethernet::RX_POLL_NS, Ev::EtherPoll);
         s.schedule(display::HRETRACE_NS, Ev::RefreshPulse);
@@ -226,6 +236,12 @@ impl Dandelion {
                 d.sched.schedule(d.disk.drive.kind.word_ns(), Ev::DiskWord);
             }
             Ev::DiskSeekDone => d.disk.seek_done(&mut d.wake),
+            Ev::TridentWord => {
+                if let Some(t) = d.trident.as_mut() {
+                    t.word_tick(d.sched.now(), &mut d.wake);
+                }
+                d.sched.schedule(trident::WORD_NS, Ev::TridentWord);
+            }
             Ev::FloppyIndex => d.fdc.index_event(&mut d.sched),
             Ev::FdcIndexReset => d.fdc.index_reset_done(),
             Ev::Fdc(op) => d.fdc.event(op, &mut d.sched),
@@ -436,6 +452,9 @@ impl Machine for Dandelion {
             self.iop_debt -= self.step() as i64;
         }
         self.dev.disk.drive.flush_due();
+        if let Some(t) = self.dev.trident.as_mut() {
+            t.flush_due();
+        }
         self.dev.fdc.flush_due();
     }
 
@@ -502,6 +521,9 @@ impl Machine for Dandelion {
         if let Err(e) = self.dev.disk.drive.save() {
             eprintln!("dunnock: saving rigid disk: {e}");
         }
+        if let Some(Err(e)) = self.dev.trident.as_mut().map(|t| t.save()) {
+            eprintln!("dunnock: saving Trident disk: {e}");
+        }
         self.dev.fdc.eject();
     }
 
@@ -526,6 +548,15 @@ impl Machine for Dandelion {
         std::mem::take(&mut self.dev.tty_echo)
     }
 
+    fn tty_input(&mut self, bytes: &[u8]) {
+        self.dev.tty.rx.extend(bytes.iter().copied());
+    }
+
+    fn consoles(&self) -> Vec<(&'static str, std::sync::Arc<crate::serial::ConsolePipe>)> {
+        let ports = [("Printer port (TTY)", &self.dev.printer), ("RS232C port", &self.dev.rs232)];
+        ports.into_iter().filter_map(|(name, l)| l.console().map(|p| (name, p))).collect()
+    }
+
     fn reset(&mut self) {
         self.iop.reset();
         self.cp.reset();
@@ -533,6 +564,9 @@ impl Machine for Dandelion {
         self.dev.fdc.reset();
         self.dev.reset_misc();
         self.dev.disk.reset();
+        if let Some(t) = self.dev.trident.as_mut() {
+            t.reset();
+        }
         self.dev.eth.reset();
         self.dev.wake = 0;
         let Devices { display, fb, .. } = &mut self.dev;

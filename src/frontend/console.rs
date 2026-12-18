@@ -22,6 +22,8 @@ pub enum Command {
     Floppy(String),
     Eject,
     Type(String),
+    /// Characters for the machine's TTY console (`tty TEXT`; \n sends Return).
+    Tty(String),
     Key(String),
     /// Hold a key down (true) or let it go, for chords such as I+V.
     KeyState(String, bool),
@@ -55,6 +57,7 @@ pub fn parse(line: &str) -> Option<Command> {
         "floppy" | "insert" if !arg.is_empty() => Command::Floppy(arg.to_string()),
         "eject" => Command::Eject,
         "type" => Command::Type(arg.replace("\\n", "\n")),
+        "tty" => Command::Tty(arg.replace("\\n", "\n")),
         "key" if !arg.is_empty() => Command::Key(arg.to_string()),
         "keydown" if !arg.is_empty() => Command::KeyState(arg.to_string(), true),
         "keyup" if !arg.is_empty() => Command::KeyState(arg.to_string(), false),
@@ -165,6 +168,7 @@ pub fn apply(m: &mut dyn Machine, c: Command) -> bool {
         Command::Eject => {
             let _ = m.insert_floppy(None);
         }
+        Command::Tty(t) => m.tty_input(t.replace('\n', "\r").as_bytes()),
         Command::Type(t) => {
             for ch in t.chars() {
                 if let Some((k, shift)) = Key::from_char(ch) {
