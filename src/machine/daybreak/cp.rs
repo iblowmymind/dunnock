@@ -295,6 +295,8 @@ pub struct DaybreakCp {
     iop_int_bit: bool,
     /// Mesa-bus 8254 counter 0 output (interrupt register bit 15, the process tick).
     pub timer_int: bool,
+    /// Processor clocks per Mesa-bus 8254 input clock (128 on the 6085).
+    pub pit_prescale: u32,
     /// The microcode's own interrupt request (MesaIntRq, interrupt register
     /// bit 13). Lisp raises it after an instruction fetch has crossed into the
     /// next page, so that the next IBDisp takes the interrupt refill vector
@@ -419,6 +421,7 @@ impl DaybreakCp {
             iop_int_bit: false,
             mint_delay_clocks: std::env::var("DUNNOCK_MINT_DELAY").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
             timer_int: false,
+            pit_prescale: 128,
             mint_rq: false,
             ie: false,
             trap_code: 0,
@@ -441,8 +444,10 @@ impl DaybreakCp {
     pub fn reset(&mut self) {
         let keep_vector = self.stack_traps_vector;
         let pit = self.pit;
+        let prescale = self.pit_prescale;
         *self = DaybreakCp::new();
         self.stack_traps_vector = keep_vector;
+        self.pit_prescale = prescale;
         // The Mesa-bus timer is not reset with the processor.
         self.pit = pit;
     }
@@ -512,8 +517,8 @@ impl DaybreakCp {
     #[inline]
     fn pit_clock(&mut self, quarter_clocks: u32) {
         self.pit.accum += quarter_clocks;
-        while self.pit.accum >= 128 * 4 {
-            self.pit.accum -= 128 * 4;
+        while self.pit.accum >= self.pit_prescale * 4 {
+            self.pit.accum -= self.pit_prescale * 4;
             if self.pit.tick() {
                 self.timer_int = true;
             }

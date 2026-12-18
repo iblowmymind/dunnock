@@ -1,7 +1,7 @@
 use super::board::*;
 
 fn rom(name: &str) -> Vec<u8> {
-    std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("roms/viewboard").join(name)).unwrap()
+    std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("roms/viewboard/vb2").join(name)).unwrap()
 }
 
 /// TCALLEE's MOONSUN diagnostics (mgr1dgn1, 9:0162): load, start, let run
@@ -124,12 +124,16 @@ fn page_map_follows_tcallee() {
 #[test]
 fn germ_boots_from_the_virtual_disk() {
     use crate::machine::Machine;
-    for (model, variant) in [(crate::machine::Model::ViewBoard2, super::Variant::Two), (crate::machine::Model::ViewBoard3, super::Variant::Three)] {
+    for (model, variant) in [
+        (crate::machine::Model::ViewBoard1, super::Variant::One),
+        (crate::machine::Model::ViewBoard2, super::Variant::Two),
+        (crate::machine::Model::ViewBoard3, super::Variant::Three),
+    ] {
         let dir = std::env::temp_dir().join(format!("dunnock-vb-boot-{}-{variant:?}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let disk = dir.join("btydsk01.dsk");
         let _ = std::fs::remove_file(&disk);
-        super::new_disk("20mb", &disk).unwrap();
+        super::new_disk(variant, "20mb", &disk).unwrap();
         let cfg = crate::config::Config { model, hard_disk: Some(disk.clone()), ..Default::default() };
         let mut m = super::ViewBoard::new(variant, &cfg).unwrap();
         m.run_for(4_000_000_000);
@@ -140,4 +144,18 @@ fn germ_boots_from_the_virtual_disk() {
         assert_eq!(super::host::decode_id(d.trailer().unwrap()), cfg.host_mac());
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+/// Each board runs its own disk's microcode: ViewBoard I's is the earlier
+/// revision.
+#[test]
+fn boards_use_their_own_installation_disk_files() {
+    let read = |v: super::Variant, n: &str| std::fs::read(v.rom_dir().join(n)).unwrap();
+    use super::Variant::*;
+    assert_ne!(read(One, "btymesa.mmc"), read(Two, "btymesa.mmc"));
+    assert_ne!(read(One, "btyinit.mmc"), read(Two, "btyinit.mmc"));
+    for n in ["btyinit.mmc", "btymesa.mmc", "btygerm.dat", "bootpage.dat"] {
+        assert_eq!(read(Two, n), read(Three, n), "{n}");
+    }
+    assert_eq!(read(One, "btygerm.dat"), read(Two, "btygerm.dat"));
 }

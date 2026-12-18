@@ -131,6 +131,9 @@ impl Board {
         b.busreg[2] = 0x60;
         b.busreg[4] = 0x60 + (MEMORY_BYTES >> 17) as u8;
         b.cp.run = false;
+        if let Some(p) = std::env::var("DUNNOCK_VB_PIT_PRESCALE").ok().and_then(|v| v.parse().ok()) {
+            b.cp.pit_prescale = p;
+        }
         b
     }
 

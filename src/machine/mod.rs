@@ -335,7 +335,7 @@ pub fn new_disk(model: Model, kind: &str, path: &std::path::Path, host_id: u64) 
         }
         Model::Dorado => dorado::devices::new_disk(kind, path),
         Model::Alto => alto::disk::new_disk(kind, path),
-        Model::ViewBoard1 | Model::ViewBoard2 | Model::ViewBoard3 => viewboard::new_disk(kind, path),
+        Model::ViewBoard1 | Model::ViewBoard2 | Model::ViewBoard3 => viewboard::new_disk(model.viewboard_variant().unwrap(), kind, path),
     }
 }
 

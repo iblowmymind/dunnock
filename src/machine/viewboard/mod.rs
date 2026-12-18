@@ -49,6 +49,16 @@ impl Variant {
         }
     }
 
+    /// The folder of the board's installation-disk files.
+    pub fn rom_dir(self) -> PathBuf {
+        let sub = match self {
+            Variant::One => "vb1",
+            Variant::Two => "vb2",
+            Variant::Three => "vb3",
+        };
+        crate::config::rom_dir().join("viewboard").join(sub)
+    }
+
     pub fn bus(self) -> Bus {
         if self == Variant::Three { Bus::Mca } else { Bus::Isa }
     }
@@ -77,7 +87,10 @@ pub fn display_for(variant: Variant, cfg: &Config) -> Display {
     }
 }
 
-/// The microcode and boot files of XGV-PC 3.2 (the same for every board).
+/// The microcode and boot files of XGV-PC 3.2, from each board's own
+/// installation disk: ViewBoard I's (300E11503) has an earlier BTYINIT and
+/// BTYMESA (1990-91) than the ViewBoard II and III disks (300E25161,
+/// 300E38310, 1991-09); the germ and the rest are the same on all three.
 struct Roms {
     btyinit: Vec<u8>,
     btymesa: Vec<u8>,
@@ -85,16 +98,16 @@ struct Roms {
 }
 
 impl Roms {
-    fn load() -> io::Result<Roms> {
-        let dir = crate::config::rom_dir().join("viewboard");
+    fn load(variant: Variant) -> io::Result<Roms> {
+        let dir = variant.rom_dir();
         let read = |n: &str| std::fs::read(dir.join(n)).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", dir.join(n).display())));
         Ok(Roms { btyinit: read("btyinit.mmc")?, btymesa: read("btymesa.mmc")?, germ: read("btygerm.dat")? })
     }
 }
 
 /// BOOTPAGE.DAT: the first pages of a new BTYDSK01.DSK.
-pub fn bootpage() -> io::Result<Vec<u8>> {
-    std::fs::read(crate::config::rom_dir().join("viewboard").join("bootpage.dat"))
+pub fn bootpage(variant: Variant) -> io::Result<Vec<u8>> {
+    std::fs::read(variant.rom_dir().join("bootpage.dat"))
 }
 
 pub struct ViewBoard {
@@ -150,7 +163,7 @@ impl ViewBoard {
             variant,
             board: Board::new(variant.bus(), id),
             host: Self::make_host(&hcfg, 0),
-            roms: Roms::load()?,
+            roms: Roms::load(variant)?,
             now: 0,
             debt: 0,
             clock_frac: 0,
@@ -386,13 +399,13 @@ pub fn disk_key(mb: u32) -> &'static str {
 
 /// Create a BTYDSK01.DSK of `kind` ("NNmb", or a bare number of megabytes)
 /// as INSTALL.EXE does.
-pub fn new_disk(kind: &str, path: &Path) -> Result<String, String> {
+pub fn new_disk(variant: Variant, kind: &str, path: &Path) -> Result<String, String> {
     let k = kind.trim().to_ascii_lowercase();
     let mb: u32 = k.trim_end_matches("mb").trim().parse().map_err(|_| format!("unknown ViewBoard disk size {kind} (20mb..999mb)"))?;
     if !(20..=999).contains(&mb) {
         return Err(format!("ViewBoard disks are 20 to 999 MB, not {mb}"));
     }
-    let bp = bootpage().map_err(|e| format!("bootpage.dat: {e}"))?;
+    let bp = bootpage(variant).map_err(|e| format!("bootpage.dat: {e}"))?;
     DiskFile::create(path, mb, &bp).map_err(|e| e.to_string())?;
     Ok(format!("{mb} MB XGV-PC virtual disk (BOOTPAGE installed; bound to the board on first use)"))
 }

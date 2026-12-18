@@ -1408,6 +1408,9 @@ impl Host {
         if !stop && Queue(ETH).current(b) != 0 {
             self.rx_posted = true;
         }
+        if self.trace {
+            eprintln!("  ether rx kick: head {:06x} stop {stop}", Queue(ETH).current(b));
+        }
         if stop {
             self.rx_posted = false;
             self.rx_ring.clear();
@@ -1439,6 +1442,9 @@ impl Host {
             self.rx_ring.push_back(f);
         }
         if !self.rx_posted || self.rx_ring.is_empty() {
+            if self.trace && !self.rx_ring.is_empty() && self.now % 1_000_000_000 < 300_000 {
+                eprintln!("  ether: {} frames waiting, receive not armed (head {:06x}, stop {})", self.rx_ring.len(), Queue(ETH).current(b), b.word(ETH + 0x14));
+            }
             return;
         }
         let q = Queue(ETH);
@@ -1457,7 +1463,17 @@ impl Host {
             let buf = read_lp(b, base);
             let cap = b.word(base + 2) as usize;
             let n = f.len().min(cap);
+            if self.trace {
+                eprintln!("  [{:.3}] ether rx {} bytes into IOCB {iocb:06x} (cap {cap}) next {:06x} {}", self.now as f64 / 1e9, f.len(), read_lp(b, base + 6), f[..f.len().min(56)].iter().map(|x| format!("{x:02x}")).collect::<String>());
+            }
             vwrite(b, buf, 0, &f[..n]);
+            if let Some(path) = std::env::var_os("DUNNOCK_VB_FRAMES") {
+                use std::io::Write as _;
+                if let Ok(mut out) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                    let back = vread(b, buf, 0, n).unwrap_or_default();
+                    let _ = writeln!(out, "{:.4} {} {}", self.now as f64 / 1e9, f.iter().map(|x| format!("{x:02x}")).collect::<String>(), if back == f[..n] { "ok" } else { "MISMATCH" });
+                }
+            }
             b.set_word(base + 3, n as u16);
             let missed = std::mem::take(&mut self.missed);
             b.set_word(ETH + 0x1b, b.word(ETH + 0x1b).wrapping_add(missed));
@@ -1485,6 +1501,9 @@ impl Host {
                 let buf = read_lp(b, base);
                 let len = b.word(base + 2) as usize;
                 if let Some(f) = vread(b, buf, 0, len) {
+                    if self.trace {
+                        eprintln!("  [{:.3}] ether tx {len} bytes", self.now as f64 / 1e9);
+                    }
                     self.link.send(&f);
                     self.frames_sent += 1;
                 }
