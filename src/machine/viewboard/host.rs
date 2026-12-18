@@ -77,6 +77,10 @@ mod cause {
 /// ETHDD filling it.
 const RX_TURNAROUND_NS: u64 = 200_000;
 
+/// bepagent sounds the beeper in DosBeep slices of this long, re-reading
+/// the frequency between slices.
+const BEEP_SLICE_NS: u64 = 80_000_000;
+
 /// The longest real time emulated time stands still for a network reply.
 const REPLY_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
 /// Emulated time without reply waits once `UNANSWERED_LIMIT` waits in a row
@@ -390,6 +394,8 @@ pub struct Host {
     pub frames_sent: u64,
     // beeper
     pub beep: Option<f64>,
+    /// The end of the current DosBeep slice.
+    beep_until: u64,
     // parallel
     printer: crate::serial::Link,
     printer_open: bool,
@@ -454,6 +460,7 @@ impl Host {
             ether_running: true,
             frames_sent: 0,
             beep: None,
+            beep_until: 0,
             printer,
             printer_open: false,
             fb: Framebuffer::new(w, h),
@@ -821,8 +828,12 @@ impl Host {
                 true
             }
             cause::BEEPER => {
+                // bepagent: DosBeep(w0, 80 ms) while w0 is not 0.
                 let f = b.word(BEP);
-                self.beep = (f != 0).then_some(f as f64);
+                if f != 0 && self.beep.is_none() {
+                    self.beep = Some(f as f64);
+                    self.beep_until = self.now + BEEP_SLICE_NS;
+                }
                 true
             }
             cause::MOUSE => {
@@ -879,9 +890,10 @@ impl Host {
                 b.set_word(PRC + 2, 0);
             }
         }
-        if self.beep.is_some() {
+        if self.beep.is_some() && self.now >= self.beep_until {
             let f = b.word(BEP);
             self.beep = (f != 0).then_some(f as f64);
+            self.beep_until = self.now + BEEP_SLICE_NS;
         }
         if self.mouse_dirty {
             self.mouse_dirty = false;
@@ -2013,7 +2025,11 @@ impl Host {
                         self.ink_black = b.word(self.cfg.display.dcb()) & 0xe000 != 0;
                         self.frame_dirty = true;
                     }
-                    _ => self.beep = Some(200.0),
+                    _ => {
+                        // DosBeep(200, 200).
+                        self.beep = Some(200.0);
+                        self.beep_until = self.now + 200_000_000;
+                    }
                 }
             }
             b.set_word(FIFO, (0xf406 + idx) as u16);
