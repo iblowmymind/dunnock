@@ -612,7 +612,7 @@ mod tests {
         let t = m.dev.trident.as_ref().unwrap();
         let kinds: Vec<_> = t.drives.iter().map(|d| d.pack.as_ref().map(|p| p.kind)).collect();
         assert_eq!(kinds, [Some(trident::TridentType::T80), None, Some(trident::TridentType::T300), None]);
-        assert!(m.cp.disk_spare_clicks);
+        assert!(m.cp.extended_round);
         assert!(!dir.join("rigid.rd").exists(), "the rigid disk is not attached");
         // A Trident pack given as the rigid disk is unit 0.
         let cfg = Config { model: crate::machine::Model::Dandelion, hard_disk: Some(dir.join("b.dsk")), ..Config::default() };
