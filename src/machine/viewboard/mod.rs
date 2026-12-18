@@ -134,7 +134,9 @@ struct HostConfigTemplate {
     ether: bool,
     printer: bool,
     tod: i64,
-    net: (String, [u8; 6]),
+    /// The machine's configuration, for its Ethernet attachment (a NetHub
+    /// or the local network services, rebuilt at each reset).
+    net: (std::sync::Arc<Config>, [u8; 6]),
     dce: String,
     rs232: Option<String>,
 }
@@ -155,7 +157,7 @@ impl ViewBoard {
             ether: cfg.net_interface != NetInterface::None,
             printer: !cfg.dce.trim().is_empty() && !cfg.dce.trim().eq_ignore_ascii_case("none"),
             tod: cfg.tod_seconds().map(|t| t as i64).unwrap_or(0),
-            net: (cfg.network_spec(), id),
+            net: (std::sync::Arc::new(cfg.clone()), id),
             dce: cfg.dce.clone(),
             rs232: (!rs232.is_empty() && !rs232.eq_ignore_ascii_case("none")).then(|| rs232.to_string()),
         };
@@ -187,7 +189,7 @@ impl ViewBoard {
             printer: t.printer,
             fifo_depth: 0x14,
         };
-        let link = crate::net::open_link(&t.net.0, t.net.1);
+        let link = crate::net::link_for(&t.net.0, t.net.1);
         let printer = crate::serial::Link::open(&t.dce).unwrap_or(crate::serial::Link::None);
         let serial = t.rs232.as_deref().map(|s| crate::serial::Link::open(s).unwrap_or(crate::serial::Link::None));
         Host::new(cfg, now, t.tod + (now / 1_000_000_000) as i64, link, printer, serial)

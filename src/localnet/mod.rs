@@ -6,7 +6,9 @@
 //! - **XNS boot** (Boot protocol SimpleRequest/SimpleData, packet type 9,
 //!   socket 10): the Ethernet ("6") boot, sending a boot file by its 48-bit
 //!   number in 512-byte pages, germs with their checksum word set as
-//!   BootSmash -c does;
+//!   BootSmash -c does; and its SPP variant (sppRequest), the file in SPP
+//!   data packets each pulled by the requester's acknowledgement, as the
+//!   XGV-PC (ViewBoard) germ asks for its boot file;
 //! - **Pup on the 10 Mb Ethernet**: Pup host numbers for the workstation
 //!   (XNS socket 9, as MiniEthernetDriverDLion asks, and 10 Mb Pup address
 //!   translation, Ethernet type 1001b); the Pup misc services (socket 4:
@@ -495,7 +497,7 @@ fn start_pup_services(
     }
 
     // Boot files.
-    let boot = Arc::new(Boot { files, store, busy: Mutex::new(Vec::new()) });
+    let boot = Arc::new(Boot { files, store, busy: Mutex::new(Vec::new()), spp: Mutex::new(HashMap::new()) });
 
     // Gateway information and misc services on every host.
     let time_clock = time_clock_offset;
@@ -791,6 +793,47 @@ struct Boot {
     files: Vec<BootFile>,
     store: Arc<store::FileStore>,
     busy: Mutex<Vec<([u8; 6], u64)>>,
+    /// SPP boot transfers in progress, by requester and its connection ID.
+    spp: Mutex<HashMap<([u8; 6], u16), SppBoot>>,
+}
+
+/// An SPP-variant boot transfer (BootServerPacket sppRequest, type 3): the
+/// file in 512-byte data packets numbered from 0, each sent when the
+/// requester's acknowledgement asks for it, then a close request.
+struct SppBoot {
+    name: String,
+    data: Vec<u8>,
+    /// Our connection ID.
+    mine: u16,
+    /// Pages sent so far: the next one to send.
+    sent: usize,
+}
+
+const SPP_SYSTEM: u8 = 0x80;
+const SPP_SEND_ACK: u8 = 0x40;
+const SST_CLOSE_REQUEST: u8 = 254;
+const SST_CLOSE_CONFIRM: u8 = 255;
+
+/// An SPP packet in reply to `req` (an IDP packet): to its source, from
+/// this server on the network and socket it was sent to.
+fn spp_reply(req: &[u8], cc: u8, sst: u8, ids: (u16, u16), seq: u16, ack: u16, data: &[u8]) -> Vec<u8> {
+    let mut pkt = vec![0u8; 42];
+    pkt[2..4].copy_from_slice(&((42 + data.len()) as u16).to_be_bytes());
+    pkt[5] = 5;
+    pkt[6..18].copy_from_slice(&req[18..30]);
+    pkt[18..22].copy_from_slice(&req[6..10]);
+    pkt[22..28].copy_from_slice(&SERVER_MAC);
+    pkt[28..30].copy_from_slice(&req[16..18]);
+    pkt[30] = cc;
+    pkt[31] = sst;
+    pkt[32..34].copy_from_slice(&ids.0.to_be_bytes());
+    pkt[34..36].copy_from_slice(&ids.1.to_be_bytes());
+    pkt[36..38].copy_from_slice(&seq.to_be_bytes());
+    pkt[38..40].copy_from_slice(&ack.to_be_bytes());
+    pkt.extend_from_slice(data);
+    let cs = xns_checksum(&pkt[2..]);
+    pkt[0..2].copy_from_slice(&cs.to_be_bytes());
+    pkt
 }
 
 impl Boot {
@@ -810,16 +853,32 @@ impl Boot {
     /// empty), from the socket the request went to.
     fn xns(self: &Arc<Self>, net: &Arc<PupNet>, f: &[u8]) {
         let idp = &f[14..];
+        if idp.len() >= 42 && idp[5] == 5 {
+            self.spp_packet(net, f);
+            return;
+        }
         if idp.len() < 38 || idp[5] != 9 {
             return;
         }
         let ln = (u16::from_be_bytes([idp[2], idp[3]]) as usize).min(idp.len());
         let payload = &idp[30..ln];
-        if payload.len() < 8 || u16::from_be_bytes([payload[0], payload[1]]) != 1 {
+        if payload.len() < 8 {
             return;
         }
         let bfn = payload[2..8].iter().fold(0u64, |a, &b| a << 8 | b as u64);
         let src_mac: [u8; 6] = f[6..12].try_into().unwrap();
+        match u16::from_be_bytes([payload[0], payload[1]]) {
+            1 => {}
+            3 if payload.len() >= 10 => {
+                let theirs = u16::from_be_bytes([payload[8], payload[9]]);
+                self.spp_request(net, f, bfn, theirs);
+                return;
+            }
+            t => {
+                net.log(format!("xns boot: request type {t} from {} not answered", hex(&src_mac)));
+                return;
+            }
+        }
         net.log(format!("xns boot: request for {bfn:012X} from {}", hex(&src_mac)));
         let Some((name, data)) = self.read(true, bfn) else {
             net.log("xns boot: no such boot file".into());
@@ -862,6 +921,73 @@ impl Boot {
             std::thread::sleep(Duration::from_secs(2));
             me.busy.lock().unwrap().retain(|x| *x != (src_mac, bfn));
         });
+    }
+
+    /// XNS Boot sppRequest (BootServerPacket type 3: file number, the
+    /// requester's connection ID): open the connection with a system
+    /// packet and send page 0 at once, as Dodo's BootResponder does; the
+    /// requester's acknowledgements then pull the following pages.
+    fn spp_request(self: &Arc<Self>, net: &Arc<PupNet>, f: &[u8], bfn: u64, theirs: u16) {
+        let idp = &f[14..];
+        let src_mac: [u8; 6] = f[6..12].try_into().unwrap();
+        net.log(format!("xns boot: SPP request for {bfn:012X} from {} connection {theirs:04X}", hex(&src_mac)));
+        let mut spp = self.spp.lock().unwrap();
+        // A repeated request (its first reply lost) starts over.
+        if !spp.contains_key(&(src_mac, theirs)) {
+            let Some((name, data)) = self.read(true, bfn) else {
+                net.log("xns boot: no such boot file".into());
+                return;
+            };
+            net.log(format!("xns boot: sending {name} ({} bytes) over SPP", data.len()));
+            let mine = (store::now_unix() as u16 ^ theirs).wrapping_mul(0x9e37) | 1;
+            spp.insert((src_mac, theirs), SppBoot { name, data, mine, sent: 0 });
+        }
+        let s = spp.get_mut(&(src_mac, theirs)).unwrap();
+        s.sent = 0;
+        let ids = (s.mine, theirs);
+        net.frame(src_mac, ET_XNS, &spp_reply(idp, SPP_SYSTEM, 0, ids, 0, 0, &[]));
+        let page = &s.data[..s.data.len().min(512)];
+        net.frame(src_mac, ET_XNS, &spp_reply(idp, SPP_SEND_ACK, 0, ids, 0, 0, page));
+        s.sent = 1;
+    }
+
+    /// An SPP packet of a boot transfer: an acknowledgement asks for the
+    /// page it names (the next one, or the last one again); past the end
+    /// of the file a close request follows, and a close request or
+    /// confirmation from the requester is confirmed and ends the transfer.
+    fn spp_packet(self: &Arc<Self>, net: &Arc<PupNet>, f: &[u8]) {
+        let idp = &f[14..];
+        let src_mac: [u8; 6] = f[6..12].try_into().unwrap();
+        let rd = |i: usize| u16::from_be_bytes([idp[i], idp[i + 1]]);
+        let (sst, theirs, mine, ack) = (idp[31], rd(32), rd(34), rd(38));
+        let mut spp = self.spp.lock().unwrap();
+        let Some(s) = spp.get_mut(&(src_mac, theirs)).filter(|s| s.mine == mine) else {
+            return;
+        };
+        let ids = (mine, theirs);
+        let pages = s.data.len().div_ceil(512);
+        match sst {
+            0 => {
+                // The page asked for: the next one, or the last one again.
+                let want = (ack as usize).min(s.sent);
+                let want = if want + 1 < s.sent { s.sent - 1 } else { want };
+                std::thread::sleep(Duration::from_millis(2));
+                let reply = if want < pages {
+                    let page = &s.data[want * 512..((want + 1) * 512).min(s.data.len())];
+                    s.sent = want + 1;
+                    spp_reply(idp, SPP_SEND_ACK, 0, ids, want as u16, 0, page)
+                } else {
+                    spp_reply(idp, 0, SST_CLOSE_REQUEST, ids, want as u16, 0, &[])
+                };
+                net.frame(src_mac, ET_XNS, &reply);
+            }
+            SST_CLOSE_REQUEST | SST_CLOSE_CONFIRM => {
+                net.frame(src_mac, ET_XNS, &spp_reply(idp, 0, SST_CLOSE_CONFIRM, ids, ack, 0, &[]));
+                net.log(format!("xns boot: sent {} over SPP", s.name));
+                spp.remove(&(src_mac, theirs));
+            }
+            _ => {}
+        }
     }
 
     /// Pup bootFileSend (244b, boot file number in the low half of the
@@ -967,6 +1093,91 @@ mod tests {
     }
 
     /// Name lookup and the time over the 10 Mb Ethernet, as Cedar asks.
+    /// The SPP variant of the XNS boot protocol, as the XGV-PC germ asks
+    /// for a boot file: a broadcast sppRequest opens the connection, each
+    /// acknowledgement pulls the next page (or the last one again), and a
+    /// close request ends the file.
+    #[test]
+    fn xns_boot_over_spp() {
+        use crate::net::PacketLink;
+        let dir = std::env::temp_dir().join(format!("dunnock-sppboot-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Test.boot");
+        let data: Vec<u8> = (0..1300u32).map(|i| (i * 7) as u8).collect();
+        std::fs::write(&path, &data).unwrap();
+        let bf = BootFile::parse(&format!("xns AA000E20 {}", path.display())).unwrap();
+        let s = services::Services { xns_boot: true, boot_files: vec![bf], ..Default::default() };
+        let me = [0, 0, 0xaa, 1, 2, 3];
+        let mut l = LocalLink::start(s, 0, me);
+        let idp = |dst: [u8; 6], ptype: u8, body: &[u8]| -> Vec<u8> {
+            let mut f = dst.to_vec();
+            f.extend_from_slice(&me);
+            f.extend_from_slice(&ET_XNS);
+            let mut p = vec![0u8; 30];
+            p[0..2].copy_from_slice(&[0xff, 0xff]);
+            p[2..4].copy_from_slice(&((30 + body.len()) as u16).to_be_bytes());
+            p[5] = ptype;
+            p[10..16].copy_from_slice(&dst);
+            p[16..18].copy_from_slice(&10u16.to_be_bytes());
+            p[22..28].copy_from_slice(&me);
+            p[28..30].copy_from_slice(&0x1234u16.to_be_bytes());
+            p.extend_from_slice(body);
+            f.extend(p);
+            f
+        };
+        let recv = |l: &mut LocalLink| -> Vec<u8> {
+            for _ in 0..200 {
+                if let Some(r) = l.poll() {
+                    return r[14..].to_vec();
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("no answer");
+        };
+        let rd = |p: &[u8], i: usize| u16::from_be_bytes([p[i], p[i + 1]]);
+        let check = |p: &[u8]| {
+            assert_eq!(xns_checksum(&p[2..rd(p, 2) as usize]), rd(p, 0));
+            assert_eq!(p[5], 5);
+            assert_eq!(&p[10..18], &[0, 0, 0xaa, 1, 2, 3, 0x12, 0x34]);
+            assert_eq!(&p[22..30], &[0, 0, 0xaa, 0, 0, 0x86, 0, 10]);
+        };
+        let req = [0u16, 3, 0, 0xAA00, 0x0E20, 0x4321, 0];
+        let req: Vec<u8> = req[1..].iter().flat_map(|w| w.to_be_bytes()).collect();
+        l.send(&idp([0xff; 6], 9, &req));
+        let open = recv(&mut l);
+        check(&open);
+        assert_eq!((open[30], open[31], rd(&open, 34), rd(&open, 36)), (SPP_SYSTEM, 0, 0x4321, 0));
+        let mine = rd(&open, 32);
+        let mut got = Vec::new();
+        let mut page = recv(&mut l);
+        let ack = |seq: u16| -> Vec<u8> {
+            let body: Vec<u8> = [0x8000u16, 0x4321, mine, 0, seq, 4].iter().flat_map(|w| w.to_be_bytes()).collect();
+            idp(SERVER_MAC, 5, &body)
+        };
+        for seq in 0..3u16 {
+            check(&page);
+            assert_eq!((page[30] & SPP_SEND_ACK, page[31], rd(&page, 36)), (SPP_SEND_ACK, 0, seq));
+            let body = page[42..rd(&page, 2) as usize].to_vec();
+            if seq == 1 {
+                // A lost page: acknowledging the last one again resends it.
+                l.send(&ack(seq));
+                let again = recv(&mut l);
+                assert_eq!((rd(&again, 36), &again[42..rd(&again, 2) as usize]), (seq, &body[..]));
+            }
+            got.extend(body);
+            l.send(&ack(seq + 1));
+            page = recv(&mut l);
+        }
+        assert_eq!(got, data);
+        check(&page);
+        assert_eq!((page[31], rd(&page, 36), rd(&page, 2)), (SST_CLOSE_REQUEST, 3, 42));
+        let mut close = ack(4);
+        close[14 + 31] = SST_CLOSE_CONFIRM;
+        l.send(&close);
+        assert_eq!(recv(&mut l)[31], SST_CLOSE_CONFIRM);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn names_and_time() {
         let s = services::Services { grapevine: true, client_name: "Workstation".into(), ..Default::default() };
