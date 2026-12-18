@@ -57,7 +57,7 @@ pub fn parse(line: &str) -> Option<Command> {
         "floppy" | "insert" if !arg.is_empty() => Command::Floppy(arg.to_string()),
         "eject" => Command::Eject,
         "type" => Command::Type(arg.replace("\\n", "\n")),
-        "tty" => Command::Tty(arg.replace("\\n", "\n")),
+        "tty" => Command::Tty(arg.replace("\\n", "\n").replace("\\r", "\r")),
         "key" if !arg.is_empty() => Command::Key(arg.to_string()),
         "keydown" if !arg.is_empty() => Command::KeyState(arg.to_string(), true),
         "keyup" if !arg.is_empty() => Command::KeyState(arg.to_string(), false),

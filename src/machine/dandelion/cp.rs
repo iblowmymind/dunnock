@@ -127,8 +127,10 @@ pub struct DlionCp {
     pub refresh_enabled: bool,
     /// Allow the LSEP print-server wakeup emulation.
     pub print_server: bool,
-    /// The Trident controller's disk task may also run in idle clicks.
-    pub disk_spare_clicks: bool,
+    /// The HSIO-LD (Trident) board's extended 10-click round: an even
+    /// 5-click round, then an odd one whose click 3 goes to the disk task
+    /// instead of the Ethernet (Hardware Reference 2.5.6.2).
+    pub extended_round: bool,
     printer_event: crate::sched::EventId,
     pub chan: IopChannel,
     /// Set whenever an IBDisp dispatches (for macro-level stepping/tracing).
@@ -186,7 +188,7 @@ impl DlionCp {
             printer_active: false,
             refresh_enabled: false,
             print_server: false,
-            disk_spare_clicks: false,
+            extended_round: false,
             printer_event: crate::sched::EventId::NONE,
             chan: IopChannel::default(),
             ib_dispatched: false,
@@ -684,13 +686,14 @@ impl DlionCp {
     }
 
     fn task_switch(&mut self, dev: &mut Devices) {
-        self.click = (self.click + 1) % 5;
+        self.click = (self.click + 1) % if self.extended_round { 10 } else { 5 };
         if self.exit_kernel || self.task != T_KERNEL {
             if self.exit_kernel {
                 dev.wake &= !(1 << T_KERNEL);
                 self.exit_kernel = false;
             }
-            let want = match self.click {
+            let want = match self.click % 5 {
+                3 if self.click == 8 => T_DISK,
                 0 | 3 => T_ETHER,
                 1 => T_DISK,
                 2 => T_IOP,
@@ -720,8 +723,6 @@ impl DlionCp {
             T_KERNEL
         } else if wake & (1 << want) != 0 {
             want
-        } else if self.disk_spare_clicks && wake & (1 << T_DISK) != 0 {
-            T_DISK
         } else {
             T_EMU
         };

@@ -62,8 +62,8 @@ const PATTERN: u16 = 0x6db6;
 const MAGIC: &[u8; 8] = b"DUNTRID1";
 
 /// One word time: the drive turns at 3600 rpm with 10080 words a track.
-/// The disk task's own click comes only every 2.06 us, so it also takes
-/// the clicks other tasks leave idle (see `Cp::disk_spare_clicks`).
+/// The HSIO-LD board's extended round gives the disk task three clicks in
+/// ten, a word every 1.37 us on average (see `Cp::extended_round`).
 pub const WORD_NS: u64 = 1653;
 /// Word times per sector: 30 sectors a track.
 const SECTOR_TICKS: u32 = 336;
