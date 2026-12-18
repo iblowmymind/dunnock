@@ -85,7 +85,7 @@ struct App {
     beeps: Arc<Mutex<Vec<Arc<AtomicU32>>>>,
     _audio: Option<cpal::Stream>,
     #[cfg(target_os = "macos")]
-    native_menu: Option<super::macmenu::NativeMenu>,
+    native_menu: Option<super::menu::NativeMenu>,
     /// The machine whose window was last in front (none: the manager's).
     #[cfg(target_os = "macos")]
     menu_target: Option<String>,
@@ -117,7 +117,7 @@ impl App {
             _audio: start_audio(beeps.clone()),
             beeps,
             #[cfg(target_os = "macos")]
-            native_menu: super::macmenu::NativeMenu::install(&cc.egui_ctx),
+            native_menu: super::menu::NativeMenu::install(&cc.egui_ctx),
             #[cfg(target_os = "macos")]
             menu_target: None,
             #[cfg(target_os = "macos")]
@@ -462,12 +462,12 @@ impl App {
         let running = session.is_some_and(|s| self.sessions[s].running);
         let mut chosen: Option<Tool> = None;
 
-        if !super::session::NATIVE_MENU {
+        if !super::menu::NATIVE_MENU {
             let state = self.menu_state(None);
             let mut picked = None;
-            egui::Panel::top("menu").show(root, |ui| picked = super::session::menu_bar(ui, &state));
+            egui::Panel::top("menu").show(root, |ui| picked = super::menu::menu_bar(ui, &state));
             if ctx.input(|i| i.focused) && self.ask.is_none() && self.new_machine.is_none() && !self.dialog.is_open() {
-                picked = picked.or_else(|| super::session::view_shortcut(&ctx, false));
+                picked = picked.or_else(|| super::menu::shortcut(&ctx, &state, false));
             }
             if let Some(a) = picked {
                 self.menu_action(&ctx, a, None);
@@ -853,7 +853,7 @@ impl eframe::App for App {
         self.handle_console(&ctx);
         #[cfg(target_os = "macos")]
         {
-            super::macmenu::edit_events(&ctx);
+            super::menu::edit_events(&ctx);
             if ctx.input(|i| i.viewport().focused.unwrap_or(false)) {
                 self.menu_target = None;
             }

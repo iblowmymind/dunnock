@@ -278,8 +278,7 @@ impl Settings {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
-        #[cfg(target_os = "macos")]
-        super::macmenu::edit_events(&ctx);
+        super::menu::edit_events(&ctx);
         let mut out = None;
         if ctx.input(|i| i.viewport().close_requested()) {
             out = Some(Outcome::Cancel);

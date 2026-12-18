@@ -6,7 +6,7 @@ use super::display::{STATUS_HEIGHT, WindowSizing};
 pub use super::display::Zoom;
 use super::settings::Page;
 use super::{style, widgets};
-use crate::config::{BootDevice, Config, DateTime, DisplaySettings};
+use crate::config::{Config, DateTime};
 use crate::frontend::console;
 use crate::input::{Key, MouseButton};
 use crate::machine::daybreak::sysconfig;
@@ -19,18 +19,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// On macOS the menu lives in the system menu bar.
-pub const NATIVE_MENU: bool = cfg!(target_os = "macos");
-
-/// The in-window menu bar's height (none where the menu is the system's).
-fn menu_bar_height(ctx: &egui::Context) -> f32 {
-    if NATIVE_MENU {
-        0.0
-    } else {
-        let style = ctx.global_style();
-        style.spacing.interact_size.y + egui::Frame::side_top_panel(&style).inner_margin.sum().y
-    }
-}
+pub use super::menu::{MenuAction, NATIVE_MENU};
+pub(crate) use super::menu::MenuState;
+use super::menu::menu_bar_height;
 
 /// The runner releases the machine between short slices. A fair lock lets
 /// input and display requests through without sleeping between slices.
@@ -241,49 +232,6 @@ pub(crate) fn trident_type(path: &Path) -> Option<machine::dandelion::trident::T
     let t = machine::dandelion::trident::image_type(path)?;
     known.insert(path.to_path_buf(), t);
     Some(t)
-}
-
-/// A menu command (from a machine window's menu bar or the macOS menu bar).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum MenuAction {
-    /// Start the machine, or bring its window up if it is on.
-    Start,
-    /// Pause or resume.
-    StartStop,
-    Reset,
-    PowerOff,
-    Boot(BootDevice),
-    FloppyLoad,
-    FloppyUnload,
-    FloppyWriteProtect,
-    DiskLoad,
-    DiskNew(&'static str),
-    DiskUnload,
-    PackLoad(PackDrive),
-    PackUnload(PackDrive),
-    Configuration,
-    /// The machine's settings, at the Storage page.
-    StorageSettings,
-    DisplaySettings,
-    FullScreen,
-    Zoom(Zoom),
-    Scale(u8),
-    FreeStretch,
-    PreserveAspect,
-    Linear(bool),
-    StatusBar,
-    Screenshot,
-    ShowManager,
-    NewMachine,
-    Exit,
-    Keyboard,
-    About,
-    ScanPlace,
-    ScanRemove,
-    Import,
-    Remove,
-    /// Open the serial console windows again.
-    Consoles,
 }
 
 /// What a session asks of the manager.
@@ -732,10 +680,9 @@ impl Session {
             (fullscreen, expanded)
         });
         self.fullscreen = fullscreen;
-        #[cfg(target_os = "macos")]
-        super::macmenu::edit_events(&ctx);
-        if self.focused && !NATIVE_MENU && self.confirm.is_none() && !self.dialog.is_open() {
-            if let Some(action) = view_shortcut(&ctx, self.captured) {
+        super::menu::edit_events(&ctx);
+        if self.focused && self.confirm.is_none() && !self.dialog.is_open() {
+            if let Some(action) = super::menu::shortcut(&ctx, &self.menu_state(), self.captured) {
                 self.act(&ctx, action);
             }
         }
@@ -1112,264 +1059,10 @@ impl Session {
     }
 
     fn menu_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        if let Some(a) = menu_bar(ui, &self.menu_state()) {
+        if let Some(a) = super::menu::menu_bar(ui, &self.menu_state()) {
             self.act(ctx, a);
         }
     }
-}
-
-/// What the menus show: the commands that apply, ticks, the media names.
-#[derive(Clone, PartialEq)]
-pub(crate) struct MenuState {
-    /// The machine the menus act on is on (its window's commands apply).
-    pub has_machine: bool,
-    /// There is a machine to act on (Start and Settings apply to it).
-    pub selected: bool,
-    pub running: bool,
-    pub model: Model,
-    pub boot: BootDevice,
-    pub floppy: Option<String>,
-    pub hard_disk: Option<String>,
-    /// The rigid disk is attached (not on an 8010 with Trident drives).
-    pub rigid_disk: bool,
-    /// Drives with removable packs beyond the rigid disk (see `PackDrive`).
-    pub pack_drives: Vec<PackRow>,
-    pub write_protect: bool,
-    pub fullscreen: bool,
-    pub display: DisplaySettings,
-    /// With an SPO fitted: the page on the scanner glass, if any.
-    pub scanner: Option<Option<String>>,
-    /// The machine has serial ports set to `console`.
-    pub consoles: bool,
-}
-
-impl MenuState {
-    /// No machine is on: the manager's commands, with the selected machine's
-    /// configuration shown in the disabled media rows.
-    pub fn idle(cfg: Option<&Config>) -> MenuState {
-        let mut state = MenuState {
-            has_machine: false,
-            selected: cfg.is_some(),
-            running: false,
-            model: cfg.map(|c| c.model).unwrap_or(Model::Dandelion),
-            boot: BootDevice::Default,
-            floppy: None,
-            hard_disk: None,
-            rigid_disk: true,
-            pack_drives: Vec::new(),
-            write_protect: false,
-            fullscreen: false,
-            display: DisplaySettings::default(),
-            scanner: None,
-            consoles: false,
-        };
-        if let Some(cfg) = cfg {
-            state.boot = cfg.boot;
-            state.floppy = cfg.floppy.as_ref().map(|p| file_name(p));
-            state.hard_disk = cfg.hard_disk.as_ref().map(|p| file_name(p));
-            state.rigid_disk = !cfg.uses_trident();
-            state.pack_drives = PackDrive::menu_rows(cfg);
-            state.write_protect = cfg.floppy_write_protect;
-            state.display = cfg.display;
-        }
-        state
-    }
-}
-
-pub(super) fn view_shortcut(ctx: &egui::Context, captured: bool) -> Option<MenuAction> {
-    use egui::{Key, Modifiers};
-    if captured {
-        return None;
-    }
-    ctx.input_mut(|i| {
-        for (mods, key, action) in [
-            (Modifiers::NONE, Key::F11, MenuAction::FullScreen),
-            (Modifiers::COMMAND, Key::Num0, MenuAction::Zoom(Zoom::Actual)),
-            (Modifiers::COMMAND, Key::Equals, MenuAction::Zoom(Zoom::In)),
-            (Modifiers::COMMAND, Key::Plus, MenuAction::Zoom(Zoom::In)),
-            (Modifiers::COMMAND, Key::Minus, MenuAction::Zoom(Zoom::Out)),
-            (Modifiers::COMMAND | Modifiers::SHIFT, Key::B, MenuAction::StatusBar),
-            (Modifiers::COMMAND | Modifiers::SHIFT, Key::M, MenuAction::ShowManager),
-            (Modifiers::COMMAND | Modifiers::SHIFT, Key::P, MenuAction::PowerOff),
-            (Modifiers::COMMAND | Modifiers::SHIFT, Key::S, MenuAction::Start),
-            (Modifiers::COMMAND | Modifiers::SHIFT, Key::R, MenuAction::Reset),
-            (Modifiers::COMMAND | Modifiers::SHIFT, Key::N, MenuAction::NewMachine),
-        ] {
-            if i.consume_key(mods, key) {
-                return Some(action);
-            }
-        }
-        None
-    })
-}
-
-/// Check marks shared with the native View menu.
-impl MenuState {
-    pub(crate) fn view_checks(&self) -> [(MenuAction, &'static str, bool); 5] {
-        let d = self.display;
-        [
-            (MenuAction::FreeStretch, "Free Stretch", d.free_stretch),
-            (MenuAction::PreserveAspect, "Preserve Aspect Ratio", d.preserve_aspect_ratio),
-            (MenuAction::Linear(false), "Nearest-Neighbour Filtering", !d.linear),
-            (MenuAction::Linear(true), "Linear Filtering", d.linear),
-            (MenuAction::StatusBar, "Status Bar", d.status_bar),
-        ]
-    }
-}
-
-/// The in-window menu bar, the same in the manager and in every machine's
-/// window (on macOS the system menu bar has the same menus instead).
-pub(crate) fn menu_bar(ui: &mut egui::Ui, st: &MenuState) -> Option<MenuAction> {
-    let chosen = std::cell::Cell::new(None);
-    let pick = |ui: &mut egui::Ui, text: &str, enabled: bool, a: MenuAction| {
-        let shortcut = match a {
-            MenuAction::Zoom(Zoom::Actual) => "Ctrl+0",
-            MenuAction::Zoom(Zoom::In) => "Ctrl+=",
-            MenuAction::Zoom(Zoom::Out) => "Ctrl+−",
-            MenuAction::ShowManager => "Ctrl+Shift+M",
-            MenuAction::PowerOff => "Ctrl+Shift+P",
-            MenuAction::Start => "Ctrl+Shift+S",
-            MenuAction::Reset => "Ctrl+Shift+R",
-            MenuAction::NewMachine => "Ctrl+Shift+N",
-            _ => "",
-        };
-        if ui.add_enabled(enabled, egui::Button::new(text).shortcut_text(shortcut)).clicked() {
-            chosen.set(Some(a));
-            ui.close();
-        }
-    };
-    let on = st.has_machine;
-    egui::MenuBar::new().ui(ui, |ui| {
-        ui.menu_button("File", |ui| {
-            ui.spacing_mut().item_spacing.y = 2.;
-            pick(ui, "New Machine…", true, MenuAction::NewMachine);
-            pick(ui, "Import Configuration…", true, MenuAction::Import);
-            ui.separator();
-            pick(ui, "Show Manager", true, MenuAction::ShowManager);
-            ui.separator();
-            pick(ui, "Quit Dunnock", true, MenuAction::Exit);
-        });
-        ui.menu_button("Machine", |ui| {
-            ui.spacing_mut().item_spacing.y = 2.;
-            pick(ui, if on { "Show" } else { "Start" }, st.selected, MenuAction::Start);
-            pick(ui, if on && !st.running { "Resume" } else { "Pause" }, on, MenuAction::StartStop);
-            pick(ui, "Reset", on, MenuAction::Reset);
-            pick(ui, "Power Off", on, MenuAction::PowerOff);
-            if st.selected && st.model.has_alternate_boot() {
-                ui.add_enabled_ui(on, |ui| {
-                    ui.menu_button("Alternate Boot", |ui| {
-                        for b in st.model.boot_devices() {
-                            if ui.radio(st.boot == b, st.model.boot_label(b)).clicked() {
-                                chosen.set(Some(MenuAction::Boot(b)));
-                                ui.close();
-                            }
-                        }
-                    });
-                });
-            }
-            ui.separator();
-            pick(ui, "Settings…", st.selected, MenuAction::Configuration);
-            pick(ui, "Remove…", st.selected && !on, MenuAction::Remove);
-        });
-        // each drive on a row, "unit: medium · drive"; a drive that takes 
-        // removable media has a submenu to change or eject it, unswappable ones
-        // are only shown.
-        ui.menu_button("Storage", |ui| {
-            ui.spacing_mut().item_spacing.y = 2.;
-            let name = |m: &Option<String>, none: &str| m.clone().unwrap_or_else(|| none.into());
-            if st.model.has_floppy() {
-                widgets::caption(ui, "Floppy drive");
-                ui.add_enabled_ui(on, |ui| {
-                    ui.menu_button(format!("    0: {} ({})", name(&st.floppy, "No disk"), st.model.floppy_kind()), |ui| {
-                        pick(ui, if st.floppy.is_some() { "Change Disk…" } else { "Insert Disk…" }, true, MenuAction::FloppyLoad);
-                        pick(ui, "Eject", st.floppy.is_some(), MenuAction::FloppyUnload);
-                        let mut wp = st.write_protect;
-                        if ui.checkbox(&mut wp, "Write Protect").changed() {
-                            chosen.set(Some(MenuAction::FloppyWriteProtect));
-                        }
-                    });
-                });
-                ui.separator();
-            }
-            if st.rigid_disk {
-                widgets::caption(ui, "Rigid disk");
-                let row = format!("    0: {} ({})", name(&st.hard_disk, if st.model.rigid_disk_removable() { "No pack" } else { "No image" }), st.model.rigid_disk_kind());
-                if st.model.rigid_disk_removable() {
-                    ui.add_enabled_ui(on, |ui| {
-                        ui.menu_button(row, |ui| {
-                            pick(ui, if st.hard_disk.is_some() { "Change Pack…" } else { "Insert Pack…" }, true, MenuAction::DiskLoad);
-                            pick(ui, "Eject", st.hard_disk.is_some(), MenuAction::DiskUnload);
-                        });
-                    });
-                } else {
-                    widgets::quiet(ui, row);
-                }
-            } else {
-                widgets::caption(ui, "Trident disks");
-            }
-            for row in &st.pack_drives {
-                let (drive, loaded) = (row.drive, row.image.is_some());
-                ui.add_enabled_ui(on, |ui| {
-                    ui.menu_button(row.text(), |ui| {
-                        pick(ui, if loaded { "Change Pack…" } else { "Insert Pack…" }, true, MenuAction::PackLoad(drive));
-                        pick(ui, "Eject", loaded, MenuAction::PackUnload(drive));
-                    });
-                });
-            }
-            if let Some(page) = &st.scanner {
-                ui.separator();
-                widgets::caption(ui, "Scanner");
-                widgets::quiet(ui, page.clone().unwrap_or_else(|| "No page on the glass".into()));
-                pick(ui, "Place Page…", true, MenuAction::ScanPlace);
-                pick(ui, "Remove Page", page.is_some(), MenuAction::ScanRemove);
-            }
-            ui.separator();
-            pick(ui, "Storage Settings…", st.selected, MenuAction::StorageSettings);
-        });
-        ui.menu_button("View", |ui| {
-            ui.spacing_mut().item_spacing.y = 2.;
-            let fixed = on && !st.display.free_stretch;
-            pick(ui, "Actual Size", fixed, MenuAction::Zoom(Zoom::Actual));
-            pick(ui, "Zoom In", fixed, MenuAction::Zoom(Zoom::In));
-            pick(ui, "Zoom Out", fixed, MenuAction::Zoom(Zoom::Out));
-            ui.add_enabled_ui(fixed, |ui| {
-                ui.menu_button("Scale", |ui| {
-                    for s in 1..=4 {
-                        if ui.radio(fixed && st.display.scale == f32::from(s), format!("{s}×")).clicked() {
-                            chosen.set(Some(MenuAction::Scale(s)));
-                            ui.close();
-                        }
-                    }
-                });
-            });
-            for (action, label, checked) in st.view_checks() {
-                if matches!(action, MenuAction::Linear(false) | MenuAction::StatusBar) {
-                    ui.separator();
-                }
-                let mut value = on && checked;
-                if ui.add_enabled(on, egui::Checkbox::new(&mut value, label)).clicked() {
-                    chosen.set(Some(action));
-                    ui.close();
-                }
-            }
-            ui.separator();
-            let label = if st.fullscreen { "Exit Full Screen" } else { "Enter Full Screen" };
-            if ui.add_enabled(on, egui::Button::new(label).shortcut_text("F11")).clicked() {
-                chosen.set(Some(MenuAction::FullScreen));
-                ui.close();
-            }
-            pick(ui, "Save Screenshot…", on, MenuAction::Screenshot);
-            pick(ui, "Serial Consoles", on && st.consoles, MenuAction::Consoles);
-            pick(ui, "Display Settings…", st.selected, MenuAction::DisplaySettings);
-        });
-        ui.menu_button("Help", |ui| {
-            ui.spacing_mut().item_spacing.y = 2.;
-            pick(ui, "Keyboard…", on, MenuAction::Keyboard);
-            ui.separator();
-            pick(ui, "About Dunnock", true, MenuAction::About);
-        });
-    });
-    chosen.get()
 }
 
 impl Drop for Session {

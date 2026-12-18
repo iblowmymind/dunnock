@@ -8,8 +8,8 @@ mod display;
 mod file_dialog;
 #[cfg(feature = "gui")]
 pub mod keyboard;
-#[cfg(all(feature = "gui", target_os = "macos"))]
-mod macmenu;
+#[cfg(feature = "gui")]
+mod menu;
 #[cfg(feature = "gui")]
 pub mod printdlg;
 #[cfg(feature = "gui")]
