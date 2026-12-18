@@ -243,7 +243,11 @@ pub(super) const CATEGORIES: &[Category] = &[
                 "These floppies are the 80/300MB (Trident) edition. Choose Trident disks in Storage with a new \
                 T-300 or T-80 in unit 0, set the Printer port to console and boot 130K35791.IMD from Floppy. \
                 At the console: Partition for Services, then Install System Software (insert 130K35801.IMD and \
-                130K35811.IMD when asked). Starting the installed system does not work yet.",
+                130K35811.IMD when asked). Set the clock to December 1997, eject the floppy and boot Rigid disk \
+                (it also boots the Trident). Answer N, 3, create the file system, choose 1,2,3 and give each group \
+                the password 8 7T78 M8YL LFEQ, enabling every option. Verified: Clearinghouse and Server Monitor \
+                services installed from 130P28103.IMD and running. Start System from the installer does not \
+                always reboot cleanly.",
             )
                 .media(&[
                     SERVICES_DISKS,

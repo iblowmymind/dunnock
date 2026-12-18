@@ -9,6 +9,7 @@ use super::memory::Memory;
 use super::Ev;
 use crate::sched::Scheduler;
 use crate::video::Framebuffer;
+use std::collections::VecDeque;
 
 pub struct Devices {
     pub sched: Scheduler<Ev>,
@@ -44,6 +45,10 @@ pub struct Devices {
     /// Printer-port output not yet shown on the console (headless runs).
     pub tty_echo: Vec<u8>,
     printer_next: u64,
+    /// Characters on their way in on the printer port's line: the USART gets
+    /// one per character time (9600 baud), and only once it has been read.
+    pub tty_in: VecDeque<u8>,
+    tty_rx_next: u64,
     pub rs232_next: u64,
     /// The option is fitted (only when a host link is configured; without
     /// it the ports read 0, as on an 8010 without the option).
@@ -91,6 +96,8 @@ impl Devices {
             printer: crate::serial::Link::None,
             tty_echo: Vec::new(),
             printer_next: 0,
+            tty_in: VecDeque::new(),
+            tty_rx_next: 0,
             rs232_next: 0,
             sio_fitted: false,
             lsep: Usart::unconnected(),
@@ -221,8 +228,13 @@ impl Devices {
             if self.tty_echo.len() < 1 << 16 {
                 self.tty_echo.extend_from_slice(&out);
             }
-            for b in self.printer.receive(1) {
+            let room = 16usize.saturating_sub(self.tty_in.len());
+            self.tty_in.extend(self.printer.receive(room.min(1)));
+        }
+        if self.tty.rx.is_empty() && now >= self.tty_rx_next {
+            if let Some(b) = self.tty_in.pop_front() {
                 self.tty.rx.push_back(b);
+                self.tty_rx_next = now + 1_000_000;
             }
         }
         if !self.sio_fitted {

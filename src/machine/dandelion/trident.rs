@@ -28,7 +28,9 @@
 //!   15 the selected drive answers.
 //! * KTest (in 6), also low true: the field error latches (0800 verify
 //!   error), masked by the IOCB's header, label and data masks; loading the
-//!   sequencer clears them.
+//!   sequencer clears them.  1000 is low while firmware is enabled (KCmd
+//!   0800): the boot PROM's phase 0 waits for it before telling the IOP the
+//!   boot data is in memory.
 //!
 //! The bits the microcode does not name were found by running the 8000
 //! Series Rigid Disk Diagnostics 8.0 (Large Capacity Disk Diagnostic,
@@ -361,6 +363,11 @@ const BUS_WRITE: u16 = 0x80;
 
 /// KTest error latches (bits read inverted).
 pub const KT_VERIFY: u16 = 0x0800;
+/// Firmware enable (KCmd 0800) is on.  The boot PROM's phase 0 starts the
+/// boot loader, then loops on this bit (rotated into its dispatch nibble)
+/// until the loader turns the firmware off (KCmd 0400) at the end of its
+/// read; only then does it tell the IOP the boot data is in memory.
+pub const KT_FIRMWARE: u16 = 0x1000;
 /// KStatus (low true): the selected drive's offset is active.
 const KS_OFFSET: u16 = 0x0020;
 /// KStatus (low true): the selected drive is busy (a seek in progress).
@@ -374,6 +381,8 @@ pub struct TridentController {
     tick: u32,
     /// Word times since power-on, for the trace.
     ticks: u64,
+    /// Scheduler time at the last word, for the trace.
+    now: u64,
     sector: usize,
     index_latch: bool,
     sector_latch: bool,
@@ -418,6 +427,7 @@ impl TridentController {
             kcmd: 0,
             tick: 0,
             ticks: 0,
+            now: 0,
             sector: 0,
             index_latch: false,
             sector_latch: false,
@@ -509,7 +519,7 @@ impl TridentController {
         let old = self.kctl;
         self.kctl = v;
         if self.log && v != old {
-            eprintln!("tri KCtl {v:04x} cmd {:04x} sec {} tick {} cyl {:?} t {:.3}ms", self.kcmd, self.sector, self.tick, self.selected().map(|u| (self.drives[u].cylinder, self.drives[u].head)), self.ticks as f64 * WORD_NS as f64 / 1e6);
+            eprintln!("tri KCtl {v:04x} cmd {:04x} sec {} tick {} cyl {:?} t {:.3}ms", self.kcmd, self.sector, self.tick, self.selected().map(|u| (self.drives[u].cylinder, self.drives[u].head)), self.now as f64 / 1e6);
         }
         // A non-zero low nibble loads the sequencer's function; a write with
         // none keeps it (the boot PROM loads F882, then waits with F840).
@@ -762,14 +772,19 @@ impl TridentController {
     }
 
     pub fn read_ktest(&self) -> u16 {
-        if self.log {
-            eprintln!("tri KTest -> {:04x}", !self.errors);
+        let mut v = !self.errors;
+        if self.kcmd & 0x0800 != 0 {
+            v &= !KT_FIRMWARE;
         }
-        !self.errors
+        if self.log {
+            eprintln!("tri KTest -> {v:04x}");
+        }
+        v
     }
 
     /// One word time has passed.
     pub fn word_tick(&mut self, now: u64, wake: &mut u8) {
+        self.now = now;
         for d in &mut self.drives {
             if let Some(t) = d.seek_until {
                 if now >= t {

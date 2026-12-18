@@ -86,8 +86,9 @@ Dunnock offers some new and exciting features:
 - Add the 8010 large-disk (Trident) controller with T-80 and T-300 drives; the Large Capacity Disk Diagnostic's Format Disk, Confidence Test and Physical Volume Scavenger pass on both
 - Add up to four Trident drives on the 8010: choose Rigid disk or Trident disks in Storage settings (`--trident N PATH` on the command line)
 - 8010 Trident timing follows the hardware: the large-disk board's extended 10-click round (three disk clicks in ten) and double-buffered data registers
-- Network Services 11.2 partitions a Trident disk and installs its system software from the TTY console; booting the installed system is not working yet
+- Network Services 11.2 installs on and boots from a Trident disk, run from the TTY console: the large-disk board reports firmware enable in KTest, which the boot PROM waits on
 - Bad Page Utility (log, display, rewrite) verified on the T-300
+- The 8010's printer-port TTY delivers typed input at the line's pace, one character per millisecond
 - Name the 8010's Q2040 the 42MB disk, as Xerox's service manual does
 - Add `console` serial links, shown in terminal windows (ported from VSEmu)
 - Add headless operation for the 8010
@@ -123,7 +124,7 @@ Dunnock offers some new and exciting features:
 - Dolphin RS-232 and printer support
 - Dorado diagnostics and Cedar 5.2 boot
 - 8010 finish serial and LSEP
-- 8010 Tempest drive support, and booting Services from a Trident disk
+- 8010 Tempest drive support
 - 6085 Tape drive support
 - 6085 finish SPO: scanning software to test with (none found yet) and the second part of the diagnostics scanner loopback
 

@@ -560,7 +560,7 @@ impl Machine for Dandelion {
     }
 
     fn tty_input(&mut self, bytes: &[u8]) {
-        self.dev.tty.rx.extend(bytes.iter().copied());
+        self.dev.tty_in.extend(bytes.iter().copied());
     }
 
     fn consoles(&self) -> Vec<(&'static str, std::sync::Arc<crate::serial::ConsolePipe>)> {
