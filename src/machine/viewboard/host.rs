@@ -2212,3 +2212,326 @@ enum Xfer {
     Write,
     Verify,
 }
+
+// ---------------------------------------------------------------------------
+// The serial, parallel and beeper agents, driven through board memory as
+// Pilot drives them.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::serial::Link;
+    use std::net::TcpStream;
+
+    const ID: [u8; 6] = [0, 0, 0xaa, 0x0f, 0x34, 0x12];
+    /// Virtual word addresses of test IOCBs and buffers.
+    const IOCB_A: Va = 0x2000;
+    const IOCB_B: Va = 0x2010;
+    const BUF_A: Va = 0x2100;
+    const BUF_B: Va = 0x2200;
+
+    fn host(serial: Option<Link>, printer: Link) -> (Board, Host) {
+        let cfg = HostConfig {
+            display: Display::Internal,
+            boot: Boot::Disk,
+            id: ID,
+            ether: false,
+            serial: serial.is_some(),
+            printer: !matches!(printer, Link::None),
+            fifo_depth: 0x14,
+            pc_drives: Default::default(),
+        };
+        let mut h = Host::new(cfg, 0, 0, Box::new(crate::net::NullLink), printer, serial);
+        let mut b = Board::new(Bus::Isa, ID);
+        h.build_map(&mut b);
+        h.build_ioregion(&mut b);
+        if h.serial.is_some() {
+            h.init_serial(&mut b);
+        }
+        Queue(PLL + 4).init(&mut b, 0x2000);
+        b.set_word(PLL, 0x1000);
+        b.set_word(PLL + 12, h.cfg.printer as u16);
+        b.set_word(BEP, 0);
+        b.set_word(BEP + 1, 0x4000);
+        (b, h)
+    }
+
+    /// A serial host with a TCP peer attached.
+    fn serial() -> (Board, Host, TcpStream) {
+        let l = Link::open("listen:0").unwrap();
+        let port = match &l {
+            Link::Listen { listener, .. } => listener.local_addr().unwrap().port(),
+            _ => unreachable!(),
+        };
+        let (b, h) = host(Some(l), Link::None);
+        let peer = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        peer.set_read_timeout(Some(std::time::Duration::from_millis(500))).unwrap();
+        (b, h, peer)
+    }
+
+    fn w(b: &mut Board, va: Va, i: u32, v: u16) {
+        let a = translate(b, va + i).unwrap();
+        b.set_word(a, v);
+    }
+
+    fn r(b: &Board, va: Va, i: u32) -> u16 {
+        b.word(translate(b, va + i).unwrap())
+    }
+
+    /// A serial IOCB: buffer, count, status byte's high half, link.
+    fn srl_iocb(b: &mut Board, at: Va, buf: Va, count: u16, next: Va) {
+        for (i, v) in [(0, buf as u16), (1, (buf >> 16) as u16), (2, count), (3, 0xeeee), (4, 0x5a00), (5, next as u16), (6, (next >> 16) as u16)] {
+            w(b, at, i, v);
+        }
+    }
+
+    fn command(b: &mut Board, h: &mut Host, cmd: u16) -> u16 {
+        b.set_word(SYS + 1, 0);
+        b.set_word(SRL + 0x21, cmd);
+        assert!(h.serve(b, cause::SERIAL_CMD));
+        b.word(SRL + 0x23)
+    }
+
+    /// Open the channel, set 9600 baud 8N1 asynchronous and start it.
+    fn open(b: &mut Board, h: &mut Host, timeout_ms: u16) {
+        b.set_word(SRL + 0x13, 0x0400);
+        b.set_word(SRL + 0x14, 0);
+        b.set_word(SRL + 0x19, 0x4000 | 12 << 8 | 3 << 5);
+        b.set_word(SRL + 0x1c, timeout_ms);
+        assert_eq!(command(b, h, 0x0080), 1);
+        assert_eq!(command(b, h, 0x0200), 1);
+    }
+
+    #[test]
+    fn serial_block_starts_as_tcallee_leaves_it() {
+        let (b, _h, _p) = serial();
+        let expect = [(0x10, 0x0801), (0x11, 0x1001), (0x12, 0x2001), (0x13, 0), (0x14, 1), (0x15, 1), (0x16, 1), (0x17, 1), (0x22, 0), (0x23, 0), (0x24, 0x004a)];
+        for (i, v) in expect {
+            assert_eq!(b.word(SRL + i), v, "w{i:x}");
+        }
+        assert_eq!((b.word(SRL + 6), b.word(SRL + 14)), (0x0001, 0x8000));
+        assert_eq!(read_lp(&b, IOR + 24), IOR_PAGE << 8 | 0xba);
+        // Not configured: no block in the IORegion header.
+        let (b, _) = host(None, Link::None);
+        assert_eq!(read_lp(&b, IOR + 24), 0);
+    }
+
+    #[test]
+    fn serial_commands_follow_srlwklst() {
+        let (mut b, mut h, _p) = serial();
+        // Closed channel: the command is ignored, only acknowledged.
+        b.set_word(SRL + 0x23, 0x77);
+        assert_eq!(command(&mut b, &mut h, 0x0800), 0x77);
+        assert_eq!(b.word(SRL + 0x17), 1);
+        assert_eq!(b.word(SYS + 1), 0);
+        b.set_word(SRL + 0x13, 0x0400);
+        b.set_word(SRL + 0x14, 0);
+        assert_eq!(command(&mut b, &mut h, 0x0800), 1);
+        assert_eq!(b.word(SRL + 0x17), 0);
+        assert_eq!(b.word(SYS + 1), 0x0400);
+        // getStatus: a connected peer raises DCD, CTS and DSR.
+        assert_eq!(b.word(SRL + 0x22), 0x1c00);
+        // Unknown bits fail, and the bits after them still run.
+        assert_eq!(command(&mut b, &mut h, 0x0001), 3);
+        assert_eq!(command(&mut b, &mut h, 0x0201), 1);
+        assert!(h.serial.as_ref().unwrap().started);
+        assert_eq!(command(&mut b, &mut h, 0x0400), 1);
+        assert!(!h.serial.as_ref().unwrap().started);
+        // setParameters: 134.5 baud (COM ports lack it) leaves the status.
+        b.set_word(SRL + 0x23, 0x55);
+        b.set_word(SRL + 0x19, 0x4000 | 3 << 8 | 3 << 5);
+        assert_eq!(command(&mut b, &mut h, 0x0080), 0x55);
+        // Nine data bits, five parities, two-and-a-half stop bits, a
+        // synchronous line, the SRLDD-only flag: bad parameters.
+        for (p, p2) in [(0x4000 | 12 << 8 | 4 << 5, 0), (0x4000 | 12 << 8 | 3 << 5 | 5 << 2, 0), (0x4000 | 12 << 8 | 3 << 5 | 2, 0), (12 << 8 | 3 << 5, 0), (0x4000 | 12 << 8 | 3 << 5, 0x8000)] {
+            b.set_word(SRL + 0x19, p);
+            b.set_word(SRL + 0x1b, p2);
+            assert_eq!(command(&mut b, &mut h, 0x0080), 2, "{p:04x} {p2:04x}");
+        }
+        b.set_word(SRL + 0x1b, 0);
+        b.set_word(SRL + 0x19, 0x4000 | 13 << 8 | 2 << 5 | 2 << 2 | 1);
+        b.set_word(SRL + 0x1c, 250);
+        assert_eq!(command(&mut b, &mut h, 0x0080), 1);
+        let s = h.serial.as_ref().unwrap();
+        assert!(s.async_line);
+        assert_eq!(s.rx_timeout, 260_000_000);
+    }
+
+    #[test]
+    fn serial_transmits_when_started() {
+        let (mut b, mut h, mut peer) = serial();
+        b.set_word(SRL + 0x13, 0x0400);
+        b.set_word(SRL + 0x14, 0);
+        srl_iocb(&mut b, IOCB_A, BUF_A, 5, IOCB_B);
+        srl_iocb(&mut b, IOCB_B, BUF_B, 3, 0);
+        assert!(vwrite(&mut b, BUF_A, 0, b"Hello").is_some());
+        assert!(vwrite(&mut b, BUF_B, 0, b"!\r\n").is_some());
+        write_lp(&mut b, SRL + 4, IOCB_A);
+        // Not started: the kick is ignored.
+        assert!(h.serve(&mut b, cause::SERIAL_TX));
+        assert_eq!(read_lp(&b, SRL + 4), IOCB_A);
+        open(&mut b, &mut h, 0);
+        b.set_word(SYS + 1, 0);
+        assert!(h.serve(&mut b, cause::SERIAL_TX));
+        assert_eq!(read_lp(&b, SRL + 4), 0);
+        assert_eq!((r(&b, IOCB_A, 3), r(&b, IOCB_A, 4)), (5, 0x5a01));
+        assert_eq!((r(&b, IOCB_B, 3), r(&b, IOCB_B, 4)), (3, 0x5a01));
+        assert_eq!(b.word(SRL + 0x16), 0);
+        assert_eq!(b.word(SYS + 1), 0x0400);
+        let mut got = [0u8; 8];
+        peer.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"Hello!\r\n");
+    }
+
+    #[test]
+    fn serial_receives_until_full_or_timeout() {
+        let (mut b, mut h, mut peer) = serial();
+        open(&mut b, &mut h, 100);
+        srl_iocb(&mut b, IOCB_A, BUF_A, 4, IOCB_B);
+        srl_iocb(&mut b, IOCB_B, BUF_B, 8, 0);
+        write_lp(&mut b, SRL + 12, IOCB_A);
+        peer.write_all(b"abcdef").unwrap();
+        peer.flush().unwrap();
+        b.set_word(SYS + 1, 0);
+        assert!(h.serve(&mut b, cause::SERIAL_RX));
+        assert_eq!(b.word(SRL + 0x15), 0);
+        let mut t = 0;
+        while read_lp(&b, SRL + 12) == IOCB_A && t < 1000 {
+            t += 1;
+            h.now = t * 1_000_000;
+            h.serial_poll(&mut b);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(vread(&b, BUF_A, 0, 4).unwrap(), b"abcd");
+        assert_eq!((r(&b, IOCB_A, 3), r(&b, IOCB_A, 4)), (4, 0x5a01));
+        assert_eq!(b.word(SYS + 1), 0x0400);
+        // The second IOCB gets "ef", then times out short: status 8.
+        let t0 = h.now;
+        while read_lp(&b, SRL + 12) == IOCB_B && h.now < t0 + 2_000_000_000 {
+            h.now += 10_000_000;
+            h.serial_poll(&mut b);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(vread(&b, BUF_B, 0, 2).unwrap(), b"ef");
+        assert_eq!((r(&b, IOCB_B, 3), r(&b, IOCB_B, 4)), (2, 0x5a08));
+        assert!(h.now - t0 >= 110_000_000);
+        // The list is empty: the pass ends.
+        h.serial_poll(&mut b);
+        assert_eq!(b.word(SRL + 0x15), 0);
+        assert!(!h.serial.as_ref().unwrap().rx_pass);
+        // With correspondent 4 a short read succeeds.
+        b.set_word(SRL + 0x1b, 4);
+        assert_eq!(command(&mut b, &mut h, 0x0080), 1);
+        srl_iocb(&mut b, IOCB_A, BUF_A, 4, 0);
+        write_lp(&mut b, SRL + 12, IOCB_A);
+        assert!(h.serve(&mut b, cause::SERIAL_RX));
+        for _ in 0..30 {
+            h.now += 10_000_000;
+            h.serial_poll(&mut b);
+        }
+        assert_eq!((r(&b, IOCB_A, 3), r(&b, IOCB_A, 4)), (0, 0x5a01));
+    }
+
+    #[test]
+    fn serial_aborts_complete_queued_iocbs() {
+        let (mut b, mut h, _p) = serial();
+        open(&mut b, &mut h, 0);
+        srl_iocb(&mut b, IOCB_A, BUF_A, 4, IOCB_B);
+        srl_iocb(&mut b, IOCB_B, BUF_B, 4, 0);
+        write_lp(&mut b, SRL + 12, IOCB_A);
+        assert!(h.serve(&mut b, cause::SERIAL_RX));
+        h.serial_poll(&mut b);
+        assert_eq!(b.word(SRL + 0x15), 0);
+        b.set_word(SRL + 0x23, 0);
+        assert_eq!(command(&mut b, &mut h, 0x8000), 1);
+        assert_eq!(read_lp(&b, SRL + 12), 0);
+        assert_eq!((r(&b, IOCB_A, 3), r(&b, IOCB_A, 4)), (0xeeee, 0x5a02));
+        assert_eq!((r(&b, IOCB_B, 3), r(&b, IOCB_B, 4)), (0xeeee, 0x5a02));
+        assert_eq!(b.word(SRL + 0x15), 0);
+        assert_eq!(b.word(SYS + 1), 0x0400);
+        // Transmit side: stopped, then aborted.
+        assert_eq!(command(&mut b, &mut h, 0x0400), 1);
+        srl_iocb(&mut b, IOCB_A, BUF_A, 4, 0);
+        write_lp(&mut b, SRL + 4, IOCB_A);
+        assert!(h.serve(&mut b, cause::SERIAL_TX));
+        assert_eq!(command(&mut b, &mut h, 0x4000), 1);
+        assert_eq!(read_lp(&b, SRL + 4), 0);
+        assert_eq!(r(&b, IOCB_A, 4), 0x5a02);
+    }
+
+    /// A parallel IOCB: buffer, count, kind, link, status.
+    fn pll_iocb(b: &mut Board, at: Va, buf: Va, count: u16, kind: u16, next: Va) {
+        for (i, v) in [(0, buf as u16), (1, (buf >> 16) as u16), (2, count), (5, kind), (6, next as u16), (7, (next >> 16) as u16), (8, 0)] {
+            w(b, at, i, v);
+        }
+    }
+
+    #[test]
+    fn parallel_prints_to_the_printer_port() {
+        let dir = std::env::temp_dir().join(format!("dunnock-vb-pll-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("lpt.out");
+        let _ = std::fs::remove_file(&out);
+        let (mut b, mut h) = host(None, Link::open(&format!("file:{}", out.display())).unwrap());
+        assert_eq!(b.word(PLL + 12), 1);
+        b.set_word(PLL + 1, 0x0200);
+        let c = IOCB_A + 0x40;
+        let ctl = BUF_A + 0x40;
+        // "o" opens the configured printer, data goes out, "c" closes.
+        pll_iocb(&mut b, IOCB_A, ctl, 1, 0, IOCB_B);
+        pll_iocb(&mut b, IOCB_B, BUF_A, 6, 1, c);
+        pll_iocb(&mut b, c, ctl + 1, 1, 0, 0);
+        vwrite(&mut b, ctl, 0, b"oc").unwrap();
+        vwrite(&mut b, BUF_A, 0, b"PRINT\x0c").unwrap();
+        write_lp(&mut b, PLL + 8, IOCB_A);
+        assert!(h.serve(&mut b, cause::PARALLEL));
+        assert_eq!(read_lp(&b, PLL + 8), 0);
+        assert_eq!([r(&b, IOCB_A, 8), r(&b, IOCB_B, 8), r(&b, c, 8)], [1, 1, 1]);
+        assert_eq!(b.word(SYS + 1), 0x0200);
+        assert_eq!(b.word(PLL + 3), 0);
+        // "o9" names no port.
+        vwrite(&mut b, ctl, 0, b"o9").unwrap();
+        pll_iocb(&mut b, IOCB_A, ctl, 2, 0, 0);
+        write_lp(&mut b, PLL + 8, IOCB_A);
+        assert!(h.serve(&mut b, cause::PARALLEL));
+        assert_eq!(r(&b, IOCB_A, 8), 2);
+        drop(h);
+        assert_eq!(std::fs::read(&out).unwrap(), b"PRINT\x0c");
+        // No printer configured: data fails.
+        let (mut b, mut h) = host(None, Link::None);
+        assert_eq!(b.word(PLL + 12), 0);
+        pll_iocb(&mut b, IOCB_A, BUF_A, 6, 1, 0);
+        write_lp(&mut b, PLL + 8, IOCB_A);
+        assert!(h.serve(&mut b, cause::PARALLEL));
+        assert_eq!(r(&b, IOCB_A, 8), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn beeper_sounds_in_dosbeep_slices() {
+        let (mut b, mut h) = host(None, Link::None);
+        assert_eq!((b.word(BEP), b.word(BEP + 1)), (0, 0x4000));
+        b.set_word(BEP, 1000);
+        assert!(h.serve(&mut b, cause::BEEPER));
+        assert_eq!(h.beep, Some(1000.0));
+        // Mesa silences it at once: the slice still sounds 80 ms.
+        b.set_word(BEP, 0);
+        h.now = 50_000_000;
+        h.tick(&mut b);
+        assert_eq!(h.beep, Some(1000.0));
+        h.now = 80_000_000;
+        h.tick(&mut b);
+        assert_eq!(h.beep, None);
+        // A changed pitch is taken at the next slice.
+        b.set_word(BEP, 440);
+        assert!(h.serve(&mut b, cause::BEEPER));
+        b.set_word(BEP, 880);
+        h.now = 160_000_000;
+        h.tick(&mut b);
+        assert_eq!(h.beep, Some(880.0));
+        b.set_word(BEP, 0);
+        h.now = 240_000_000;
+        h.tick(&mut b);
+        assert_eq!(h.beep, None);
+    }
+}
