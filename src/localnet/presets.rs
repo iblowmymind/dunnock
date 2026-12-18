@@ -290,8 +290,7 @@ mod tests {
     #[test]
     fn catalogue_has_unique_valid_numbers_for_each_model() {
         for model in Model::ALL {
-            // No network installation catalogue for the XGV-PC.
-            assert_eq!(for_model(model).count() > 0, !model.is_viewboard(), "{model:?}");
+            assert!(for_model(model).count() > 0, "{model:?}");
             for preset in for_model(model) {
                 let mut seen = std::collections::HashSet::new();
                 for row in preset.rows() {

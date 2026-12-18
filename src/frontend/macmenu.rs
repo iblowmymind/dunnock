@@ -302,9 +302,11 @@ impl NativeMenu {
             self.boot_menu_visible = show_boot;
         }
         self.boot_menu.set_enabled(m && show_boot);
+        let offered = s.model.boot_devices();
         for (b, c) in &self.boot {
             c.set_checked(m && *b == s.boot);
-            c.set_enabled(m && (s.model == Model::Dandelion || !b.dandelion_only()));
+            c.set_text(s.model.boot_label(*b));
+            c.set_enabled(m && offered.contains(b));
         }
         let fixed = m && !s.display.free_stretch;
         for entry in &self.zoom {

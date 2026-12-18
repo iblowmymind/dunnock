@@ -950,7 +950,7 @@ impl Session {
             MenuAction::Boot(b) => {
                 self.cfg.boot = b;
                 self.save_config();
-                self.note(format!("Alternate boot: {} (at the next reset)", b.label()));
+                self.note(format!("Alternate boot: {} (at the next reset)", self.cfg.model.boot_label(b)));
             }
             MenuAction::FloppyLoad => self.open(Pick::Floppy),
             MenuAction::FloppyUnload => {
@@ -1258,11 +1258,8 @@ pub(crate) fn menu_bar(ui: &mut egui::Ui, st: &MenuState) -> Option<MenuAction> 
             if st.selected && st.model.has_alternate_boot() {
                 ui.add_enabled_ui(on, |ui| {
                     ui.menu_button("Alternate Boot", |ui| {
-                        for b in BootDevice::ALL {
-                            if st.model != Model::Dandelion && b.dandelion_only() {
-                                continue;
-                            }
-                            if ui.radio(st.boot == b, b.label()).clicked() {
+                        for b in st.model.boot_devices() {
+                            if ui.radio(st.boot == b, st.model.boot_label(b)).clicked() {
                                 chosen.set(Some(MenuAction::Boot(b)));
                                 ui.close();
                             }

@@ -574,10 +574,14 @@ impl Settings {
     }
 
     fn viewboard_system(&mut self, ui: &mut egui::Ui) {
+        use crate::config::BootDevice;
         let vb1 = self.edit.model == Model::ViewBoard1;
         let key = "viewboard.display".to_string();
         let current = self.edit.options.get(&key).cloned().unwrap_or_default();
-        let mut choice = if current.trim().is_empty() { if vb1 { "19in".to_string() } else { "1024x768".to_string() } } else { current.clone() };
+        let valid = |c: &str| matches!(c, "640x480" | "800x600" | "1024x768") || (vb1 && c == "19in");
+        // A choice the board cannot show (the 19-inch display after
+        // switching from ViewBoard I) falls back to the board's default.
+        let mut choice = if valid(current.trim()) { current.trim().to_string() } else if vb1 { "19in".to_string() } else { "1024x768".to_string() };
         let label = |c: &str| match c {
             "19in" => "19-inch display (1152 × 864)".to_string(),
             s => format!("PC display, {}", s.replace('x', " × ")),
@@ -595,11 +599,33 @@ impl Settings {
                     });
                 });
             });
-            widgets::hint(ui, "The board has 4 MB of memory. ViewBoard III is the Micro Channel board.");
         });
         if choice != current {
             self.edit.options.insert(key, choice);
         }
+        // TCALLEE's command line: D (rigid disk, the default), F or E.
+        let boot_label = |b: BootDevice| match b {
+            BootDevice::Floppy => "Floppy (F)",
+            BootDevice::Ethernet => "Ethernet (E)",
+            _ => "Virtual disk (D)",
+        };
+        let mut boot = match self.edit.boot {
+            BootDevice::Floppy | BootDevice::FloppyDiagnostics => BootDevice::Floppy,
+            BootDevice::Ethernet | BootDevice::EthernetDiagnostics | BootDevice::AlternateEthernet => BootDevice::Ethernet,
+            _ => BootDevice::Default,
+        };
+        widgets::card(ui, "Boot", |ui| {
+            widgets::form(ui, "vbboot", |ui| {
+                widgets::row(ui, "Boot from", |ui| {
+                    egui::ComboBox::from_id_salt("vbbootdev").width(240.0).selected_text(boot_label(boot)).show_ui(ui, |ui| {
+                        for b in [BootDevice::Default, BootDevice::Floppy, BootDevice::Ethernet] {
+                            ui.selectable_value(&mut boot, b, boot_label(b));
+                        }
+                    });
+                });
+            });
+        });
+        self.edit.boot = boot;
     }
 
     fn dolphin_system(&mut self, ui: &mut egui::Ui) {

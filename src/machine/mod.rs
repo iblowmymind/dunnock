@@ -94,9 +94,33 @@ impl Model {
         matches!(self, Model::Dorado | Model::Alto)
     }
 
-    /// Whether the machine takes the 8010's alternate boot devices.
+    /// Whether the machine has an Alternate Boot menu: the 8010's boot
+    /// devices, or the device letter on a ViewBoard's TCALLEE command line.
     pub fn has_alternate_boot(self) -> bool {
-        matches!(self, Model::Dandelion)
+        matches!(self, Model::Dandelion) || self.is_viewboard()
+    }
+
+    /// The boot devices the Alternate Boot menu offers.
+    pub fn boot_devices(self) -> Vec<crate::config::BootDevice> {
+        use crate::config::BootDevice;
+        if self.is_viewboard() {
+            vec![BootDevice::Default, BootDevice::Floppy, BootDevice::Ethernet]
+        } else {
+            BootDevice::ALL.into_iter().filter(|b| self == Model::Dandelion || !b.dandelion_only()).collect()
+        }
+    }
+
+    /// A boot device as this machine's menus name it.
+    pub fn boot_label(self, b: crate::config::BootDevice) -> &'static str {
+        use crate::config::BootDevice;
+        if self.is_viewboard() {
+            return match b {
+                BootDevice::Floppy | BootDevice::FloppyDiagnostics => "Floppy (F)",
+                BootDevice::Ethernet | BootDevice::EthernetDiagnostics | BootDevice::AlternateEthernet => "Ethernet (E)",
+                _ => "Virtual disk (D)",
+            };
+        }
+        b.label()
     }
 
     /// Whether the machine has a four-digit maintenance panel to show.
@@ -362,9 +386,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn alternate_boot_is_only_on_the_8010() {
+    fn alternate_boot_is_on_the_8010_and_viewboards() {
         for model in Model::ALL {
-            assert_eq!(model.has_alternate_boot(), model == Model::Dandelion, "{model:?}");
+            assert_eq!(model.has_alternate_boot(), model == Model::Dandelion || model.is_viewboard(), "{model:?}");
         }
     }
 

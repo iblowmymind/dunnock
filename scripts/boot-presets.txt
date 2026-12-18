@@ -147,3 +147,12 @@ xns AA000920 <Boot>OthelloDuke.boot
 6085-II-diag Diagnostics (supply media)
 xns AA000900 <Boot>EtherInitialDuke.db
 xns AA000908 <Boot>DiagDuke.db
+
+viewboard1-installer XGV-PC Installer (supply media)
+xns AA000E20 <Boot>InstallerNSBounty.boot
+
+viewboard2-installer XGV-PC Installer (supply media)
+xns AA000E20 <Boot>InstallerNSBounty.boot
+
+viewboard3-installer XGV-PC Installer (supply media)
+xns AA000E20 <Boot>InstallerNSBounty.boot
