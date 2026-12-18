@@ -131,9 +131,9 @@ impl Board {
         b.busreg[2] = 0x60;
         b.busreg[4] = 0x60 + (MEMORY_BYTES >> 17) as u8;
         b.cp.run = false;
-        if let Some(p) = std::env::var("DUNNOCK_VB_PIT_PRESCALE").ok().and_then(|v| v.parse().ok()) {
-            b.cp.pit_prescale = p;
-        }
+        // Pilot's clock pulses: Bounty's RRIT reads counters 1 and 2 as one
+        // count and stops ("bug") if it ever runs backwards.
+        b.cp.set_pulse_clock(true);
         b
     }
 

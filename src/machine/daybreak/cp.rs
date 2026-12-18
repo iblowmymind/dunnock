@@ -155,6 +155,11 @@ struct MesaPit {
     write_msb: [bool; 3],
     latch: [Option<u16>; 3],
     read_msb: [bool; 3],
+    /// The ViewBoard's pulse clock: counters 1 and 2 read as one 32-bit
+    /// count of timer clocks, counter 1 complemented (the low half, which the
+    /// microcode complements back) and counter 2 the high half, so that the
+    /// microcode's RRIT rises steadily as Pilot needs.
+    pulses: Option<u32>,
 }
 
 impl MesaPit {
@@ -171,12 +176,16 @@ impl MesaPit {
             write_msb: [false; 3],
             latch: [None; 3],
             read_msb: [false; 3],
+            pulses: None,
         }
     }
 
     /// One 16 us clock; true when counter 0 reloads.
     fn tick(&mut self) -> bool {
         let mut interrupt = false;
+        if let Some(p) = self.pulses.as_mut() {
+            *p = p.wrapping_add(1);
+        }
         for n in 0..2 {
             if self.reload_next[n] {
                 self.reload_next[n] = false;
@@ -224,9 +233,18 @@ impl MesaPit {
         }
     }
 
+    /// What counter `n` reads now.
+    fn current(&self, n: usize) -> u16 {
+        match (self.pulses, n) {
+            (Some(p), 1) => !(p as u16),
+            (Some(p), 2) => (p >> 16) as u16,
+            _ => self.count[n] as u16,
+        }
+    }
+
     fn latch_count(&mut self, n: usize) {
         if self.latch[n].is_none() {
-            self.latch[n] = Some(self.count[n] as u16);
+            self.latch[n] = Some(self.current(n));
             self.read_msb[n] = false;
         }
     }
@@ -246,7 +264,7 @@ impl MesaPit {
 
     /// Each counter's latch holds until that counter has been read out.
     fn read(&mut self, n: usize) -> u16 {
-        let v = self.latch[n].unwrap_or(self.count[n] as u16);
+        let v = self.latch[n].unwrap_or_else(|| self.current(n));
         let b = if self.read_msb[n] { v >> 8 } else { v & 0xff };
         if self.read_msb[n] {
             self.latch[n] = None;
@@ -497,6 +515,12 @@ impl DaybreakCp {
 
     /// Advance the Mesa-bus 8254 by processor clocks (one per microcycle;
     /// the timer input is that clock / 128, 62.5 kHz on the 6085).
+    /// Make counters 1 and 2 the ViewBoard's 32-bit pulse clock (see
+    /// `MesaPit::pulses`).
+    pub fn set_pulse_clock(&mut self, on: bool) {
+        self.pit.pulses = on.then_some(0);
+    }
+
     pub fn advance_pit(&mut self, clocks: u32) {
         if let Some(n) = self.mint_pending {
             if n <= clocks {

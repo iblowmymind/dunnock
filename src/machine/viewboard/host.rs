@@ -2026,13 +2026,19 @@ impl Host {
                 let count = next(&mut idx) as u32;
                 self.copy_words(b, e as u32, count);
             } else if e == 0xff00 {
-                let w = next(&mut idx) as u32;
+                let w = (next(&mut idx) as u32).min(stride);
                 let h = next(&mut idx) as u32;
                 let start = next(&mut idx) as u32;
-                for line in 0..h {
+                // Only the lines that fall in the bitmap.
+                let lines = (self.vga.len() as u32).saturating_sub(start).div_ceil(stride.max(1));
+                for line in 0..h.min(lines) {
                     self.copy_words(b, start + line * stride, w);
                 }
             } else {
+                // DSP's consumer always steps one word past the entry's last
+                // word read (12:0368); a command has no arguments, so it
+                // takes the word after it (Pilot writes 1 there).
+                next(&mut idx);
                 match (e - base) >> 1 {
                     0 | 1 => self.load_cursor(b),
                     2 => {
