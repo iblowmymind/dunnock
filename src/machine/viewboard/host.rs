@@ -167,6 +167,8 @@ pub struct HostConfig {
     pub serial: bool,
     pub printer: bool,
     pub fifo_depth: u32,
+    /// Host folders served to PC File Access as the PC's drives.
+    pub pc_drives: super::bft::Drives,
 }
 
 /// The rigid disk: a PC file, BTYDSK01.DSK, 2 heads x 16 sectors per
@@ -245,7 +247,7 @@ pub fn decode_id(t: [u8; 6]) -> [u8; 6] {
 }
 
 /// A Mesa long pointer, as a virtual word address (0 = NIL).
-type Va = u32;
+pub(super) type Va = u32;
 
 /// One of the agents' work lists (seg73 / seg62): 8 words, the host's
 /// "current" pointer at +4, the lock bit at +6, an in-use flag at +7.
@@ -269,11 +271,11 @@ impl Queue {
     }
 }
 
-fn read_lp(b: &Board, a: u32) -> Va {
+pub(super) fn read_lp(b: &Board, a: u32) -> Va {
     ((b.word(a + 1) as u32 & 0xff) << 16) | b.word(a) as u32
 }
 
-fn write_lp(b: &mut Board, a: u32, va: Va) {
+pub(super) fn write_lp(b: &mut Board, a: u32, va: Va) {
     b.set_word(a, va as u16);
     b.set_word(a + 1, (va >> 16) as u16);
 }
@@ -294,7 +296,7 @@ pub fn translate(b: &Board, va: Va) -> Option<u32> {
 
 /// Read `n` bytes of Mesa virtual memory from byte offset `off` of the
 /// buffer at word `va` (bytes in Mesa order: high byte first).
-fn vread(b: &Board, va: Va, off: usize, n: usize) -> Option<Vec<u8>> {
+pub(super) fn vread(b: &Board, va: Va, off: usize, n: usize) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(n);
     for i in off..off + n {
         let a = translate(b, va + (i / 2) as u32)?;
@@ -304,7 +306,7 @@ fn vread(b: &Board, va: Va, off: usize, n: usize) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn vwrite(b: &mut Board, va: Va, off: usize, data: &[u8]) -> Option<()> {
+pub(super) fn vwrite(b: &mut Board, va: Va, off: usize, data: &[u8]) -> Option<()> {
     for (k, &d) in data.iter().enumerate() {
         let i = off + k;
         let a = translate(b, va + (i / 2) as u32)?;
@@ -389,6 +391,8 @@ pub struct Host {
     printer_open: bool,
     // serial
     serial: Option<Serial>,
+    // streams
+    streams: super::streams::Streams,
     // display
     pub fb: Framebuffer,
     /// Host-VGA image of the bitmap as DSP has copied it (0/1 per pixel).
@@ -404,6 +408,8 @@ pub struct Host {
     pub frame_dirty: bool,
     /// DUNNOCK_VB_TRACE: log the host's traffic with the board.
     trace: bool,
+    /// DUNNOCK_VB_DISKLOG: log every disk IOCB.
+    disk_log: bool,
 }
 
 impl Host {
@@ -412,6 +418,7 @@ impl Host {
         let station = cfg.id;
         Host {
             serial: serial.filter(|_| cfg.serial).map(|link| Serial { link, started: false, async_line: false, abort_rx: false, rx_fill: 0, rx_deadline: None, rx_pending: false }),
+            streams: super::streams::Streams::new(cfg.pc_drives.clone(), std::env::var_os("DUNNOCK_VB_TRACE").is_some()),
             cfg,
             state: State::Running,
             message: String::new(),
@@ -455,6 +462,7 @@ impl Host {
             shown_ink: None,
             frame_dirty: true,
             trace: std::env::var_os("DUNNOCK_VB_TRACE").is_some(),
+            disk_log: std::env::var_os("DUNNOCK_VB_DISKLOG").is_some(),
         }
     }
 
@@ -653,9 +661,7 @@ impl Host {
         if self.serial.is_some() {
             self.init_serial(b);
         }
-        b.set_word(STA + 5, 1);
-        b.set_word(STA + 6, 0x0401);
-        b.set_word(STA + 10, 0x0024);
+        self.streams.boot(b);
         self.dsp_init(b);
         // ord16: run Mesa.
         Self::start(b, true);
@@ -1310,9 +1316,9 @@ impl Host {
             if self.state != State::Running {
                 return true;
             }
-            if self.trace {
+            if self.trace || self.disk_log {
                 let w: Vec<String> = (0..24).map(|i| format!("{:04x}", b.word(base + i))).collect();
-                eprintln!("  disk IOCB {iocb:06x} cmd {cmd} -> status {status}: {}", w.join(" "));
+                eprintln!("  [{:.3}] disk IOCB {iocb:06x} cmd {cmd} -> status {status}: {}", self.now as f64 / 1e9, w.join(" "));
             }
             let next = read_lp(b, base + 22);
             write_lp(b, q.0 + 4, next);
@@ -1697,62 +1703,20 @@ impl Host {
     }
 
     // -----------------------------------------------------------------
-    // Streams agent: no PC programs use STREAMS.DLL here.
+    // Streams agent (see `streams`)
 
     fn streams_command(&mut self, b: &mut Board) -> bool {
-        if b.word(STA + 8) == 1 {
-            b.set_word(STA + 9, 1);
-            return true;
+        if self.streams.kick(b) {
+            let bits = b.word(STA + 7);
+            self.notify(b, bits);
         }
-        b.set_word(STA + 9, 0);
-        if b.word(STA + 5) != 0 {
-            return true;
-        }
-        let rec = read_lp(b, STA + 3);
-        let status = match b.word(STA + 2) {
-            // Connect to a PC stream: none is registered.
-            1 => 2,
-            2 => {
-                // Add a listener record at the head of the list.
-                let head = read_lp(b, STA);
-                if let Some(r) = translate(b, rec) {
-                    write_lp(b, r + 14, head);
-                    b.set_word(r + 1, 0);
-                    b.set_word(r + 16, 0);
-                    b.set_word(r + 17, 0);
-                    write_lp(b, STA, rec);
-                    1
-                } else {
-                    2
-                }
-            }
-            3 => {
-                // Unlink a record.
-                let mut prev: Option<u32> = None;
-                let mut cur = read_lp(b, STA);
-                let mut found = false;
-                while cur != 0 {
-                    let Some(r) = translate(b, cur) else { break };
-                    let next = read_lp(b, r + 14);
-                    if cur == rec {
-                        match prev {
-                            None => write_lp(b, STA, next),
-                            Some(p) => write_lp(b, p + 14, next),
-                        }
-                        found = true;
-                        break;
-                    }
-                    prev = Some(r);
-                    cur = next;
-                }
-                if found { 1 } else { 2 }
-            }
-            _ => 2,
-        };
-        b.set_word(STA + 5, status);
-        let bits = b.word(STA + 7);
-        self.notify(b, bits);
         true
+    }
+
+    /// The streams agent, for tests.
+    #[cfg(test)]
+    pub(super) fn streams(&mut self) -> &mut super::streams::Streams {
+        &mut self.streams
     }
 
     // -----------------------------------------------------------------

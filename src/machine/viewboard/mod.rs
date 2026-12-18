@@ -6,15 +6,20 @@
 //! ViewBoard III.  It has no I/O processor; the PC, running OS/2 and
 //! TCALLEE.EXE, does every device's work through shared memory.  Dunnock
 //! emulates the board at the register level (`board`) and re-implements
-//! the PC's side (`host`).
+//! the PC's side (`host`), including the PC programs GlobalView talks to
+//! over streams (`streams`): BFT, the file server behind PC File Access
+//! (`bft`), serving `viewboard.pc_folder` as drive C: (and
+//! `viewboard.pc_drive_X` as drive X:).
 //!
 //! * ViewBoard I: ISA, with its own 19-inch 1152 x 864 display (DSP19IN).
 //! * ViewBoard II: ISA, the display on the PC's VGA (DSPVGA).
 //! * ViewBoard III: Micro Channel (PS/2), the display on the PC's VGA.
 
+mod bft;
 pub mod board;
 pub mod host;
 pub mod keyboard;
+mod streams;
 #[cfg(test)]
 mod tests;
 
@@ -144,6 +149,7 @@ struct HostConfigTemplate {
     net: (std::sync::Arc<Config>, [u8; 6]),
     dce: String,
     rs232: Option<String>,
+    pc_drives: bft::Drives,
 }
 
 impl ViewBoard {
@@ -165,6 +171,7 @@ impl ViewBoard {
             net: (std::sync::Arc::new(cfg.clone()), id),
             dce: cfg.dce.clone(),
             rs232: (!rs232.is_empty() && !rs232.eq_ignore_ascii_case("none")).then(|| rs232.to_string()),
+            pc_drives: bft::Drives::from_options(|k| cfg.option(k).map(str::to_string)),
         };
         let mut m = ViewBoard {
             variant,
@@ -193,6 +200,7 @@ impl ViewBoard {
             serial: t.rs232.is_some(),
             printer: t.printer,
             fifo_depth: 0x14,
+            pc_drives: t.pc_drives.clone(),
         };
         let link = crate::net::link_for(&t.net.0, t.net.1);
         let printer = crate::serial::Link::open(&t.dce).unwrap_or(crate::serial::Link::None);
