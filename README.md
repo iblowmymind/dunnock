@@ -9,6 +9,7 @@ Dunnock is a multisystem emulator for some machines built by Xerox PARC in Rust.
 | 8010(/1108/1109) (Dandelion) | Working. Serial and LSEP incomplete. Tempest drives pending. |
 | 6085(/1186) (Daybreak) | Working. SPO pending. Tape drive pending. |
 | 6085-2 (Duke) | Working. SPO and PCX pending. Tape drive pending. |
+| XGV-PC ViewBoard I / II / III | Working: the network Installer, floppy installation and XWS 3.2 start. Serial, parallel and the 19-inch display's hardware cursor lightly tested. |
 | 1132 (Dorado) | Working. |
 | 1100 (Dolphin) | Working. RS-232 and printer pending. |
 | Alto (I/II XM) | Working. Tape drive and Spruce printer pending. |
@@ -74,6 +75,7 @@ Dunnock offers some new and exciting features:
 - Fixes for loading the Cedar microcode on the 8010
 - RS-232 serial support
 - 6085 and 6085-2
+- XGV-PC ViewBoard I, II (ISA) and III (Micro Channel), with the PC side (TCALLEE) re-implemented: virtual disk, floppies, Ethernet, keyboard, mouse, display, serial and parallel
 - Dorado and Dolphin
 - LPO printing and SPO scanning for 6085 for local laser printing to a 4045 and scanning from a 7650
 - PC Emulation board for 6085, featuring the 80186. Boots to DOS 3.10 with VP PC Emulation 2.0
@@ -92,6 +94,8 @@ Dunnock offers some new and exciting features:
 - Name the 8010's Q2040 the 42MB disk, as Xerox's service manual does
 - Add `console` serial links, shown in terminal windows (ported from VSEmu)
 - Add headless operation for the 8010
+- Add XGV-PC ViewBoard I, II and III, each with its own installation disk's microcode and germ
+- Network-boot the XGV-PC Installer from Dodo or the local network services (SPP boot); Machine ▸ Alternate Boot picks TCALLEE's D, F or E
 
 **v1.1.1 (12/16/2026)**
 - Add Leaf file service for Interpress file access (under Pup)
