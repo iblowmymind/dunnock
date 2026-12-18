@@ -73,6 +73,10 @@ mod cause {
     pub const DISPLAY: u32 = 15;
 }
 
+/// The PC's shortest turnaround between Mesa posting a receive buffer and
+/// ETHDD filling it.
+const RX_TURNAROUND_NS: u64 = 200_000;
+
 /// The MP-code font (TCALLEE DS:0D0Eh): 5x7 digits in bits 7-3.
 const DIGITS: [[u8; 8]; 10] = [
     [0x70, 0x88, 0x88, 0x88, 0x88, 0x88, 0x70, 0],
@@ -349,6 +353,8 @@ pub struct Host {
     missed: u16,
     /// When Mesa last transmitted, if the host may wait for the answer.
     awaiting: Option<u64>,
+    /// No frame goes into a freshly posted receive buffer before this time.
+    rx_ready_at: u64,
     ether_running: bool,
     pub frames_sent: u64,
     // beeper
@@ -398,6 +404,7 @@ impl Host {
             rx_posted: false,
             missed: 0,
             awaiting: None,
+            rx_ready_at: 0,
             ether_running: true,
             frames_sent: 0,
             beep: None,
@@ -1416,6 +1423,9 @@ impl Host {
         }
         if !stop && Queue(ETH).current(b) != 0 {
             self.rx_posted = true;
+            // ETHDD's receive thread answers a kick no sooner than the PC
+            // can switch to it; Mesa is still finishing with the queue.
+            self.rx_ready_at = self.now + RX_TURNAROUND_NS;
         }
         if self.trace {
             eprintln!("  ether rx kick: head {:06x} stop {stop}", Queue(ETH).current(b));
@@ -1458,7 +1468,7 @@ impl Host {
     /// germ abandons a boot when a reply takes much longer than that; the
     /// emulated network answers only when the host gets to it.  So after
     /// Mesa transmits with a receive buffer posted, the host waits (in real
-    /// time, emulated time standing still) for the answer, up to 50 ms.
+    /// time, emulated time standing still) for the answer, up to 300 ms.
     pub fn await_reply(&mut self) {
         let Some(sent) = self.awaiting else { return };
         if !self.cfg.ether || !self.rx_ring.is_empty() || self.now.saturating_sub(sent) > 20_000_000 {
@@ -1470,7 +1480,7 @@ impl Host {
             return;
         }
         self.awaiting = None;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
         while std::time::Instant::now() < deadline {
             if self.pull_frames() {
                 return;
@@ -1484,7 +1494,7 @@ impl Host {
             return;
         }
         self.pull_frames();
-        if !self.rx_posted || self.rx_ring.is_empty() {
+        if !self.rx_posted || self.rx_ring.is_empty() || self.now < self.rx_ready_at {
             if self.trace && !self.rx_ring.is_empty() && self.now % 1_000_000_000 < 300_000 {
                 eprintln!("  ether: {} frames waiting, receive not armed (head {:06x}, stop {})", self.rx_ring.len(), Queue(ETH).current(b), b.word(ETH + 0x14));
             }
