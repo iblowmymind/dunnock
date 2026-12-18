@@ -10,6 +10,7 @@ mod daybreak;
 mod dolphin;
 mod dorado;
 mod duke;
+mod viewboard;
 
 struct Category {
     title: &'static str,
@@ -67,6 +68,7 @@ fn categories(model: Model) -> &'static [Category] {
         Model::Duke => duke::CATEGORIES,
         Model::Dolphin => dolphin::CATEGORIES,
         Model::Dorado => dorado::CATEGORIES,
+        Model::ViewBoard1 | Model::ViewBoard2 | Model::ViewBoard3 => viewboard::CATEGORIES,
     }
 }
 

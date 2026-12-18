@@ -17,7 +17,8 @@ With no arguments, the machine manager is opened.
   -config FILE         a configuration file outside the manager
   -start               start the machine as soon as the window opens
   --list-machines      list the library's machines and exit
-  --type M             system type: 8010 (default), 6085, 6085-II, 1100, 1132, alto
+  --type M             system type: 8010 (default), 6085, 6085-II, 1100, 1132, alto,
+                       viewboard1, viewboard2, viewboard3 (XGV-PC)
   --set alto.system_type=AltoI|OneKRom|TwoKRom|ThreeKRam (default ThreeKRam)
   --hd PATH            rigid disk image (on the 8010, a Trident pack is Trident unit 0)
   --floppy PATH        floppy image (.imd or .dmk)

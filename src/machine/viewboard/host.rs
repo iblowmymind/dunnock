@@ -1,0 +1,1948 @@
+//! The XGV-PC host side, re-implemented: what TCALLEE.EXE (with BDD.SYS,
+//! ETHDD.SYS and the DSP*.EXE display programs) does for the ViewBoard
+//! under OS/2.
+//!
+//! TCALLEE prepares board memory (the page map, the IORegion with its
+//! agent blocks, the germ and its boot request), loads and runs BTYINIT,
+//! loads BTYMESA and starts the processor; thereafter each "agent" serves
+//! one device to Mesa through a block in the IORegion.  Mesa asks for
+//! service by setting cause bits in the system block and interrupting the
+//! PC (`SetMPIntIOP`); the host answers by ORing Mesa's chosen bits into
+//! the system block's notify word and ringing the doorbell (the processor's
+//! Mesa interrupt).  Memory words are big-endian Mesa words throughout;
+//! offsets below are Mesa word offsets.
+//!
+//! Everything here follows XGV-PC 3.2's TCALLEE (ISA and MCA builds, which
+//! differ only in how they reach the board's registers).
+
+use super::board::{Board, Bus, MEMORY_PAGES};
+use crate::media::floppy::{FloppyImage, Mode, Track};
+use crate::video::Framebuffer;
+use std::collections::VecDeque;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::PathBuf;
+
+// ---------------------------------------------------------------------------
+// Board memory layout
+
+/// Real page of the IORegion (virtual page 0FEh).
+pub const IOR_PAGE: u32 = 0xfe;
+pub const IOR: u32 = IOR_PAGE * 256;
+/// Agent blocks, as word offsets in the IORegion.
+pub const PRC: u32 = IOR + 0x22;
+pub const SYS: u32 = IOR + 0x25;
+pub const FPY: u32 = IOR + 0x36;
+pub const DSK: u32 = IOR + 0x66;
+pub const KBD: u32 = IOR + 0x77;
+pub const MOU: u32 = IOR + 0x7e;
+pub const ETH: u32 = IOR + 0x83;
+pub const BEP: u32 = IOR + 0xa0;
+pub const PLL: u32 = IOR + 0xa2;
+pub const STA: u32 = IOR + 0xaf;
+pub const SRL: u32 = IOR + 0xba;
+pub const TTY: u32 = IOR + 0xdf;
+/// The page map: one word per virtual page from real page 400h (the
+/// processor's `MAPA` default).
+pub const MAP: u32 = 0x400 * 256;
+/// Virtual pages of map (cfg 860h): 100h pages of map = 64K virtual pages.
+pub const MAP_PAGES: u32 = 0x100;
+/// Memory size in 128 KB units.
+const UNITS: u32 = (MEMORY_PAGES / 256) as u32;
+/// The display's dirty-region FIFO descriptor (host-VGA display).
+pub const FIFO: u32 = 0xf400;
+
+/// Mesa->host cause bits (slot = index*8 + log2(mask) of each agent's
+/// descriptor; bit n%16 of system-block word 2+n/16).
+mod cause {
+    pub const DISK: u32 = 0;
+    pub const FLOPPY: u32 = 1;
+    pub const ETHER_RX: u32 = 2;
+    pub const ETHER_TX: u32 = 3;
+    pub const PARALLEL: u32 = 4;
+    pub const MP: u32 = 5;
+    pub const BEEPER: u32 = 6;
+    pub const MOUSE: u32 = 7;
+    pub const SET_TIME: u32 = 8;
+    pub const SHUTDOWN: u32 = 9;
+    pub const STREAMS: u32 = 10;
+    pub const SERIAL_RX: u32 = 11;
+    pub const SERIAL_TX: u32 = 12;
+    pub const SERIAL_CMD: u32 = 13;
+    pub const TTY: u32 = 14;
+    pub const DISPLAY: u32 = 15;
+}
+
+/// The MP-code font (TCALLEE DS:0D0Eh): 5x7 digits in bits 7-3.
+const DIGITS: [[u8; 8]; 10] = [
+    [0x70, 0x88, 0x88, 0x88, 0x88, 0x88, 0x70, 0],
+    [0x20, 0x60, 0xa0, 0x20, 0x20, 0x20, 0xf8, 0],
+    [0x70, 0x88, 0x10, 0x20, 0x40, 0x80, 0xf8, 0],
+    [0x70, 0x88, 0x08, 0x30, 0x08, 0x88, 0x70, 0],
+    [0x90, 0x90, 0x90, 0xf8, 0x10, 0x10, 0x10, 0],
+    [0xf8, 0x80, 0x80, 0x70, 0x08, 0x88, 0x70, 0],
+    [0x70, 0x88, 0x80, 0xf0, 0x88, 0x88, 0x70, 0],
+    [0xf8, 0x08, 0x10, 0x20, 0x40, 0x40, 0x40, 0],
+    [0x70, 0x88, 0x88, 0x70, 0x88, 0x88, 0x70, 0],
+    [0x70, 0x88, 0x88, 0x78, 0x08, 0x88, 0x70, 0],
+];
+
+/// Where the display goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Display {
+    /// The ViewBoard's own 19-inch display (ViewBoard I; DSP19IN):
+    /// 1152 x 864, scanned by the board from real word 0.
+    Internal,
+    /// The PC's VGA, refreshed by a DSP program from the dirty-region FIFO.
+    Vga { width: u16, height: u16 },
+}
+
+impl Display {
+    pub fn size(self) -> (usize, usize) {
+        match self {
+            Display::Internal => (1152, 864),
+            Display::Vga { width, height } => (width as usize, height as usize),
+        }
+    }
+
+    /// Bitmap pages (seg12: (w*h >> 12) + 1; the 19-inch display has F4h).
+    pub fn pages(self) -> u32 {
+        match self {
+            Display::Internal => 0xf4,
+            Display::Vga { width, height } => ((width as u32 * height as u32) >> 12) + 1,
+        }
+    }
+
+    /// Real word address of the display control block.
+    pub fn dcb(self) -> u32 {
+        match self {
+            Display::Internal => 0xff * 256,
+            Display::Vga { .. } => self.pages() * 256 + 8,
+        }
+    }
+}
+
+/// Boot device letter on TCALLEE's command line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Boot {
+    Floppy,
+    Disk,
+    Ether,
+    Other,
+}
+
+/// What the host is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Running,
+    /// Mesa asked to power off (cause 9); TCALLEE has exited.
+    Shutdown,
+    /// TCALLEE stopped with a fatal error.
+    Failed,
+}
+
+pub struct HostConfig {
+    pub display: Display,
+    pub boot: Boot,
+    pub id: [u8; 6],
+    pub ether: bool,
+    pub serial: bool,
+    pub printer: bool,
+    pub fifo_depth: u32,
+}
+
+/// The rigid disk: a PC file, BTYDSK01.DSK, 2 heads x 16 sectors per
+/// cylinder of 512 bytes, ending with the board's 6-byte processor ID.
+pub struct DiskFile {
+    pub path: PathBuf,
+    file: File,
+    pub cylinders: u32,
+}
+
+impl DiskFile {
+    pub fn open(path: &std::path::Path) -> std::io::Result<DiskFile> {
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+        let len = file.metadata()?.len();
+        Ok(DiskFile { path: path.to_path_buf(), file, cylinders: (len >> 14) as u32 })
+    }
+
+    /// The last six bytes: the encoded processor ID of the board the disk
+    /// belongs to; all zeros until TCALLEE first runs with it.
+    pub fn trailer(&mut self) -> std::io::Result<[u8; 6]> {
+        let mut id = [0u8; 6];
+        self.file.seek(SeekFrom::End(-6))?;
+        self.file.read_exact(&mut id)?;
+        Ok(id)
+    }
+
+    /// TCALLEE's check (20:008C): bind a new disk to this board, refuse a
+    /// disk bound to another.
+    pub fn bind(&mut self, id: [u8; 6]) -> Result<(), String> {
+        let t = self.trailer().map_err(|e| e.to_string())?;
+        if t == [0; 6] {
+            self.file.seek(SeekFrom::End(-6)).and_then(|_| self.file.write_all(&encode_id(id))).map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        if decode_id(t) != id {
+            return Err(format!("{} belongs to another ViewBoard (processor ID {})", self.path.display(), decode_id(t).iter().map(|b| format!("{b:02X}")).collect::<String>()));
+        }
+        Ok(())
+    }
+
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        self.file.seek(SeekFrom::Start(lba * 512))?;
+        self.file.read_exact(buf)
+    }
+
+    fn write(&mut self, lba: u64, buf: &[u8]) -> std::io::Result<()> {
+        self.file.seek(SeekFrom::Start(lba * 512))?;
+        self.file.write_all(buf)
+    }
+
+    /// Make a new disk file as INSTALL.EXE does: BOOTPAGE.DAT at the start,
+    /// MB megabytes in all, then a six-byte trailer of zeros (TCALLEE binds
+    /// the disk to the board on its first run).
+    pub fn create(path: &std::path::Path, megabytes: u32, bootpage: &[u8]) -> std::io::Result<()> {
+        let len = megabytes as u64 * 1024 * 1024;
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+        f.set_len(len + 6)?;
+        f.write_all(bootpage)?;
+        Ok(())
+    }
+}
+
+/// The nibble substitution of TCALLEE's trailer codec (17:0000).
+const NIBBLE: [u8; 16] = [6, 1, 0xb, 4, 0, 8, 2, 3, 0xa, 7, 9, 0xe, 0xd, 0xf, 0xc, 5];
+
+/// Encode a processor ID for the disk trailer (17:0108).
+pub fn encode_id(id: [u8; 6]) -> [u8; 6] {
+    let d = id.map(|b| NIBBLE[(b >> 4) as usize] << 4 | NIBBLE[(b & 15) as usize]);
+    [d[1], !d[3], d[5], !d[4], d[2], !d[0]]
+}
+
+pub fn decode_id(t: [u8; 6]) -> [u8; 6] {
+    let d = [!t[5], t[0], t[4], !t[1], !t[3], t[2]];
+    let inv = |n: u8| NIBBLE.iter().position(|&x| x == n).unwrap() as u8;
+    d.map(|b| inv(b >> 4) << 4 | inv(b & 15))
+}
+
+/// A Mesa long pointer, as a virtual word address (0 = NIL).
+type Va = u32;
+
+/// One of the agents' work lists (seg73 / seg62): 8 words, the host's
+/// "current" pointer at +4, the lock bit at +6, an in-use flag at +7.
+#[derive(Clone, Copy)]
+struct Queue(u32);
+
+impl Queue {
+    fn init(self, b: &mut Board, lock: u16) {
+        for i in 0..8 {
+            b.set_word(self.0 + i, 0);
+        }
+        b.set_word(self.0 + 6, lock);
+    }
+
+    fn lock_mask(self, b: &Board) -> u16 {
+        b.word(self.0 + 6)
+    }
+
+    fn current(self, b: &Board) -> Va {
+        read_lp(b, self.0 + 4)
+    }
+}
+
+fn read_lp(b: &Board, a: u32) -> Va {
+    ((b.word(a + 1) as u32 & 0xff) << 16) | b.word(a) as u32
+}
+
+fn write_lp(b: &mut Board, a: u32, va: Va) {
+    b.set_word(a, va as u16);
+    b.set_word(a + 1, (va >> 16) as u16);
+}
+
+/// The real word address of virtual word `va`, through the page map.
+pub fn translate(b: &Board, va: Va) -> Option<u32> {
+    let vp = va >> 8;
+    if vp >= MAP_PAGES * 256 {
+        return None;
+    }
+    let e = b.word(MAP + vp);
+    if e & 0xe0 == 0x60 {
+        return None;
+    }
+    let rp = ((e as u32 & 0x1f) << 8) | (e as u32 >> 8);
+    Some(rp * 256 + (va & 0xff))
+}
+
+/// Read `n` bytes of Mesa virtual memory from byte offset `off` of the
+/// buffer at word `va` (bytes in Mesa order: high byte first).
+fn vread(b: &Board, va: Va, off: usize, n: usize) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(n);
+    for i in off..off + n {
+        let a = translate(b, va + (i / 2) as u32)?;
+        let w = b.word(a);
+        out.push(if i & 1 == 0 { (w >> 8) as u8 } else { w as u8 });
+    }
+    Some(out)
+}
+
+fn vwrite(b: &mut Board, va: Va, off: usize, data: &[u8]) -> Option<()> {
+    for (k, &d) in data.iter().enumerate() {
+        let i = off + k;
+        let a = translate(b, va + (i / 2) as u32)?;
+        let w = b.word(a);
+        b.set_word(a, if i & 1 == 0 { (w & 0x00ff) | (d as u16) << 8 } else { (w & 0xff00) | d as u16 });
+    }
+    Some(())
+}
+
+/// Advance a data pointer by `words`, carrying from the word offset into
+/// the page number as the agents do.
+fn advance(va: Va, words: u32) -> Va {
+    (va + words) & 0xff_ffff
+}
+
+// ---------------------------------------------------------------------------
+
+/// Serial (RS-232C) agent state, COM-port semantics.
+struct Serial {
+    link: crate::serial::Link,
+    started: bool,
+    async_line: bool,
+    abort_rx: bool,
+    /// Bytes received so far into the current receive IOCB, and when the
+    /// read times out.
+    rx_fill: usize,
+    rx_deadline: Option<u64>,
+    rx_pending: bool,
+}
+
+pub struct Host {
+    pub cfg: HostConfig,
+    pub state: State,
+    pub message: String,
+    /// Cause bits taken from the board but not yet served.
+    pending: u32,
+    /// Notify bits waiting for the system-block lock.
+    notify_pending: u16,
+    /// Emulated time, nanoseconds.
+    now: u64,
+    /// Pilot time at `now` = 0.
+    clock_base: i64,
+    last_clock_second: i64,
+    // processor agent
+    pub mp: Option<u16>,
+    mp_until: Option<u64>,
+    // keyboard and mouse
+    ctrl_alt: u8,
+    pub mouse: (i32, i32),
+    mouse_dirty: bool,
+    pub buttons: [bool; 3],
+    // storage
+    pub floppy: Option<FloppyImage>,
+    pub disk: Option<DiskFile>,
+    // ether
+    link: Box<dyn crate::net::PacketLink>,
+    pub station: [u8; 6],
+    rx_ring: VecDeque<Vec<u8>>,
+    rx_posted: bool,
+    missed: u16,
+    ether_running: bool,
+    pub frames_sent: u64,
+    // beeper
+    pub beep: Option<f64>,
+    // parallel
+    printer: crate::serial::Link,
+    printer_open: bool,
+    // serial
+    serial: Option<Serial>,
+    // display
+    pub fb: Framebuffer,
+    /// Host-VGA image of the bitmap as DSP has copied it (0/1 per pixel).
+    vga: Vec<u16>,
+    cursor: [u16; 16],
+    cursor_at: (i32, i32),
+    ink_black: bool,
+    pub frame_dirty: bool,
+    /// DUNNOCK_VB_TRACE: log the host's traffic with the board.
+    trace: bool,
+}
+
+impl Host {
+    pub fn new(cfg: HostConfig, now: u64, tod: i64, link: Box<dyn crate::net::PacketLink>, printer: crate::serial::Link, serial: Option<crate::serial::Link>) -> Host {
+        let (w, h) = cfg.display.size();
+        let station = cfg.id;
+        Host {
+            serial: serial.filter(|_| cfg.serial).map(|link| Serial { link, started: false, async_line: false, abort_rx: false, rx_fill: 0, rx_deadline: None, rx_pending: false }),
+            cfg,
+            state: State::Running,
+            message: String::new(),
+            pending: 0,
+            notify_pending: 0,
+            now,
+            clock_base: tod - (now / 1_000_000_000) as i64,
+            last_clock_second: 0,
+            mp: None,
+            mp_until: None,
+            ctrl_alt: 0,
+            mouse: (0, 0),
+            mouse_dirty: false,
+            buttons: [false; 3],
+            floppy: None,
+            disk: None,
+            link,
+            station,
+            rx_ring: VecDeque::new(),
+            rx_posted: false,
+            missed: 0,
+            ether_running: true,
+            frames_sent: 0,
+            beep: None,
+            printer,
+            printer_open: false,
+            fb: Framebuffer::new(w, h),
+            vga: vec![0; w * h / 16],
+            cursor: [0xffff; 16],
+            cursor_at: (280, 30),
+            ink_black: false,
+            frame_dirty: true,
+            trace: std::env::var_os("DUNNOCK_VB_TRACE").is_some(),
+        }
+    }
+
+    fn pilot_time(&self) -> i64 {
+        self.clock_base + (self.now / 1_000_000_000) as i64
+    }
+
+    fn fail(&mut self, msg: String) {
+        if self.state == State::Running {
+            eprintln!("viewboard: {msg}");
+            self.message = msg;
+            self.state = State::Failed;
+        }
+    }
+
+    // --- board register sequences (TCALLEE seg2's routines) ---
+
+    /// ord15 / ord7: stop the processor, disable host interrupts.
+    fn halt(b: &mut Board) {
+        match b.bus {
+            Bus::Isa => {
+                b.write_target(0xe020, 0x0080);
+                b.write_target(0xe104, 0x0001);
+            }
+            Bus::Mca => {
+                b.write_target(0xf010, 0x0100);
+                b.write_data(0);
+                b.write_target(0xf010, 0x0001);
+            }
+        }
+    }
+
+    /// ord18 / ord10: before loading microcode.
+    fn preload(b: &mut Board) {
+        match b.bus {
+            Bus::Isa => {
+                b.write_target(0xe104, 1);
+                b.write_target(0xe014, 0x44);
+                b.write_target(0xe400, 0xc000);
+            }
+            Bus::Mca => {
+                b.write_target(0xf010, 1);
+                b.write_target(0xe200, 0);
+            }
+        }
+    }
+
+    /// ord17 / ord9 (init microcode) and ord16 / ord8 (Mesa): release the
+    /// processor at microaddress 0.
+    fn start(b: &mut Board, mesa: bool) {
+        match b.bus {
+            Bus::Isa => {
+                for (r, v) in [(0xe020, 0x8000), (0xe106, 0x1000), (0xc206, 0x8000), (0xe014, 0x40), (0xe104, 1), (0xe104, 9), (0xe104, 0)] {
+                    b.write_target(r, v);
+                }
+            }
+            Bus::Mca if mesa => {
+                for (r, v) in [(0xf001, 0), (0xe040, 0x1f), (0xe080, 0x40), (0xf010, 0x8001), (0xf010, 0x0009), (0xf010, 0x4000)] {
+                    b.write_target(r, v);
+                }
+            }
+            Bus::Mca => {
+                for (r, v) in [(0xf001, 0), (0xe200, 0), (0xe002, 0), (0xe040, 0x1f), (0xe080, 0x44), (0xf010, 0x4001), (0xf010, 0xc001), (0xf010, 0x4009), (0xf010, 0x4008)] {
+                    b.write_target(r, v);
+                }
+            }
+        }
+    }
+
+    /// ord24 / ord11: the doorbell (the processor's Mesa interrupt).
+    fn doorbell(b: &mut Board) {
+        match b.bus {
+            Bus::Isa => {
+                b.write_target(0xe020, 0x4000);
+                b.write_target(0xe020, 0x0040);
+            }
+            Bus::Mca => {
+                b.write_target(0xf010, 0x6000);
+                b.write_target(0xf010, 0x4000);
+            }
+        }
+    }
+
+    /// BDD's interrupt acknowledge.
+    fn ack(b: &mut Board) {
+        match b.bus {
+            Bus::Isa => b.write_target(0xe020, 0x0020),
+            Bus::Mca => {
+                b.write_target(0xf010, 0xc000);
+                b.write_target(0xf010, 0x4000);
+            }
+        }
+    }
+
+    /// Whether Mesa holds IORegion lock bit(s) `mask`.
+    fn mesa_holds(b: &Board, mask: u16) -> bool {
+        b.word(IOR) & mask != 0
+    }
+
+    /// btycom07: OR `bits` into the system block's notify word under its
+    /// lock, then ring the doorbell.
+    fn notify(&mut self, b: &mut Board, bits: u16) {
+        self.notify_pending |= bits;
+        self.flush_notify(b);
+    }
+
+    fn flush_notify(&mut self, b: &mut Board) {
+        if self.notify_pending == 0 {
+            return;
+        }
+        let lock = b.word(SYS);
+        if Self::mesa_holds(b, lock) {
+            return;
+        }
+        let w = b.word(SYS + 1);
+        b.set_word(SYS + 1, w | self.notify_pending);
+        self.notify_pending = 0;
+        Self::doorbell(b);
+    }
+
+    // -----------------------------------------------------------------
+    // Boot (mgrmain)
+
+    /// Everything TCALLEE does from start-up to releasing the processor
+    /// into BTYMESA.  `roms` supplies BTYINIT.MMC, BTYMESA.MMC and
+    /// BTYGERM.DAT.
+    pub fn boot(&mut self, b: &mut Board, btyinit: &[u8], btymesa: &[u8], germ: &[u8]) -> Result<(), String> {
+        Self::halt(b);
+        // The memory test leaves memory zeroed.
+        b.ram.iter_mut().for_each(|x| *x = 0);
+        self.build_map(b);
+        self.build_ioregion(b);
+        if let Display::Vga { .. } = self.cfg.display {
+            self.dsp_preinit(b);
+        }
+        // btyinit (6:0CF8).
+        b.set_word(SYS, 0x0100);
+        b.set_word(SYS + 1, 0);
+        b.set_word(SYS + 2, 0);
+        b.set_word(SYS + 3, 0);
+        b.set_word(SYS + 15, 0x0101);
+        b.set_word(SYS + 16, 0x0201);
+        Self::preload(b);
+        b.load_mmc(btyinit)?;
+        // Preset the shutdown cause, which the semaphore the manager waits
+        // on also answers.
+        b.set_word(SYS + 2, b.word(SYS + 2) | 1 << cause::SHUTDOWN);
+        Self::start(b, false);
+        let mut n = 0;
+        while !b.irq_line() {
+            b.run(256);
+            n += 1;
+            if n > 400_000 {
+                return Err("BTYINIT microcode did not interrupt the PC".into());
+            }
+        }
+        Self::ack(b);
+        b.set_word(SYS + 2, 0);
+        b.set_word(SYS + 3, 0);
+        Self::halt(b);
+        // 6:0E00: the Mesa microcode.
+        b.load_mmc(btymesa)?;
+        // 6:04F8: the germ, then its boot request.
+        for (vp, page) in germ.chunks(512).enumerate() {
+            let a = translate(b, (vp as u32) << 8).ok_or("germ page unmapped")?;
+            for (i, w) in page.chunks(2).enumerate() {
+                b.set_word(a + i as u32, u16::from_be_bytes([w[0], *w.get(1).unwrap_or(&0)]));
+            }
+        }
+        let (m0, m200) = (b.word(MAP), b.word(MAP + 0x200));
+        b.set_word(MAP, m200);
+        b.set_word(MAP + 0x200, m0);
+        self.boot_request(b)?;
+        // Agents, in mgrmain's order.
+        self.init_floppy(b);
+        self.init_disk(b);
+        self.init_prc(b);
+        for i in 0..7 {
+            b.set_word(KBD + i, 0xffff);
+        }
+        b.set_word(MOU, 0);
+        b.set_word(MOU + 1, 0);
+        b.set_word(MOU + 2, 0x8000);
+        Queue(PLL + 4).init(b, 0x2000);
+        b.set_word(PLL, 0x1000);
+        b.set_word(PLL + 12, self.cfg.printer as u16);
+        b.set_word(BEP, 0);
+        b.set_word(BEP + 1, 0x4000);
+        self.init_ether(b);
+        if self.serial.is_some() {
+            self.init_serial(b);
+        }
+        b.set_word(STA + 5, 1);
+        b.set_word(STA + 6, 0x0401);
+        b.set_word(STA + 10, 0x0024);
+        self.dsp_init(b);
+        // ord16: run Mesa.
+        Self::start(b, true);
+        Ok(())
+    }
+
+    /// 6:0A0C: the page map.
+    fn build_map(&self, b: &mut Board) {
+        let entry = |r: u32| ((r & 0xff) << 8 | r >> 8) as u16;
+        let (disp_v, n, disp_real) = match self.cfg.display {
+            Display::Internal => (0xffu32, 1u32, 0xffu32),
+            Display::Vga { .. } => (0xfd, 2, self.cfg.display.pages()),
+        };
+        let io_start = if self.cfg.display.pages() + 2 <= 0xff || n == 1 { IOR_PAGE } else { 0x100 };
+        let mapped = (UNITS - 1) * 256 - MAP_PAGES + n + 1;
+        let total = MAP_PAGES * 256;
+        let (mut r, mut v) = (0x100u32, 0u32);
+        while v < mapped {
+            if r == 0x400 {
+                r = 0x400 + MAP_PAGES;
+                continue;
+            }
+            if io_start >= 0x100 && r == io_start {
+                r += n;
+                continue;
+            }
+            if v == disp_v {
+                b.set_word(MAP + v, entry(disp_real));
+                v += 1;
+                continue;
+            }
+            if v == IOR_PAGE {
+                for x in io_start..io_start + n {
+                    b.set_word(MAP + v, entry(x));
+                    v += 1;
+                }
+                continue;
+            }
+            b.set_word(MAP + v, entry(r));
+            v += 1;
+            r += 1;
+        }
+        while v < total {
+            b.set_word(MAP + v, 0x0060);
+            v += 1;
+        }
+    }
+
+    /// 6:0000: the IORegion header.
+    fn build_ioregion(&self, b: &mut Board) {
+        for i in 0..0xfc {
+            b.set_word(IOR + i, 0);
+        }
+        let lp = |off: u32| (IOR_PAGE << 8) | off;
+        let blocks: [(u32, u32); 10] = [(2, 0x22), (4, 0x25), (6, 0x36), (8, 0x66), (10, 0x77), (12, 0x7e), (14, 0x83), (16, 0xa0), (18, 0xa2), (22, 0xaf)];
+        for (h, off) in blocks {
+            write_lp(b, IOR + h, lp(off));
+        }
+        if self.cfg.serial {
+            write_lp(b, IOR + 24, lp(0xba));
+        }
+        let dcb = match self.cfg.display {
+            Display::Internal => 0xff00,
+            Display::Vga { .. } => 0xfd08,
+        };
+        write_lp(b, IOR + 20, dcb);
+    }
+
+    /// The germ's boot request at virtual page 3, word A0h (6:0636).
+    fn boot_request(&mut self, b: &mut Board) -> Result<(), String> {
+        let a = translate(b, 0x3a0).ok_or("boot request page unmapped")?;
+        let mut set = |i: u32, v: u16| b.set_word(a + i, v);
+        set(0, 0x072e);
+        match self.cfg.boot {
+            Boot::Floppy => {
+                set(1, 0);
+                set(2, 0x0001);
+                set(9, 0);
+                set(10, 0);
+                // 6:0752: bytes 44h-47h of cylinder 4, head 0, sector 1.
+                let s = self.floppy.as_ref().and_then(|f| f.track(4, 0)).and_then(|t| t.find(1).map(|i| t.sectors[i].data.clone()));
+                let Some(s) = s.filter(|s| s.len() >= 0x48) else {
+                    return Err("no floppy to boot from".into());
+                };
+                b.set_word(a + 11, u16::from_be_bytes([s[0x44], s[0x45]]));
+                b.set_word(a + 12, u16::from_be_bytes([s[0x46], s[0x47]]));
+            }
+            Boot::Disk => {
+                for (i, v) in [(1, 0x0002), (2, 0x0040), (9, 0), (10, 0), (11, 0), (12, 0)] {
+                    set(i, v);
+                }
+            }
+            Boot::Ether => {
+                for (i, v) in [(1, 0), (2, 6), (4, 0), (5, 0xaa00), (6, 0x0e20), (7, 0), (8, 0), (9, 0xffff), (10, 0xffff), (11, 0xffff), (12, 0x000a)] {
+                    set(i, v);
+                }
+            }
+            Boot::Other => {
+                for (i, v) in [(1, 0), (2, 7), (4, 0), (5, 0), (6, 0)] {
+                    set(i, v);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------
+    // Service
+
+    /// Advance host time; serve the board's interrupt and the periodic
+    /// work of the agents.  Called between slices of processor time.
+    pub fn service(&mut self, b: &mut Board, now: u64) {
+        self.now = now;
+        if self.state != State::Running {
+            return;
+        }
+        if b.irq_line() {
+            // BDD's interrupt handler: acknowledge, take the cause bits under
+            // the system block's lock.
+            let lock = b.word(SYS);
+            if !Self::mesa_holds(b, lock) {
+                Self::ack(b);
+                self.pending |= b.word(SYS + 2) as u32 | (b.word(SYS + 3) as u32) << 16;
+                b.set_word(SYS + 2, 0);
+                b.set_word(SYS + 3, 0);
+            }
+        }
+        self.flush_notify(b);
+        let mut p = self.pending;
+        while p != 0 {
+            let n = p.trailing_zeros();
+            p &= !(1 << n);
+            if self.serve(b, n) {
+                self.pending &= !(1 << n);
+            }
+        }
+        self.tick(b);
+    }
+
+    /// Serve cause `n`; false to retry later (a lock Mesa holds).
+    fn serve(&mut self, b: &mut Board, n: u32) -> bool {
+        if self.trace {
+            eprintln!("[{:.3}] cause {n} (NIA {:03x}, cycles {})", self.now as f64 / 1e9, b.nia(), b.cycles);
+        }
+        match n {
+            cause::DISK => self.disk_pass(b),
+            cause::FLOPPY => self.floppy_pass(b),
+            cause::ETHER_RX => self.ether_rx_kick(b),
+            cause::ETHER_TX => self.ether_tx_pass(b),
+            cause::PARALLEL => self.parallel_pass(b),
+            cause::MP => {
+                self.mp_update(b);
+                true
+            }
+            cause::BEEPER => {
+                let f = b.word(BEP);
+                self.beep = (f != 0).then_some(f as f64);
+                true
+            }
+            cause::MOUSE => {
+                // Set the mouse position: copy newX/newY.
+                let (x, y) = (b.word(MOU + 3), b.word(MOU + 4));
+                b.set_word(MOU, x);
+                b.set_word(MOU + 1, y);
+                self.mouse = (x as i16 as i32, y as i16 as i32);
+                true
+            }
+            cause::SET_TIME => {
+                let t = (b.word(SYS + 13) as u32 | (b.word(SYS + 14) as u32) << 16) as i64;
+                self.clock_base = t - (self.now / 1_000_000_000) as i64;
+                b.set_word(SYS + 11, b.word(SYS + 13));
+                b.set_word(SYS + 12, b.word(SYS + 14));
+                true
+            }
+            cause::SHUTDOWN => {
+                Self::halt(b);
+                self.state = State::Shutdown;
+                self.message = "XGV has shut down".into();
+                true
+            }
+            cause::STREAMS => self.streams_command(b),
+            cause::SERIAL_RX => self.serial_rx_kick(b),
+            cause::SERIAL_TX => self.serial_tx_pass(b),
+            cause::SERIAL_CMD => self.serial_command(b),
+            cause::DISPLAY => {
+                self.drain_fifo(b);
+                true
+            }
+            // TTY: the agent's dispatcher is never called in this TCALLEE.
+            cause::TTY => true,
+            _ => true,
+        }
+    }
+
+    /// Periodic host work: the clock, the MP-code timer, the beeper, the
+    /// mouse and the network.
+    fn tick(&mut self, b: &mut Board) {
+        let t = self.pilot_time();
+        if t != self.last_clock_second {
+            self.last_clock_second = t;
+            if self.trace {
+                eprintln!("[{:.3}] NIA {:03x} macro {} cycles {} IOR {:04x}/{:04x} sys {:04x} {:04x} {:04x} {:04x} mp {:04x} irq {}", self.now as f64 / 1e9, b.nia(), b.cp.instructions, b.cycles, b.word(IOR), b.word(IOR + 1), b.word(SYS), b.word(SYS + 1), b.word(SYS + 2), b.word(SYS + 3), b.word(PRC), b.irq_line());
+            }
+            b.set_word(SYS + 11, t as u16);
+            b.set_word(SYS + 12, (t >> 16) as u16);
+        }
+        if let Some(u) = self.mp_until {
+            if self.now >= u {
+                self.mp_until = None;
+                b.set_word(PRC + 2, 0);
+            }
+        }
+        if self.beep.is_some() {
+            let f = b.word(BEP);
+            self.beep = (f != 0).then_some(f as f64);
+        }
+        if self.mouse_dirty {
+            self.mouse_dirty = false;
+            b.set_word(MOU, self.mouse.0 as u16);
+            b.set_word(MOU + 1, self.mouse.1 as u16);
+        }
+        self.ether_poll(b);
+        self.serial_poll(b);
+        if let Display::Vga { .. } = self.cfg.display {
+            self.drain_fifo(b);
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Processor agent and clock
+
+    fn init_prc(&mut self, b: &mut Board) {
+        b.set_word(SYS, 0x0100);
+        for i in 1..4 {
+            b.set_word(SYS + i, 0);
+        }
+        let id = self.cfg.id;
+        for i in 0..3 {
+            b.set_word(SYS + 4 + i as u32, u16::from_be_bytes([id[2 * i], id[2 * i + 1]]));
+        }
+        b.set_word(SYS + 7, MAP_PAGES as u16);
+        b.set_word(SYS + 8, (UNITS * 256) as u16);
+        b.set_word(SYS + 10, 1);
+        b.set_word(SYS + 15, 0x0101);
+        b.set_word(SYS + 16, 0x0201);
+        let t = self.pilot_time();
+        self.last_clock_second = t;
+        b.set_word(SYS + 11, t as u16);
+        b.set_word(SYS + 12, (t >> 16) as u16);
+        b.set_word(PRC + 1, 0x2000);
+        b.set_word(PRC + 2, 0);
+    }
+
+    /// The MP thread: show the 4-digit code in the cursor for 5 seconds.
+    fn mp_update(&mut self, b: &mut Board) {
+        b.set_word(PRC + 2, 1);
+        // TCALLEE reads the word as a PC word.
+        let v = b.word(PRC).swap_bytes();
+        self.mp = Some(v);
+        if self.trace {
+            eprintln!("  MP {v:04}");
+        }
+        let d = [(v / 1000) % 10, (v / 100) % 10, (v / 10) % 10, v % 10];
+        let dcb = self.cfg.display.dcb();
+        for j in 0..8 {
+            let top = (DIGITS[d[0] as usize][j] as u16) << 8 | DIGITS[d[1] as usize][j] as u16;
+            let bottom = ((DIGITS[d[2] as usize][j] >> 3) as u16) << 8 | (DIGITS[d[3] as usize][j] >> 3) as u16;
+            b.set_word(dcb + 0x80 + j as u32, top);
+            b.set_word(dcb + 0x88 + j as u32, bottom);
+        }
+        // Mntshape: the display program redraws the cursor.
+        self.load_cursor(b);
+        self.mp_until = Some(self.now + 5_000_000_000);
+    }
+
+    // -----------------------------------------------------------------
+    // Keyboard and mouse
+
+    /// A PC key: kbdmon's translation into the Level V bitmap.
+    pub fn key(&mut self, b: &mut Board, key: crate::input::Key, down: bool) {
+        use crate::input::Key::*;
+        let bit = match key {
+            LCtrl | RCtrl => Some(1),
+            LAlt | RAlt => Some(2),
+            _ => None,
+        };
+        if let Some(m) = bit {
+            if down {
+                self.ctrl_alt |= m;
+            } else {
+                self.ctrl_alt &= !m;
+            }
+            return;
+        }
+        // Makes while Ctrl or Alt is held go to OS/2.
+        if down && self.ctrl_alt != 0 {
+            return;
+        }
+        let Some((e0, code)) = super::keyboard::scan_code(key) else { return };
+        let Some((n, toggle)) = super::keyboard::translate(e0, code) else { return };
+        let a = KBD + n as u32 / 16;
+        let mask = 0x8000u16 >> (n % 16);
+        let w = b.word(a);
+        if toggle {
+            if down {
+                b.set_word(a, w ^ mask);
+            }
+        } else if down {
+            b.set_word(a, w & !mask);
+        } else {
+            b.set_word(a, w | mask);
+        }
+    }
+
+    /// Mouse motion in mickeys: added as is, clamped at 0.
+    pub fn mouse_move(&mut self, dx: i32, dy: i32) {
+        self.mouse.0 = ((self.mouse.0 + dx) as i16).max(0) as i32;
+        self.mouse.1 = ((self.mouse.1 + dy) as i16).max(0) as i32;
+        self.mouse_dirty = true;
+    }
+
+    /// Buttons: left = Point; right and middle = Adjust (Menu is never
+    /// pressed).  They live in the keyboard bitmap, bits 13-15.
+    pub fn mouse_button(&mut self, b: &mut Board, i: usize, down: bool) {
+        self.buttons[i] = down;
+        let mut w = b.word(KBD) | 0x0007;
+        if self.buttons[0] {
+            w &= !0x0004;
+        }
+        if self.buttons[1] || self.buttons[2] {
+            w &= !0x0002;
+        }
+        b.set_word(KBD, w);
+    }
+
+    // -----------------------------------------------------------------
+    // Floppy agent
+
+    fn init_floppy(&mut self, b: &mut Board) {
+        b.set_word(FPY, 0x0200);
+        b.set_word(FPY + 2, 0);
+        b.set_word(FPY + 3, 0);
+        Queue(FPY + 4).init(b, 0x0400);
+        // Drive A, 1.44 MB, owned by Bounty; B takes A's type; C and D none.
+        let open = self.floppy.is_some();
+        let units: [[u16; 9]; 4] = [
+            [0x17, 80, 2, 18, 1, 0, 1, 2, if open { 0x0d } else { 0x05 }],
+            [0x17, 80, 2, 18, 0, 1, 1, 2, 0],
+            [0x15, 80, 2, 15, 0, 1, 1, 2, 0],
+            [0x15, 80, 2, 15, 0, 1, 1, 2, 0],
+        ];
+        for (u, d) in units.iter().enumerate() {
+            for (i, &v) in d.iter().enumerate() {
+                b.set_word(FPY + 12 + 9 * u as u32 + i as u32, v);
+            }
+        }
+    }
+
+    /// The drive's open flag follows the image.
+    pub fn floppy_changed(&mut self, b: &mut Board) {
+        let d = FPY + 12;
+        let f = b.word(d + 8);
+        b.set_word(d + 8, if self.floppy.is_some() { f | 0x08 } else { f & !0x08 });
+        if self.floppy.is_none() {
+            b.set_word(d + 4, 0);
+            b.set_word(d + 5, 1);
+        }
+    }
+
+    fn floppy_pass(&mut self, b: &mut Board) -> bool {
+        let q = Queue(FPY + 4);
+        if Self::mesa_holds(b, q.lock_mask(b)) {
+            return false;
+        }
+        b.set_word(FPY + 3, 0);
+        let mut iocb = q.current(b);
+        if self.trace {
+            eprintln!("  floppy pass: head {iocb:06x} stop {} mask {:04x}", b.word(FPY + 2), b.word(FPY + 1));
+        }
+        while iocb != 0 && b.word(FPY + 2) != 1 {
+            let Some(base) = translate(b, iocb) else {
+                self.fail(format!("floppy IOCB at {iocb:#x} unmapped"));
+                return true;
+            };
+            let unit = b.word(base);
+            if unit >= 4 {
+                self.fail(format!("floppy IOCB for unit {unit}"));
+                return true;
+            }
+            let d = FPY + 12 + 9 * unit as u32;
+            let owned = b.word(d + 8) & 1 != 0;
+            let status = if !owned || unit != 0 || self.floppy.is_none() {
+                3
+            } else {
+                match b.word(base + 1) {
+                    0 | 3 => {
+                        b.set_word(base + 12, 0);
+                        b.set_word(base + 15, 0);
+                        1
+                    }
+                    1 => self.floppy_rw(b, base, d, false),
+                    2 => self.floppy_rw(b, base, d, true),
+                    4 => self.floppy_probe(b, base, d),
+                    5 => self.floppy_format(b, base, d),
+                    _ => 0x0c,
+                }
+            };
+            if status == 3 {
+                b.set_word(d + 4, 0);
+                b.set_word(d + 5, 1);
+            } else {
+                b.set_word(d + 4, 1);
+            }
+            if self.trace {
+                let w: Vec<String> = (0..16).map(|i| format!("{:04x}", b.word(base + i))).collect();
+                eprintln!("  floppy IOCB {iocb:06x} -> status {status}: {}", w.join(" "));
+            }
+            let next = read_lp(b, base + 13);
+            write_lp(b, q.0 + 4, next);
+            b.set_word(base + 11, status);
+            let bits = b.word(FPY + 1);
+            self.notify(b, bits);
+            iocb = next;
+        }
+        b.set_word(FPY + 3, b.word(FPY + 2));
+        true
+    }
+
+    /// Read (or write) sectors; returns the status.  OS/2 errors: 21 not
+    /// ready, 27 sector not found, 19 write protected.
+    fn floppy_rw(&mut self, b: &mut Board, base: u32, d: u32, write: bool) -> u16 {
+        let (cyls, heads) = (b.word(d + 1) as u32, b.word(d + 2) as u32);
+        let mut cyl = b.word(base + 2) as u32;
+        let hs = b.word(base + 3);
+        let (mut head, mut sec) = ((hs >> 8) as u32, (hs & 0xff) as u32);
+        let mut ptr = read_lp(b, base + 4);
+        let ctl = b.word(base + 6);
+        let adv = ctl & 0x8000 != 0;
+        let mut count = b.word(base + 7) as u32;
+        let wps = b.word(base + 9) as usize;
+        let spt = b.word(base + 10) as u32;
+        let (mut status, mut err) = (1u16, 0u16);
+        if wps > 256 {
+            self.fail("floppy transfer longer than a sector".into());
+            return 0x0e;
+        }
+        let img = self.floppy.as_mut().unwrap();
+        while count != 0 {
+            if !(cyl < cyls && head < heads && sec >= 1 && sec <= spt) {
+                status = 0x0c;
+                break;
+            }
+            let n = count.min(spt - sec + 1);
+            if write {
+                if img.write_protected {
+                    err = 19;
+                    status = 0x0a;
+                    break;
+                }
+                let save = ptr;
+                let mut ok = true;
+                let mut p = ptr;
+                for i in 0..n {
+                    let data = vread(b, p, 0, wps * 2).unwrap_or_default();
+                    let Some(t) = img.track_mut(cyl as usize, head as usize) else {
+                        ok = false;
+                        break;
+                    };
+                    let Some(k) = t.find((sec + i) as u8) else {
+                        ok = false;
+                        break;
+                    };
+                    let s = &mut t.sectors[k];
+                    let len = data.len().min(s.data.len());
+                    s.data[..len].copy_from_slice(&data[..len]);
+                    s.crc_error = false;
+                    if adv {
+                        p = advance(p, wps as u32);
+                    }
+                }
+                img.modified = true;
+                if !ok {
+                    ptr = save;
+                    err = 27;
+                    status = 0x0e;
+                    break;
+                }
+                ptr = p;
+            } else {
+                let mut bad = false;
+                for i in 0..n {
+                    let s = img.track(cyl as usize, head as usize).and_then(|t| t.find((sec + i) as u8).map(|k| t.sectors[k].clone()));
+                    let data = match s {
+                        Some(s) if !s.crc_error => s.data,
+                        Some(s) => {
+                            err = 23;
+                            bad = true;
+                            s.data
+                        }
+                        None => {
+                            err = 27;
+                            bad = true;
+                            break;
+                        }
+                    };
+                    let mut buf = vec![0u8; wps * 2];
+                    let len = buf.len().min(data.len());
+                    buf[..len].copy_from_slice(&data[..len]);
+                    vwrite(b, ptr, 0, &buf);
+                    if adv {
+                        ptr = advance(ptr, wps as u32);
+                    }
+                }
+                if bad {
+                    status = 7;
+                    break;
+                }
+            }
+            count -= n;
+            sec += n;
+            if sec > spt {
+                sec -= spt;
+                head += 1;
+            }
+            if head >= heads {
+                head = 0;
+                cyl += 1;
+            }
+        }
+        write_lp(b, base + 4, ptr);
+        b.set_word(base + 15, err.swap_bytes());
+        b.set_word(base + 12, 0);
+        b.set_word(base + 7, count as u16);
+        b.set_word(base + 2, cyl as u16);
+        b.set_word(base + 3, (head << 8 | sec) as u16);
+        status
+    }
+
+    fn floppy_probe(&mut self, b: &mut Board, base: u32, d: u32) -> u16 {
+        let (cyl, head) = (b.word(base + 2) as usize, (b.word(base + 3) >> 8) as usize);
+        if !(cyl < b.word(d + 1) as usize && head < b.word(d + 2) as usize) {
+            return 0x0c;
+        }
+        let ok = self.floppy.as_ref().unwrap().track(cyl, head).map(|t| t.find(1).is_some()).unwrap_or(false);
+        b.set_word(base + 15, if ok { 0 } else { 27u16.swap_bytes() });
+        b.set_word(base + 12, 0);
+        if ok { 1 } else { 0x0e }
+    }
+
+    fn floppy_format(&mut self, b: &mut Board, base: u32, d: u32) -> u16 {
+        let (cyls, heads) = (b.word(d + 1) as u32, b.word(d + 2) as u32);
+        let mut cyl = b.word(base + 2) as u32;
+        let mut head = (b.word(base + 3) >> 8) as u32;
+        let mut count = b.word(base + 7) as u32;
+        let nsec = b.word(base + 10) as usize;
+        if nsec > 18 {
+            self.fail("floppy format with more than 18 sectors".into());
+            return 0x0e;
+        }
+        let img = self.floppy.as_mut().unwrap();
+        let (mut status, mut err) = (1u16, 0u16);
+        while count != 0 {
+            if !(cyl < cyls && head < heads) {
+                status = 0x0c;
+                break;
+            }
+            if img.write_protected {
+                status = 0x0a;
+                err = 19;
+                break;
+            }
+            img.set_track(cyl as usize, head as usize, Track::formatted(Mode::Mfm500, cyl as u8, head as u8, nsec, 512, 0xf6));
+            img.modified = true;
+            count -= 1;
+            head += 1;
+            if head >= heads {
+                head = 0;
+                cyl += 1;
+            }
+        }
+        b.set_word(base + 15, err.swap_bytes());
+        b.set_word(base + 12, 0);
+        b.set_word(base + 7, count as u16);
+        b.set_word(base + 2, cyl as u16);
+        b.set_word(base + 3, (b.word(base + 3) & 0xff) | (head << 8) as u16);
+        status
+    }
+
+    // -----------------------------------------------------------------
+    // Disk agent
+
+    fn init_disk(&mut self, b: &mut Board) {
+        b.set_word(DSK, 0x0100);
+        b.set_word(DSK + 2, 0);
+        b.set_word(DSK + 3, 0);
+        Queue(DSK + 4).init(b, 0x0200);
+        let cyls = self.disk.as_ref().map(|d| d.cylinders).unwrap_or(0);
+        for (i, v) in [0x0040, cyls as u16, 2, 16, 2].into_iter().enumerate() {
+            b.set_word(DSK + 12 + i as u32, v);
+        }
+    }
+
+    fn disk_pass(&mut self, b: &mut Board) -> bool {
+        let q = Queue(DSK + 4);
+        if Self::mesa_holds(b, q.lock_mask(b)) {
+            return false;
+        }
+        b.set_word(DSK + 3, 0);
+        let mut iocb = q.current(b);
+        while iocb != 0 && b.word(DSK + 2) != 1 {
+            let Some(base) = translate(b, iocb) else {
+                self.fail(format!("disk IOCB at {iocb:#x} unmapped"));
+                return true;
+            };
+            if b.word(base + 12) != 0 {
+                self.fail("disk IOCB for a unit other than 0".into());
+                return true;
+            }
+            let cmd = b.word(base + 18);
+            let status = match cmd {
+                0 | 4 => {
+                    b.set_word(base + 8, 0);
+                    b.set_word(base + 21, 0);
+                    1
+                }
+                1 => self.disk_xfer(b, base, Xfer::Read),
+                2 => self.disk_xfer(b, base, Xfer::Write),
+                3 => self.disk_xfer(b, base, Xfer::Verify),
+                5 | 6 => {
+                    b.set_word(base + 8, 0);
+                    b.set_word(base + 21, 0);
+                    b.set_word(base + 10, b.word(base + 13));
+                    b.set_word(base + 11, b.word(base + 14));
+                    if cmd == 6 {
+                        self.disk_xfer(b, base, Xfer::Read)
+                    } else {
+                        1
+                    }
+                }
+                _ => 0x0f,
+            };
+            if self.state != State::Running {
+                return true;
+            }
+            if self.trace {
+                let w: Vec<String> = (0..24).map(|i| format!("{:04x}", b.word(base + i))).collect();
+                eprintln!("  disk IOCB {iocb:06x} cmd {cmd} -> status {status}: {}", w.join(" "));
+            }
+            let next = read_lp(b, base + 22);
+            write_lp(b, q.0 + 4, next);
+            b.set_word(base + 20, status);
+            let bits = b.word(DSK + 1);
+            self.notify(b, bits);
+            iocb = next;
+        }
+        b.set_word(DSK + 3, b.word(DSK + 2));
+        true
+    }
+
+    fn disk_xfer(&mut self, b: &mut Board, base: u32, op: Xfer) -> u16 {
+        let (heads, spt) = (2u32, 16u32);
+        let Some(disk) = self.disk.as_mut() else {
+            b.set_word(base + 8, 21u16.swap_bytes());
+            return 2;
+        };
+        let cyls = disk.cylinders;
+        let mut cyl = b.word(base + 13) as u32;
+        let hs = b.word(base + 14);
+        let (mut head, mut sec) = ((hs >> 8) as u32, (hs & 0xff) as u32);
+        let mut ptr = read_lp(b, base + 15);
+        if ptr & 0xff != 0 {
+            self.state = State::Failed;
+            self.message = "disk transfer to a buffer not on a page boundary".into();
+            return 0x11;
+        }
+        let adv = b.word(base + 17) == 1;
+        let mut count = b.word(base + 19) as u32;
+        let orig = count;
+        let mut lba = ((cyl * heads + head) * spt + sec) as u64;
+        let (start_cyl, start_head, start_sec) = (cyl, head, sec);
+        let (mut status, mut err) = (1u16, 0u16);
+        while count != 0 {
+            let valid = match op {
+                // Reads check the starting address every chunk (27:0752).
+                Xfer::Read => start_cyl < cyls && start_head < heads && start_sec < spt,
+                _ => cyl < cyls && head < heads && sec < spt,
+            };
+            if !valid {
+                status = 0x0f;
+                break;
+            }
+            let n = count.min(16);
+            let mut buf = vec![0u8; n as usize * 512];
+            match op {
+                Xfer::Read | Xfer::Verify => {
+                    if disk.read(lba, &mut buf).is_err() {
+                        status = 0x11;
+                        err = 38;
+                        break;
+                    }
+                    let save = ptr;
+                    let mut mismatch = false;
+                    for i in 0..n as usize {
+                        let s = &buf[i * 512..(i + 1) * 512];
+                        if op == Xfer::Read {
+                            vwrite(b, ptr, 0, s);
+                        } else if vread(b, ptr, 0, 512).as_deref() != Some(s) {
+                            mismatch = true;
+                            break;
+                        }
+                        if adv {
+                            ptr = advance(ptr, 256);
+                        }
+                    }
+                    if mismatch {
+                        ptr = save;
+                        status = 0x0a;
+                        break;
+                    }
+                }
+                Xfer::Write => {
+                    let save = ptr;
+                    for i in 0..n as usize {
+                        let s = vread(b, ptr, 0, 512).unwrap_or_else(|| vec![0; 512]);
+                        buf[i * 512..(i + 1) * 512].copy_from_slice(&s);
+                        if adv {
+                            ptr = advance(ptr, 256);
+                        }
+                    }
+                    if disk.write(lba, &buf).is_err() {
+                        ptr = save;
+                        status = 0x11;
+                        err = 29;
+                        break;
+                    }
+                }
+            }
+            count -= n;
+            lba += n as u64;
+            if op != Xfer::Read {
+                sec += n;
+                if sec >= spt {
+                    sec -= spt;
+                    head += 1;
+                }
+                if head >= heads {
+                    head = 0;
+                    cyl += 1;
+                }
+            }
+        }
+        if op == Xfer::Read {
+            sec += orig;
+            while sec >= spt {
+                sec -= spt;
+                head += 1;
+            }
+            while head >= heads {
+                head = 0;
+                cyl += 1;
+            }
+        }
+        write_lp(b, base + 15, ptr);
+        b.set_word(base + 8, err.swap_bytes());
+        b.set_word(base + 21, 0);
+        b.set_word(base + 19, count as u16);
+        b.set_word(base + 13, cyl as u16);
+        b.set_word(base + 14, (head << 8 | sec) as u16);
+        status
+    }
+
+    // -----------------------------------------------------------------
+    // Ether agent (with ETHDD.SYS's filtering and buffering)
+
+    fn init_ether(&mut self, b: &mut Board) {
+        Queue(ETH).init(b, 0x0800);
+        Queue(ETH + 8).init(b, 0x1000);
+        for (i, v) in [(0x10, 0x0400), (0x11, 0x0800), (0x14, 0), (0x15, 1), (0x16, 1), (0x17, 0), (0x1b, 0), (0x1c, 0x001b)] {
+            b.set_word(ETH + i, v);
+        }
+        // The adapter's permanent address replaces the processor ID.
+        if self.cfg.ether {
+            for i in 0..3 {
+                b.set_word(SYS + 4 + i as u32, u16::from_be_bytes([self.station[2 * i], self.station[2 * i + 1]]));
+            }
+        }
+    }
+
+    fn ether_rx_kick(&mut self, b: &mut Board) -> bool {
+        if Self::mesa_holds(b, Queue(ETH).lock_mask(b)) {
+            return false;
+        }
+        b.set_word(ETH + 0x15, 0);
+        let stop = b.word(ETH + 0x14) == 1;
+        if !self.ether_running && !stop && self.cfg.ether {
+            // Restart: SetStationAddress from the block.
+            for i in 0..3 {
+                let w = b.word(ETH + 0x18 + i as u32).to_be_bytes();
+                self.station[2 * i] = w[0];
+                self.station[2 * i + 1] = w[1];
+            }
+            self.ether_running = true;
+        }
+        if !stop && Queue(ETH).current(b) != 0 {
+            self.rx_posted = true;
+        }
+        if stop {
+            self.rx_posted = false;
+            self.rx_ring.clear();
+            self.ether_running = false;
+        }
+        b.set_word(ETH + 0x15, b.word(ETH + 0x14));
+        self.ether_poll(b);
+        true
+    }
+
+    /// Frames ETHDD accepts: XNS (ethertype 06xxh), to us, multicast or
+    /// broadcast.
+    fn ether_accepts(&self, f: &[u8]) -> bool {
+        f.len() >= 14 && f[12] == 0x06 && (f[0] & 1 != 0 || f[..6] == self.station)
+    }
+
+    fn ether_poll(&mut self, b: &mut Board) {
+        if !self.cfg.ether {
+            return;
+        }
+        while let Some(f) = self.link.poll() {
+            if !self.ether_running || !self.ether_accepts(&f) {
+                continue;
+            }
+            if self.rx_ring.len() >= 5 {
+                self.rx_ring.pop_front();
+                self.missed = self.missed.wrapping_add(1);
+            }
+            self.rx_ring.push_back(f);
+        }
+        if !self.rx_posted || self.rx_ring.is_empty() {
+            return;
+        }
+        let q = Queue(ETH);
+        if Self::mesa_holds(b, q.lock_mask(b)) {
+            return;
+        }
+        b.set_word(ETH + 0x15, 0);
+        while self.rx_posted {
+            let Some(f) = self.rx_ring.pop_front() else { break };
+            let iocb = q.current(b);
+            let Some(base) = translate(b, iocb).filter(|_| iocb != 0) else {
+                self.rx_posted = false;
+                self.rx_ring.push_front(f);
+                break;
+            };
+            let buf = read_lp(b, base);
+            let cap = b.word(base + 2) as usize;
+            let n = f.len().min(cap);
+            vwrite(b, buf, 0, &f[..n]);
+            b.set_word(base + 3, n as u16);
+            let missed = std::mem::take(&mut self.missed);
+            b.set_word(ETH + 0x1b, b.word(ETH + 0x1b).wrapping_add(missed));
+            let next = read_lp(b, base + 6);
+            write_lp(b, q.0 + 4, next);
+            let st = if f.len() > n { 0x20 } else { 2 };
+            b.set_word(base + 4, (b.word(base + 4) & 0xff00) | st);
+            self.rx_posted = next != 0 && b.word(ETH + 0x14) != 1;
+            let bits = b.word(ETH + 0x12);
+            self.notify(b, bits);
+        }
+        b.set_word(ETH + 0x15, b.word(ETH + 0x14));
+    }
+
+    fn ether_tx_pass(&mut self, b: &mut Board) -> bool {
+        let q = Queue(ETH + 8);
+        if Self::mesa_holds(b, q.lock_mask(b)) {
+            return false;
+        }
+        b.set_word(ETH + 0x16, 0);
+        let mut iocb = q.current(b);
+        while iocb != 0 && b.word(ETH + 0x14) != 1 {
+            let Some(base) = translate(b, iocb) else { break };
+            if self.cfg.ether {
+                let buf = read_lp(b, base);
+                let len = b.word(base + 2) as usize;
+                if let Some(f) = vread(b, buf, 0, len) {
+                    self.link.send(&f);
+                    self.frames_sent += 1;
+                }
+            }
+            let next = read_lp(b, base + 6);
+            write_lp(b, q.0 + 4, next);
+            b.set_word(base + 4, (b.word(base + 4) & 0xff00) | 2);
+            let bits = b.word(ETH + 0x13);
+            self.notify(b, bits);
+            iocb = next;
+        }
+        b.set_word(ETH + 0x16, b.word(ETH + 0x14));
+        true
+    }
+
+    // -----------------------------------------------------------------
+    // Parallel agent: the local printer port.
+
+    fn parallel_pass(&mut self, b: &mut Board) -> bool {
+        let q = Queue(PLL + 4);
+        if Self::mesa_holds(b, q.lock_mask(b)) {
+            return false;
+        }
+        b.set_word(PLL + 3, 0);
+        let mut iocb = q.current(b);
+        while iocb != 0 && b.word(PLL + 2) != 1 {
+            let Some(base) = translate(b, iocb) else { break };
+            let buf = read_lp(b, base);
+            let count = b.word(base + 2) as usize;
+            let status = if b.word(base + 5) == 0 {
+                // Control: "o..." opens, "c" closes.
+                match vread(b, buf, 0, count.min(2)).unwrap_or_default().first() {
+                    Some(b'o') => {
+                        self.printer_open = self.cfg.printer;
+                        if self.printer_open { 1 } else { 2 }
+                    }
+                    Some(b'c') => {
+                        self.printer_open = false;
+                        1
+                    }
+                    _ => 1,
+                }
+            } else if !self.cfg.printer {
+                2
+            } else {
+                let data = vread(b, buf, 0, count).unwrap_or_default();
+                self.printer.send(&data);
+                1
+            };
+            let next = read_lp(b, base + 6);
+            write_lp(b, q.0 + 4, next);
+            b.set_word(base + 8, status);
+            let bits = b.word(PLL + 1);
+            self.notify(b, bits);
+            iocb = next;
+        }
+        b.set_word(PLL + 3, b.word(PLL + 2));
+        true
+    }
+
+    // -----------------------------------------------------------------
+    // Streams agent: no PC programs use STREAMS.DLL here.
+
+    fn streams_command(&mut self, b: &mut Board) -> bool {
+        if b.word(STA + 8) == 1 {
+            b.set_word(STA + 9, 1);
+            return true;
+        }
+        b.set_word(STA + 9, 0);
+        if b.word(STA + 5) != 0 {
+            return true;
+        }
+        let rec = read_lp(b, STA + 3);
+        let status = match b.word(STA + 2) {
+            // Connect to a PC stream: none is registered.
+            1 => 2,
+            2 => {
+                // Add a listener record at the head of the list.
+                let head = read_lp(b, STA);
+                if let Some(r) = translate(b, rec) {
+                    write_lp(b, r + 14, head);
+                    b.set_word(r + 1, 0);
+                    b.set_word(r + 16, 0);
+                    b.set_word(r + 17, 0);
+                    write_lp(b, STA, rec);
+                    1
+                } else {
+                    2
+                }
+            }
+            3 => {
+                // Unlink a record.
+                let mut prev: Option<u32> = None;
+                let mut cur = read_lp(b, STA);
+                let mut found = false;
+                while cur != 0 {
+                    let Some(r) = translate(b, cur) else { break };
+                    let next = read_lp(b, r + 14);
+                    if cur == rec {
+                        match prev {
+                            None => write_lp(b, STA, next),
+                            Some(p) => write_lp(b, p + 14, next),
+                        }
+                        found = true;
+                        break;
+                    }
+                    prev = Some(r);
+                    cur = next;
+                }
+                if found { 1 } else { 2 }
+            }
+            _ => 2,
+        };
+        b.set_word(STA + 5, status);
+        let bits = b.word(STA + 7);
+        self.notify(b, bits);
+        true
+    }
+
+    // -----------------------------------------------------------------
+    // Serial agent (COM-port semantics, asynchronous lines only)
+
+    fn init_serial(&mut self, b: &mut Board) {
+        Queue(SRL).init(b, 0x0001);
+        Queue(SRL + 8).init(b, 0x8000);
+        for (i, v) in [(0x10, 0x0801), (0x11, 0x1001), (0x12, 0x2001), (0x13, 0), (0x14, 1), (0x15, 1), (0x16, 1), (0x17, 1), (0x24, 0x004a)] {
+            b.set_word(SRL + i, v);
+        }
+        for i in [0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x21, 0x22, 0x23] {
+            b.set_word(SRL + i, 0);
+        }
+    }
+
+    fn serial_command(&mut self, b: &mut Board) -> bool {
+        let Some(s) = self.serial.as_mut() else { return true };
+        if b.word(SRL + 0x14) == 0 {
+            let cmd = b.word(SRL + 0x21);
+            let mut notes = 0;
+            if cmd & 0x007f != 0 {
+                b.set_word(SRL + 0x23, 3);
+                notes += 1;
+            }
+            for bit in [0x2000u16, 0x1000, 0x8000, 0x4000, 0x0400, 0x0200, 0x0800, 0x0080, 0x0100] {
+                if cmd & bit == 0 {
+                    continue;
+                }
+                match bit {
+                    0x8000 => {
+                        // Abort receive: the rx thread completes what is queued.
+                        s.abort_rx = true;
+                        continue;
+                    }
+                    0x4000 => {
+                        let n = Self::serial_abort(b, Queue(SRL));
+                        let _ = n;
+                        b.set_word(SRL + 0x23, 1);
+                    }
+                    0x0400 => {
+                        s.started = false;
+                        b.set_word(SRL + 0x23, 1);
+                    }
+                    0x0200 => {
+                        s.started = true;
+                        b.set_word(SRL + 0x23, 1);
+                    }
+                    0x0080 => {
+                        let p = b.word(SRL + 0x19);
+                        let speed = (p >> 8) & 0x1f;
+                        let ok = p & 0xe000 == 0x4000 && speed <= 13 && speed != 3 && (p & 3) < 2 && ((p >> 2) & 7) <= 4 && b.word(SRL + 0x1b) & 0x8000 == 0;
+                        s.async_line = ok;
+                        b.set_word(SRL + 0x23, if ok { 1 } else { 2 });
+                    }
+                    _ => b.set_word(SRL + 0x23, 1),
+                }
+                notes += 1;
+            }
+            if s.abort_rx {
+                s.abort_rx = false;
+                s.rx_fill = 0;
+                s.rx_deadline = None;
+                Self::serial_abort(b, Queue(SRL + 8));
+                b.set_word(SRL + 0x23, 1);
+                notes += 1;
+            }
+            let bits = b.word(SRL + 0x13);
+            for _ in 0..notes {
+                self.notify(b, bits);
+            }
+        }
+        b.set_word(SRL + 0x17, b.word(SRL + 0x14));
+        true
+    }
+
+    /// Complete every queued IOCB with status 2.
+    fn serial_abort(b: &mut Board, q: Queue) -> u32 {
+        let mut n = 0;
+        let mut iocb = q.current(b);
+        while iocb != 0 {
+            let Some(base) = translate(b, iocb) else { break };
+            let next = read_lp(b, base + 5);
+            write_lp(b, q.0 + 4, next);
+            b.set_word(base + 4, (b.word(base + 4) & 0xff00) | 2);
+            iocb = next;
+            n += 1;
+        }
+        n
+    }
+
+    fn serial_tx_pass(&mut self, b: &mut Board) -> bool {
+        let q = Queue(SRL);
+        if Self::mesa_holds(b, q.lock_mask(b)) {
+            return false;
+        }
+        let Some(s) = self.serial.as_mut() else { return true };
+        if !s.started {
+            return true;
+        }
+        b.set_word(SRL + 0x16, 0);
+        let mut iocb = q.current(b);
+        let mut notes = 0;
+        while iocb != 0 && b.word(SRL + 0x14) != 1 {
+            let Some(base) = translate(b, iocb) else { break };
+            let buf = read_lp(b, base);
+            let count = b.word(base + 2) as usize;
+            let data = vread(b, buf, 0, count).unwrap_or_default();
+            s.link.send(&data);
+            b.set_word(base + 3, data.len() as u16);
+            let next = read_lp(b, base + 5);
+            write_lp(b, q.0 + 4, next);
+            b.set_word(base + 4, (b.word(base + 4) & 0xff00) | 1);
+            notes += 1;
+            iocb = next;
+        }
+        b.set_word(SRL + 0x16, b.word(SRL + 0x14));
+        let bits = b.word(SRL + 0x13);
+        for _ in 0..notes {
+            self.notify(b, bits);
+        }
+        true
+    }
+
+    fn serial_rx_kick(&mut self, _b: &mut Board) -> bool {
+        if let Some(s) = self.serial.as_mut() {
+            s.rx_pending = true;
+        }
+        true
+    }
+
+    /// The receive thread: fill receive IOCBs, completing each when full
+    /// or when no byte has come for the read timeout.
+    fn serial_poll(&mut self, b: &mut Board) {
+        let now = self.now;
+        let Some(s) = self.serial.as_mut() else { return };
+        if !s.rx_pending || !s.started || !s.async_line || b.word(SRL + 0x14) == 1 {
+            return;
+        }
+        let q = Queue(SRL + 8);
+        if Self::mesa_holds(b, q.lock_mask(b)) {
+            return;
+        }
+        let mut notes = 0;
+        loop {
+            let iocb = q.current(b);
+            let Some(base) = translate(b, iocb).filter(|_| iocb != 0) else {
+                s.rx_pending = false;
+                break;
+            };
+            let buf = read_lp(b, base);
+            let count = b.word(base + 2) as usize;
+            let timeout = match b.word(SRL + 0x1c) {
+                0 => 4_000_000_000,
+                ms => ms as u64 * 1_000_000,
+            };
+            let deadline = *s.rx_deadline.get_or_insert(now + timeout);
+            let got = s.link.receive(count - s.rx_fill);
+            if !got.is_empty() {
+                vwrite(b, buf, s.rx_fill, &got);
+                s.rx_fill += got.len();
+                s.rx_deadline = Some(now + timeout);
+            }
+            let full = s.rx_fill >= count;
+            if !full && now < deadline {
+                break;
+            }
+            let st = if full || b.word(SRL + 0x1b) & 0xff == 4 { 1 } else { 8 };
+            b.set_word(base + 3, s.rx_fill as u16);
+            let next = read_lp(b, base + 5);
+            write_lp(b, q.0 + 4, next);
+            b.set_word(base + 4, (b.word(base + 4) & 0xff00) | st);
+            s.rx_fill = 0;
+            s.rx_deadline = None;
+            notes += 1;
+        }
+        let bits = b.word(SRL + 0x13);
+        for _ in 0..notes {
+            self.notify(b, bits);
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Display
+
+    /// dsppinit (seg63) for the host-VGA display: the control block and
+    /// the dirty-region FIFO.
+    fn dsp_preinit(&mut self, b: &mut Board) {
+        let Display::Vga { width, height } = self.cfg.display else { return };
+        let dcb = self.cfg.display.dcb();
+        Self::dcb_defaults(b, dcb);
+        for (i, v) in [(3, 2), (4, width), (5, height), (6, width >> 3), (7, 60)] {
+            b.set_word(dcb + i, v);
+        }
+        let f = self.cfg.fifo_depth / 2;
+        b.set_word(FIFO, 0);
+        b.set_word(FIFO + 1, 0xf406);
+        b.set_word(FIFO + 2, (0xf404 + f) as u16);
+        b.set_word(FIFO + 3, 0x8001);
+        b.set_word(SYS + 9, self.cfg.display.pages() as u16);
+    }
+
+    /// seg67: the control block's power-up contents.
+    fn dcb_defaults(b: &mut Board, dcb: u32) {
+        b.set_word(dcb, 0x001a);
+        b.set_word(dcb + 1, 0x0118);
+        b.set_word(dcb + 2, 0x001e);
+        b.set_word(dcb + 0x40, 0);
+        for i in 0..16 {
+            b.set_word(dcb + 0x80 + i, 0xffff);
+        }
+    }
+
+    /// dspinit (seg64), after the other agents: clear the bitmap; the
+    /// display program then attaches (DSP sets the read pointer to the
+    /// write pointer).
+    fn dsp_init(&mut self, b: &mut Board) {
+        let dcb = self.cfg.display.dcb();
+        if self.cfg.display == Display::Internal {
+            Self::dcb_defaults(b, dcb);
+            b.set_word(dcb + 3, 1);
+            b.set_word(SYS + 9, 0xf4);
+        }
+        for a in 0..self.cfg.display.pages() * 256 {
+            b.set_word(a, 0);
+        }
+        if let Display::Vga { .. } = self.cfg.display {
+            b.set_word(FIFO, b.word(FIFO + 1));
+        }
+        self.ink_black = b.word(dcb) & 0xe000 != 0;
+        self.load_cursor(b);
+        self.vga.iter_mut().for_each(|w| *w = 0);
+        self.frame_dirty = true;
+    }
+
+    fn load_cursor(&mut self, b: &Board) {
+        let dcb = self.cfg.display.dcb();
+        for i in 0..16 {
+            self.cursor[i] = b.word(dcb + 0x80 + i as u32);
+        }
+        self.cursor_at = (b.word(dcb + 1) as i16 as i32, b.word(dcb + 2) as i16 as i32);
+        self.frame_dirty = true;
+    }
+
+    /// The DSP program's main loop: consume FIFO entries.
+    fn drain_fifo(&mut self, b: &mut Board) {
+        let Display::Vga { width, .. } = self.cfg.display else { return };
+        let depth = (self.cfg.fifo_depth / 2).max(1);
+        let base = (self.cfg.display.pages() * 256) as u16;
+        let stride = width as u32 / 16;
+        let ring = |i: u32| FIFO + 6 + i;
+        let mut guard = 0;
+        loop {
+            let rp = b.word(FIFO);
+            let wp = b.word(FIFO + 1);
+            if rp == wp || rp < 0xf406 {
+                break;
+            }
+            guard += 1;
+            if guard > 4096 {
+                break;
+            }
+            let mut idx = (rp as u32 - 0xf406) % depth;
+            let next = |idx: &mut u32| {
+                let v = b.word(ring(*idx));
+                *idx = (*idx + 1) % depth;
+                v
+            };
+            let e = next(&mut idx);
+            if e < base {
+                let count = next(&mut idx) as u32;
+                self.copy_words(b, e as u32, count);
+            } else if e == 0xff00 {
+                let w = next(&mut idx) as u32;
+                let h = next(&mut idx) as u32;
+                let start = next(&mut idx) as u32;
+                for line in 0..h {
+                    self.copy_words(b, start + line * stride, w);
+                }
+            } else {
+                match (e - base) >> 1 {
+                    0 | 1 => self.load_cursor(b),
+                    2 => {
+                        self.ink_black = b.word(self.cfg.display.dcb()) & 0xe000 != 0;
+                        self.frame_dirty = true;
+                    }
+                    _ => self.beep = Some(200.0),
+                }
+            }
+            b.set_word(FIFO, (0xf406 + idx) as u16);
+        }
+    }
+
+    fn copy_words(&mut self, b: &Board, start: u32, count: u32) {
+        for a in start..(start + count).min(self.vga.len() as u32) {
+            self.vga[a as usize] = b.word(a);
+        }
+        self.frame_dirty = true;
+    }
+
+    /// Draw the screen.
+    pub fn render(&mut self, b: &Board) {
+        let (w, h) = self.cfg.display.size();
+        let stride = w / 16;
+        let internal = self.cfg.display == Display::Internal;
+        if internal {
+            let dcb = self.cfg.display.dcb();
+            self.ink_black = b.word(dcb) & 0xe000 != 0;
+            for i in 0..16 {
+                self.cursor[i] = b.word(dcb + 0x80 + i as u32);
+            }
+            self.cursor_at = (b.word(dcb + 1) as i16 as i32, b.word(dcb + 2) as i16 as i32);
+        }
+        let mut row = vec![0u16; stride];
+        for y in 0..h {
+            for (x, r) in row.iter_mut().enumerate() {
+                *r = if internal { b.word((y * stride + x) as u32) } else { self.vga[y * stride + x] };
+            }
+            let cy = y as i32 - self.cursor_at.1.max(0);
+            if (0..16).contains(&cy) {
+                let bits = self.cursor[cy as usize] as u32;
+                let cx = self.cursor_at.0.max(0) as usize;
+                let (wi, sh) = (cx / 16, cx % 16);
+                let wide = (bits << 16) >> sh;
+                if wi < stride {
+                    row[wi] |= (wide >> 16) as u16;
+                }
+                if wi + 1 < stride {
+                    row[wi + 1] |= wide as u16;
+                }
+            }
+            self.fb.draw_words(y, 0, &row, !self.ink_black);
+        }
+        self.fb.frames += 1;
+        self.frame_dirty = false;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Xfer {
+    Read,
+    Write,
+    Verify,
+}

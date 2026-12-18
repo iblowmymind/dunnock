@@ -555,6 +555,7 @@ impl Settings {
                 });
             }
             Model::Dolphin => self.dolphin_system(ui),
+            Model::ViewBoard1 | Model::ViewBoard2 | Model::ViewBoard3 => self.viewboard_system(ui),
             Model::Dorado => self.dorado_system(ui),
             Model::Alto => self.alto_system(ui),
             Model::Daybreak | Model::Duke => {
@@ -569,6 +570,35 @@ impl Settings {
                 self.section_advanced(ui, duke);
                 self.edit.daybreak.normalize();
             }
+        }
+    }
+
+    fn viewboard_system(&mut self, ui: &mut egui::Ui) {
+        let vb1 = self.edit.model == Model::ViewBoard1;
+        let key = "viewboard.display".to_string();
+        let current = self.edit.options.get(&key).cloned().unwrap_or_default();
+        let mut choice = if current.trim().is_empty() { if vb1 { "19in".to_string() } else { "1024x768".to_string() } } else { current.clone() };
+        let label = |c: &str| match c {
+            "19in" => "19-inch display (1152 × 864)".to_string(),
+            s => format!("PC display, {}", s.replace('x', " × ")),
+        };
+        widgets::card(ui, "Display", |ui| {
+            widgets::form(ui, "vbsys", |ui| {
+                widgets::row(ui, "Screen", |ui| {
+                    egui::ComboBox::from_id_salt("vbdsp").width(240.0).selected_text(label(&choice)).show_ui(ui, |ui| {
+                        if vb1 {
+                            ui.selectable_value(&mut choice, "19in".to_string(), label("19in"));
+                        }
+                        for s in ["640x480", "800x600", "1024x768"] {
+                            ui.selectable_value(&mut choice, s.to_string(), label(s));
+                        }
+                    });
+                });
+            });
+            widgets::hint(ui, "The board has 4 MB of memory. ViewBoard III is the Micro Channel board.");
+        });
+        if choice != current {
+            self.edit.options.insert(key, choice);
         }
     }
 

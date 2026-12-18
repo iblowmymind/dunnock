@@ -946,6 +946,13 @@ fn system_rows(c: &Config) -> Rows {
         Model::Dandelion => {
             r.push(("Memory".into(), format!("{} KW", c.memory_kw)));
         }
+        Model::ViewBoard1 | Model::ViewBoard2 | Model::ViewBoard3 => {
+            r.push(("Memory".into(), "4 MB".into()));
+            let d = crate::machine::viewboard::display_for(c.model.viewboard_variant().unwrap(), c);
+            let (w, h) = d.size();
+            let kind = if d == crate::machine::viewboard::host::Display::Internal { "19-inch display" } else { "PC display" };
+            r.push(("Display".into(), format!("{kind}, {w} × {h}")));
+        }
         Model::Dolphin => {
             let o = |k: &str, d: &str| c.options.get(&format!("dolphin.{k}")).cloned().unwrap_or_else(|| d.to_string());
             let boards: usize = o("storage_boards", "6").parse().unwrap_or(6);

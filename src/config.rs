@@ -745,7 +745,7 @@ impl Config {
                 ClockOffset::parse(v).ok_or_else(bad)?;
                 self.options.insert("localnet.time_offset".into(), v.to_string());
             }
-            ("dorado" | "dolphin" | "alto" | "localnet", k) => {
+            ("dorado" | "dolphin" | "alto" | "localnet" | "viewboard", k) => {
                 self.options.insert(format!("{section}.{k}"), v.to_string());
             }
             ("system", "memory") => {

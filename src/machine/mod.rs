@@ -7,6 +7,7 @@ pub mod dolphin;
 pub mod dorado;
 pub mod daybreak;
 pub mod duke;
+pub mod viewboard;
 
 use crate::input::{Key, MouseButton};
 use crate::video::Framebuffer;
@@ -26,10 +27,40 @@ pub enum Model {
     Dorado,
     /// Xerox Alto I or Alto II XM.
     Alto,
+    /// XGV-PC ViewBoard I: ISA Mesa processor with its own 19-inch display.
+    ViewBoard1,
+    /// XGV-PC ViewBoard II: ISA Mesa processor using the PC's VGA.
+    ViewBoard2,
+    /// XGV-PC ViewBoard III: Micro Channel Mesa processor.
+    ViewBoard3,
 }
 
 impl Model {
-    pub const ALL: [Model; 6] = [Model::Alto, Model::Dorado, Model::Dolphin, Model::Dandelion, Model::Daybreak, Model::Duke];
+    pub const ALL: [Model; 9] = [
+        Model::Alto,
+        Model::Dorado,
+        Model::Dolphin,
+        Model::Dandelion,
+        Model::Daybreak,
+        Model::Duke,
+        Model::ViewBoard1,
+        Model::ViewBoard2,
+        Model::ViewBoard3,
+    ];
+
+    /// Whether this is one of the XGV-PC's ViewBoards.
+    pub fn is_viewboard(self) -> bool {
+        matches!(self, Model::ViewBoard1 | Model::ViewBoard2 | Model::ViewBoard3)
+    }
+
+    pub fn viewboard_variant(self) -> Option<viewboard::Variant> {
+        match self {
+            Model::ViewBoard1 => Some(viewboard::Variant::One),
+            Model::ViewBoard2 => Some(viewboard::Variant::Two),
+            Model::ViewBoard3 => Some(viewboard::Variant::Three),
+            _ => None,
+        }
+    }
 
     /// Whether the machine has a floppy drive.
     pub fn has_floppy(self) -> bool {
@@ -40,6 +71,7 @@ impl Model {
     pub fn floppy_kind(self) -> &'static str {
         match self {
             Model::Dandelion => "8-inch floppy",
+            m if m.is_viewboard() => "3½-inch floppy",
             _ => "5¼-inch floppy",
         }
     }
@@ -50,6 +82,7 @@ impl Model {
             Model::Dolphin => "Shugart SA4000",
             Model::Dorado => "Trident",
             Model::Alto => "Diablo",
+            m if m.is_viewboard() => "BTYDSK01.DSK",
             _ => "Rigid disk",
         }
     }
@@ -85,6 +118,9 @@ impl Model {
             Model::Dolphin => "1100",
             Model::Dorado => "1132",
             Model::Alto => "alto",
+            Model::ViewBoard1 => "viewboard1",
+            Model::ViewBoard2 => "viewboard2",
+            Model::ViewBoard3 => "viewboard3",
         }
     }
 
@@ -97,6 +133,9 @@ impl Model {
             Model::Dolphin => "Xerox 1100 (Dolphin)",
             Model::Dorado => "Xerox 1132 (Dorado)",
             Model::Alto => "Xerox Alto",
+            Model::ViewBoard1 => "Xerox ViewBoard I (XGV-PC)",
+            Model::ViewBoard2 => "Xerox ViewBoard II (XGV-PC)",
+            Model::ViewBoard3 => "Xerox ViewBoard III (XGV-PC)",
         }
     }
 
@@ -108,6 +147,9 @@ impl Model {
             "1100" | "dolphin" | "d0" => Some(Model::Dolphin),
             "1132" | "dorado" | "d1" => Some(Model::Dorado),
             "alto" | "alto2" | "altoii" | "alto-ii" => Some(Model::Alto),
+            "viewboard1" | "viewboard-i" | "viewboardi" | "vb1" | "xgv-pc" => Some(Model::ViewBoard1),
+            "viewboard2" | "viewboard-ii" | "viewboardii" | "vb2" => Some(Model::ViewBoard2),
+            "viewboard3" | "viewboard-iii" | "viewboardiii" | "vb3" => Some(Model::ViewBoard3),
             _ => None,
         }
     }
@@ -184,6 +226,7 @@ pub fn create(cfg: &crate::config::Config) -> std::io::Result<Box<dyn Machine>> 
         Model::Dolphin => Ok(Box::new(dolphin::Dolphin::new(cfg)?)),
         Model::Dorado => Ok(Box::new(dorado::system::Dorado::new(cfg)?)),
         Model::Alto => Ok(Box::new(alto::system::Alto::new(cfg)?)),
+        Model::ViewBoard1 | Model::ViewBoard2 | Model::ViewBoard3 => Ok(Box::new(viewboard::ViewBoard::new(cfg.model.viewboard_variant().unwrap(), cfg)?)),
     }
 }
 
@@ -196,6 +239,7 @@ pub fn key_label(model: Model, key: Key) -> Option<&'static str> {
         Model::Daybreak | Model::Duke => daybreak::Daybreak::key_label(key),
         Model::Dolphin => dolphin::utvfc::key_label(key),
         Model::Dorado | Model::Alto => dorado::devices::key_label(key),
+        Model::ViewBoard1 | Model::ViewBoard2 | Model::ViewBoard3 => viewboard::ViewBoard::key_label(key),
     }
 }
 
@@ -222,6 +266,7 @@ pub fn disk_types(model: Model) -> Vec<(&'static str, String)> {
         ],
         Model::Dorado => dorado::devices::disk_types(),
         Model::Alto => alto::disk::disk_types(),
+        Model::ViewBoard1 | Model::ViewBoard2 | Model::ViewBoard3 => viewboard::DISK_SIZES.iter().map(|&mb| (viewboard::disk_key(mb), format!("{mb} MB BTYDSK01.DSK virtual disk ({} cylinders)", mb * 64))).collect(),
     }
 }
 
@@ -233,7 +278,7 @@ pub fn is_trident_disk_type(model: Model, kind: &str) -> bool {
 
 pub fn disk_types_text() -> String {
     let mut s = String::new();
-    for m in [Model::Alto, Model::Dorado, Model::Dolphin, Model::Dandelion, Model::Daybreak] {
+    for m in [Model::Alto, Model::Dorado, Model::Dolphin, Model::Dandelion, Model::Daybreak, Model::ViewBoard1] {
         s.push_str(&format!("{}:\n", m.label()));
         for (k, d) in disk_types(m) {
             s.push_str(&format!("  {k:<10} {d}\n"));
@@ -290,6 +335,7 @@ pub fn new_disk(model: Model, kind: &str, path: &std::path::Path, host_id: u64) 
         }
         Model::Dorado => dorado::devices::new_disk(kind, path),
         Model::Alto => alto::disk::new_disk(kind, path),
+        Model::ViewBoard1 | Model::ViewBoard2 | Model::ViewBoard3 => viewboard::new_disk(kind, path),
     }
 }
 

@@ -1,0 +1,398 @@
+//! Xerox ViewBoard I, II and III: the Mesa processor boards of the XGV-PC
+//! (GlobalView for the PC, internally "Bounty").
+//!
+//! A ViewBoard is a 6085 Mesa processor (the Daybreak CP, with 4 MB of its
+//! own memory) on a PC card: ISA for ViewBoard I and II, Micro Channel for
+//! ViewBoard III.  It has no I/O processor; the PC, running OS/2 and
+//! TCALLEE.EXE, does every device's work through shared memory.  Dunnock
+//! emulates the board at the register level (`board`) and re-implements
+//! the PC's side (`host`).
+//!
+//! * ViewBoard I: ISA, with its own 19-inch 1152 x 864 display (DSP19IN).
+//! * ViewBoard II: ISA, the display on the PC's VGA (DSPVGA).
+//! * ViewBoard III: Micro Channel (PS/2), the display on the PC's VGA.
+
+pub mod board;
+pub mod host;
+pub mod keyboard;
+#[cfg(test)]
+mod tests;
+
+use crate::config::{BootDevice, Config, NetInterface};
+use crate::input::{Key, MouseButton};
+use crate::media::floppy::FloppyImage;
+use crate::video::Framebuffer;
+use board::{Board, Bus};
+use host::{Boot, DiskFile, Display, Host, HostConfig, State};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+/// Nanoseconds per microcycle (the 6085's 8 MHz processor clock).
+pub const NS_PER_CLOCK: u64 = 125;
+/// Microcycles between visits of the host.
+const SLICE: u32 = 512;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Variant {
+    One,
+    Two,
+    Three,
+}
+
+impl Variant {
+    pub fn name(self) -> &'static str {
+        match self {
+            Variant::One => "Xerox ViewBoard I",
+            Variant::Two => "Xerox ViewBoard II",
+            Variant::Three => "Xerox ViewBoard III",
+        }
+    }
+
+    pub fn bus(self) -> Bus {
+        if self == Variant::Three { Bus::Mca } else { Bus::Isa }
+    }
+
+    /// The display the board drives unless configured otherwise.
+    pub fn default_display(self) -> Display {
+        match self {
+            Variant::One => Display::Internal,
+            _ => Display::Vga { width: 1024, height: 768 },
+        }
+    }
+}
+
+/// `viewboard.display`: "19in" (ViewBoard I only) or WIDTHxHEIGHT for the
+/// PC's display (640x480, 800x600, 1024x768).
+pub fn display_for(variant: Variant, cfg: &Config) -> Display {
+    match cfg.option("viewboard.display").map(str::trim) {
+        Some(s) if s.eq_ignore_ascii_case("19in") || s.eq_ignore_ascii_case("internal") => {
+            if variant == Variant::One { Display::Internal } else { variant.default_display() }
+        }
+        Some(s) => match s.split_once(['x', 'X']).and_then(|(w, h)| Some((w.trim().parse::<u16>().ok()?, h.trim().parse::<u16>().ok()?))) {
+            Some((w, h)) if w % 16 == 0 && (320..=1600).contains(&w) && (200..=1200).contains(&h) => Display::Vga { width: w, height: h },
+            _ => variant.default_display(),
+        },
+        None => variant.default_display(),
+    }
+}
+
+/// The microcode and boot files of XGV-PC 3.2 (the same for every board).
+struct Roms {
+    btyinit: Vec<u8>,
+    btymesa: Vec<u8>,
+    germ: Vec<u8>,
+}
+
+impl Roms {
+    fn load() -> io::Result<Roms> {
+        let dir = crate::config::rom_dir().join("viewboard");
+        let read = |n: &str| std::fs::read(dir.join(n)).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", dir.join(n).display())));
+        Ok(Roms { btyinit: read("btyinit.mmc")?, btymesa: read("btymesa.mmc")?, germ: read("btygerm.dat")? })
+    }
+}
+
+/// BOOTPAGE.DAT: the first pages of a new BTYDSK01.DSK.
+pub fn bootpage() -> io::Result<Vec<u8>> {
+    std::fs::read(crate::config::rom_dir().join("viewboard").join("bootpage.dat"))
+}
+
+pub struct ViewBoard {
+    variant: Variant,
+    board: Board,
+    host: Host,
+    roms: Roms,
+    now: u64,
+    debt: i64,
+    clock_frac: u64,
+    last_render: Option<Instant>,
+    disk_path: Option<PathBuf>,
+    floppy_path: Option<PathBuf>,
+    floppy_wp: bool,
+    hcfg: HostConfigTemplate,
+}
+
+/// What a reset rebuilds the host from.
+#[derive(Clone)]
+struct HostConfigTemplate {
+    display: Display,
+    boot: Boot,
+    id: [u8; 6],
+    ether: bool,
+    printer: bool,
+    tod: i64,
+    net: (String, [u8; 6]),
+    dce: String,
+    rs232: Option<String>,
+}
+
+impl ViewBoard {
+    pub fn new(variant: Variant, cfg: &Config) -> io::Result<ViewBoard> {
+        let id = cfg.host_mac();
+        let boot = match cfg.boot {
+            BootDevice::Floppy | BootDevice::FloppyDiagnostics => Boot::Floppy,
+            BootDevice::Ethernet | BootDevice::EthernetDiagnostics | BootDevice::AlternateEthernet => Boot::Ether,
+            _ => Boot::Disk,
+        };
+        let rs232 = cfg.rs232.trim();
+        let hcfg = HostConfigTemplate {
+            display: display_for(variant, cfg),
+            boot,
+            id,
+            ether: cfg.net_interface != NetInterface::None,
+            printer: !cfg.dce.trim().is_empty() && !cfg.dce.trim().eq_ignore_ascii_case("none"),
+            tod: cfg.tod_seconds().map(|t| t as i64).unwrap_or(0),
+            net: (cfg.network_spec(), id),
+            dce: cfg.dce.clone(),
+            rs232: (!rs232.is_empty() && !rs232.eq_ignore_ascii_case("none")).then(|| rs232.to_string()),
+        };
+        let mut m = ViewBoard {
+            variant,
+            board: Board::new(variant.bus(), id),
+            host: Self::make_host(&hcfg, 0),
+            roms: Roms::load()?,
+            now: 0,
+            debt: 0,
+            clock_frac: 0,
+            last_render: None,
+            disk_path: cfg.hard_disk.clone(),
+            floppy_path: cfg.floppy.clone(),
+            floppy_wp: cfg.floppy_write_protect,
+            hcfg,
+        };
+        m.power_on()?;
+        Ok(m)
+    }
+
+    fn make_host(t: &HostConfigTemplate, now: u64) -> Host {
+        let cfg = HostConfig {
+            display: t.display,
+            boot: t.boot,
+            id: t.id,
+            ether: t.ether,
+            serial: t.rs232.is_some(),
+            printer: t.printer,
+            fifo_depth: 0x14,
+        };
+        let link = crate::net::open_link(&t.net.0, t.net.1);
+        let printer = crate::serial::Link::open(&t.dce).unwrap_or(crate::serial::Link::None);
+        let serial = t.rs232.as_deref().map(|s| crate::serial::Link::open(s).unwrap_or(crate::serial::Link::None));
+        Host::new(cfg, now, t.tod + (now / 1_000_000_000) as i64, link, printer, serial)
+    }
+
+    /// TCALLEE's start: open the disk and floppy, load the board, start Mesa.
+    fn power_on(&mut self) -> io::Result<()> {
+        if let Some(p) = &self.disk_path {
+            match DiskFile::open(p) {
+                Ok(mut d) => match d.bind(self.hcfg.id) {
+                    Ok(()) => self.host.disk = Some(d),
+                    Err(e) => self.fail(e),
+                },
+                Err(e) => self.fail(format!("{}: {e}", p.display())),
+            }
+        }
+        if let Some(p) = &self.floppy_path {
+            let mut img = FloppyImage::load(p)?;
+            img.write_protected |= self.floppy_wp;
+            self.host.floppy = Some(img);
+        }
+        if self.host.state == State::Running {
+            if let Err(e) = self.host.boot(&mut self.board, &self.roms.btyinit, &self.roms.btymesa, &self.roms.germ) {
+                self.fail(e);
+            }
+        }
+        Ok(())
+    }
+
+    fn fail(&mut self, msg: String) {
+        eprintln!("viewboard: {msg}");
+        self.host.message = msg;
+        self.host.state = State::Failed;
+    }
+
+    pub fn key_label(key: Key) -> Option<&'static str> {
+        keyboard::key_label(key)
+    }
+
+    pub fn board(&self) -> &Board {
+        &self.board
+    }
+
+    pub fn host(&self) -> &Host {
+        &self.host
+    }
+
+    fn render(&mut self) {
+        self.host.render(&self.board);
+        self.last_render = Some(Instant::now());
+    }
+}
+
+impl crate::machine::Machine for ViewBoard {
+    fn name(&self) -> &'static str {
+        self.variant.name()
+    }
+
+    fn run_for(&mut self, ns: u64) {
+        self.run_for_deferred(ns);
+        let due = self.last_render.map(|t| t.elapsed().as_millis() >= 15).unwrap_or(true);
+        if due && (self.host.frame_dirty || self.host.cfg.display == Display::Internal) {
+            self.render();
+        }
+    }
+
+    fn run_for_deferred(&mut self, ns: u64) {
+        if let Some(f) = self.host.floppy.as_mut() {
+            f.flush_due();
+        }
+        self.debt += ns as i64;
+        while self.debt > 0 {
+            if self.host.state == State::Running {
+                self.board.run(SLICE);
+            }
+            let ns = SLICE as u64 * NS_PER_CLOCK + self.clock_frac;
+            self.clock_frac = 0;
+            self.now += ns;
+            self.debt -= ns as i64;
+            self.host.service(&mut self.board, self.now);
+        }
+    }
+
+    fn now_ns(&self) -> u64 {
+        self.now
+    }
+
+    fn framebuffer(&self) -> &Framebuffer {
+        &self.host.fb
+    }
+
+    fn refresh_display(&mut self) {
+        self.render();
+    }
+
+    fn key(&mut self, key: Key, down: bool) {
+        self.host.key(&mut self.board, key, down);
+    }
+
+    fn peek(&mut self, addr: u32, len: usize) -> Vec<u8> {
+        (0..len).map(|i| self.board.ram[(addr as usize + i) % self.board.ram.len()]).collect()
+    }
+
+    fn dump_memory(&mut self, p: &str) {
+        let _ = std::fs::write(format!("{p}.ram"), &self.board.ram);
+    }
+
+    fn mouse_move(&mut self, dx: i32, dy: i32) {
+        self.host.mouse_move(dx, dy);
+    }
+
+    fn mouse_button(&mut self, b: MouseButton, down: bool) {
+        let i = match b {
+            MouseButton::Left => 0,
+            MouseButton::Right => 1,
+            MouseButton::Middle => 2,
+        };
+        self.host.mouse_button(&mut self.board, i, down);
+    }
+
+    fn mp_code(&self) -> Option<u16> {
+        self.host.mp
+    }
+
+    fn insert_floppy(&mut self, path: Option<&Path>) -> io::Result<()> {
+        if let Some(f) = self.host.floppy.as_mut() {
+            f.save_if_modified()?;
+        }
+        self.host.floppy = match path {
+            Some(p) => {
+                let mut img = FloppyImage::load(p)?;
+                img.write_protected |= self.floppy_wp;
+                Some(img)
+            }
+            None => None,
+        };
+        self.floppy_path = path.map(Path::to_path_buf);
+        self.host.floppy_changed(&mut self.board);
+        Ok(())
+    }
+
+    fn shutdown(&mut self) {
+        if let Some(f) = self.host.floppy.as_mut() {
+            let _ = f.save_if_modified();
+        }
+        // Debugging aids shared with the 6085 (DUNNOCK_OPCOUNT, DUNNOCK_OPHIST).
+        if let Some(c) = &self.board.cp.op_count {
+            eprintln!("opcode dispatch counts (opcode=count):");
+            for (i, n) in c.iter().enumerate().filter(|(_, n)| **n > 0) {
+                eprint!("{i:02x}={n} ");
+            }
+            eprintln!();
+        }
+        if let Some(h) = &self.board.cp.map_hist {
+            eprintln!("last {} Map<- references (uPC vpage=entry):", h.len());
+            for (i, (pc, va, e)) in h.iter().enumerate() {
+                eprint!("{pc:03x}:{va:05x}={e:04x}{}", if i % 8 == 7 { "\n" } else { " " });
+            }
+            eprintln!();
+        }
+        if let Some(h) = &self.board.cp.op_hist {
+            eprintln!("last {} opcode dispatches (uPC: opcode):", h.len());
+            for (i, (pc, op, ib)) in h.iter().enumerate() {
+                eprint!("{pc:03x}:{op:02x}@{ib:05x}{}", if i % 8 == 7 { "\n" } else { " " });
+            }
+            eprintln!();
+        }
+    }
+
+    fn status(&self) -> String {
+        let s = match self.host.state {
+            State::Running => match self.host.mp {
+                Some(mp) => format!("MP {mp:04}"),
+                None => "running".to_string(),
+            },
+            _ => self.host.message.clone(),
+        };
+        format!("{}: {s}", self.variant.name())
+    }
+
+    fn reset(&mut self) {
+        self.shutdown();
+        self.board = Board::new(self.variant.bus(), self.hcfg.id);
+        self.host = Self::make_host(&self.hcfg, self.now);
+        if let Err(e) = self.power_on() {
+            self.fail(e.to_string());
+        }
+    }
+
+    fn beeper(&self) -> Option<f64> {
+        self.host.beep
+    }
+}
+
+/// Disk sizes offered for a new BTYDSK01.DSK (INSTALL takes any whole
+/// number of megabytes from 20 to 999).
+pub const DISK_SIZES: [u32; 6] = [20, 40, 80, 120, 200, 300];
+
+pub fn disk_key(mb: u32) -> &'static str {
+    match mb {
+        20 => "20mb",
+        40 => "40mb",
+        80 => "80mb",
+        120 => "120mb",
+        200 => "200mb",
+        _ => "300mb",
+    }
+}
+
+/// Create a BTYDSK01.DSK of `kind` ("NNmb", or a bare number of megabytes)
+/// as INSTALL.EXE does.
+pub fn new_disk(kind: &str, path: &Path) -> Result<String, String> {
+    let k = kind.trim().to_ascii_lowercase();
+    let mb: u32 = k.trim_end_matches("mb").trim().parse().map_err(|_| format!("unknown ViewBoard disk size {kind} (20mb..999mb)"))?;
+    if !(20..=999).contains(&mb) {
+        return Err(format!("ViewBoard disks are 20 to 999 MB, not {mb}"));
+    }
+    let bp = bootpage().map_err(|e| format!("bootpage.dat: {e}"))?;
+    DiskFile::create(path, mb, &bp).map_err(|e| e.to_string())?;
+    Ok(format!("{mb} MB XGV-PC virtual disk (BOOTPAGE installed; bound to the board on first use)"))
+}

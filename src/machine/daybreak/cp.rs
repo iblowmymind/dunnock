@@ -105,6 +105,24 @@ impl ControlStore {
         self.ops[a] = op;
     }
 
+    /// Write one 16-bit part of the microword at control-store address
+    /// `addr` (any bank): part 0 = bits 47-32, 1 = 31-16, 2 = 15-0.  This is
+    /// how boards loaded from a PC host (the ViewBoard) reach the store.
+    pub fn write_part(&mut self, addr: usize, part: usize, v: u16) {
+        let a = addr % (BANKS * BANK_WORDS);
+        let shift = 32 - 16 * part.min(2) as u32;
+        let w = (self.words[a] & !(0xffffu64 << shift)) | ((v as u64) << shift);
+        self.words[a] = w;
+        let mut op = MicroOp::decode(w);
+        op.inia ^= 0x00f;
+        self.ops[a] = op;
+    }
+
+    /// Read one 16-bit part of a microword (see `write_part`).
+    pub fn read_part(&self, addr: usize, part: usize) -> u16 {
+        (self.words[addr % (BANKS * BANK_WORDS)] >> (32 - 16 * part.min(2) as u32)) as u16
+    }
+
     /// Read back one byte lane of a microword (the IOP's diagnostics verify
     /// the control store through the ports they load it by).
     /// With IOPRdNIA set the store is addressed by the halted processor's
