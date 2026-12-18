@@ -347,6 +347,8 @@ pub struct Host {
     rx_ring: VecDeque<Vec<u8>>,
     rx_posted: bool,
     missed: u16,
+    /// When Mesa last transmitted, if the host may wait for the answer.
+    awaiting: Option<u64>,
     ether_running: bool,
     pub frames_sent: u64,
     // beeper
@@ -395,6 +397,7 @@ impl Host {
             rx_ring: VecDeque::new(),
             rx_posted: false,
             missed: 0,
+            awaiting: None,
             ether_running: true,
             frames_sent: 0,
             beep: None,
@@ -519,9 +522,15 @@ impl Host {
         }
         let lock = b.word(SYS);
         if Self::mesa_holds(b, lock) {
+            if self.trace {
+                eprintln!("  [{:.4}] notify {:04x} postponed: Mesa holds lock", self.now as f64 / 1e9, self.notify_pending);
+            }
             return;
         }
         let w = b.word(SYS + 1);
+        if self.trace {
+            eprintln!("  [{:.4}] notify {:04x} (w1 was {w:04x}, IOR {:04x})", self.now as f64 / 1e9, self.notify_pending, b.word(IOR));
+        }
         b.set_word(SYS + 1, w | self.notify_pending);
         self.notify_pending = 0;
         Self::doorbell(b);
@@ -1427,10 +1436,9 @@ impl Host {
         f.len() >= 14 && f[12] == 0x06 && (f[0] & 1 != 0 || f[..6] == self.station)
     }
 
-    fn ether_poll(&mut self, b: &mut Board) {
-        if !self.cfg.ether {
-            return;
-        }
+    /// Take what the network has delivered into ETHDD's five-frame ring.
+    fn pull_frames(&mut self) -> bool {
+        let mut got = false;
         while let Some(f) = self.link.poll() {
             if !self.ether_running || !self.ether_accepts(&f) {
                 continue;
@@ -1440,7 +1448,42 @@ impl Host {
                 self.missed = self.missed.wrapping_add(1);
             }
             self.rx_ring.push_back(f);
+            got = true;
         }
+        got
+    }
+
+    /// Keep the network's round trip short in processor time.  On a real
+    /// network a server answers within a millisecond or so, and the Bounty
+    /// germ abandons a boot when a reply takes much longer than that; the
+    /// emulated network answers only when the host gets to it.  So after
+    /// Mesa transmits with a receive buffer posted, the host waits (in real
+    /// time, emulated time standing still) for the answer, up to 50 ms.
+    pub fn await_reply(&mut self) {
+        let Some(sent) = self.awaiting else { return };
+        if !self.cfg.ether || !self.rx_ring.is_empty() || self.now.saturating_sub(sent) > 20_000_000 {
+            self.awaiting = None;
+            return;
+        }
+        if !self.rx_posted {
+            // Mesa arms its receive buffer a few milliseconds later.
+            return;
+        }
+        self.awaiting = None;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+        while std::time::Instant::now() < deadline {
+            if self.pull_frames() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+    }
+
+    fn ether_poll(&mut self, b: &mut Board) {
+        if !self.cfg.ether {
+            return;
+        }
+        self.pull_frames();
         if !self.rx_posted || self.rx_ring.is_empty() {
             if self.trace && !self.rx_ring.is_empty() && self.now % 1_000_000_000 < 300_000 {
                 eprintln!("  ether: {} frames waiting, receive not armed (head {:06x}, stop {})", self.rx_ring.len(), Queue(ETH).current(b), b.word(ETH + 0x14));
@@ -1506,6 +1549,7 @@ impl Host {
                     }
                     self.link.send(&f);
                     self.frames_sent += 1;
+                    self.awaiting = Some(self.now);
                 }
             }
             let next = read_lp(b, base + 6);

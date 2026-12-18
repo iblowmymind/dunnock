@@ -259,8 +259,14 @@ impl crate::machine::Machine for ViewBoard {
             f.flush_due();
         }
         self.debt += ns as i64;
+        if let Some((t, path)) = std::env::var("DUNNOCK_VB_DUMP_AT").ok().and_then(|v| v.split_once(':').map(|(a, b)| (a.parse::<f64>().unwrap_or(0.0), b.to_string()))) {
+            if self.now as f64 / 1e9 >= t && !std::path::Path::new(&path).exists() {
+                let _ = std::fs::write(&path, &self.board.ram);
+            }
+        }
         while self.debt > 0 {
             if self.host.state == State::Running {
+                self.host.await_reply();
                 self.board.run(SLICE);
             }
             let ns = SLICE as u64 * NS_PER_CLOCK + self.clock_frac;
