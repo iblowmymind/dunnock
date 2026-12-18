@@ -111,73 +111,136 @@ fn runner(core: Arc<FairMutex<Core>>, beep: Arc<AtomicU32>) {
     }
 }
 
-/// An Alto's removable rigid-disk drives beyond the Diablo in unit 0.
+/// Drives with removable packs listed in the Storage menu: an Alto's
+/// beyond the Diablo in unit 0, and the Trident drives on an 8010's
+/// large-disk controller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AltoDrive {
+pub enum PackDrive {
     Diablo1,
+    /// An Alto Trident (`alto.tridentN`).
     Trident(usize),
+    /// A Trident on the 8010's large-disk controller (`[disks] tridentN`).
+    DlionTrident(usize),
 }
 
-impl AltoDrive {
-    /// The Alto's drive slots. Diablo drive 1 is part of the machine; a
-    /// Trident is present for its configuration key, with an empty value
-    /// meaning its pack is out.
-    pub(crate) fn configured(cfg: &Config) -> Vec<AltoDrive> {
-        if cfg.model != Model::Alto {
-            return Vec::new();
-        }
-        let mut drives = vec![AltoDrive::Diablo1];
-        for unit in 0..machine::alto::trident::MAX_DRIVES {
-            if cfg.options.contains_key(&format!("alto.trident{unit}")) {
-                drives.push(AltoDrive::Trident(unit));
+/// A Storage menu row: the drive, the file name of its pack, if one is
+/// in, and the drive's kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackRow {
+    pub drive: PackDrive,
+    pub image: Option<String>,
+    pub kind: &'static str,
+}
+
+impl PackRow {
+    pub(crate) fn text(&self) -> String {
+        format!("    {}: {} ({})", self.drive.unit(), self.image.as_deref().unwrap_or("No pack"), self.kind)
+    }
+}
+
+impl PackDrive {
+    /// The machine's drive slots.  Alto: Diablo drive 1 is part of the
+    /// machine; a Trident is present for its configuration key, with an
+    /// empty value meaning its pack is out.  8010: with the large-disk
+    /// controller, its four Trident units.
+    pub(crate) fn configured(cfg: &Config) -> Vec<PackDrive> {
+        match cfg.model {
+            Model::Alto => {
+                let mut drives = vec![PackDrive::Diablo1];
+                for unit in 0..machine::alto::trident::MAX_DRIVES {
+                    if cfg.options.contains_key(&format!("alto.trident{unit}")) {
+                        drives.push(PackDrive::Trident(unit));
+                    }
+                }
+                drives
             }
+            Model::Dandelion if cfg.trident_controller => (0..crate::config::TRIDENT_UNITS).map(PackDrive::DlionTrident).collect(),
+            _ => Vec::new(),
         }
-        drives
     }
 
-    pub(crate) fn key(self) -> String {
+    /// The pack in the drive, if one is in.
+    pub(crate) fn image(self, cfg: &Config) -> Option<PathBuf> {
         match self {
-            AltoDrive::Diablo1 => "alto.disk1".into(),
-            AltoDrive::Trident(unit) => format!("alto.trident{unit}"),
+            PackDrive::Diablo1 => cfg.option("alto.disk1").filter(|path| !path.is_empty()).map(PathBuf::from),
+            PackDrive::Trident(unit) => cfg.option(&format!("alto.trident{unit}")).filter(|path| !path.is_empty()).map(PathBuf::from),
+            PackDrive::DlionTrident(unit) => cfg.trident_disks[unit].clone(),
         }
     }
 
-    pub(crate) fn image<'a>(self, cfg: &'a Config) -> Option<&'a str> {
-        cfg.option(&self.key()).filter(|path| !path.is_empty())
+    /// Put a pack in the drive, or take it out (None).
+    pub(crate) fn set(self, cfg: &mut Config, pack: Option<PathBuf>) {
+        let text = || pack.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+        match self {
+            PackDrive::Diablo1 => {
+                cfg.options.insert("alto.disk1".into(), text());
+            }
+            PackDrive::Trident(unit) => {
+                cfg.options.insert(format!("alto.trident{unit}"), text());
+            }
+            PackDrive::DlionTrident(unit) => cfg.trident_disks[unit] = pack,
+        }
     }
 
-    /// The configured drives as menu rows: drive and pack file name, if one is in.
-    pub(crate) fn menu_rows(cfg: &Config) -> Vec<(AltoDrive, Option<String>)> {
+    /// Why `path` cannot go in this drive, if it cannot.
+    pub(crate) fn refuse(self, path: &Path) -> Option<String> {
+        match self {
+            PackDrive::DlionTrident(_) if !machine::dandelion::trident::is_trident_image(path) => {
+                Some(format!("{} is not a Trident pack. Make one with New Disk (T-80 or T-300).", file_name(path)))
+            }
+            _ => None,
+        }
+    }
+
+    /// The configured drives as menu rows.
+    pub(crate) fn menu_rows(cfg: &Config) -> Vec<PackRow> {
         Self::configured(cfg)
             .into_iter()
-            .map(|drive| (drive, drive.image(cfg).map(|path| file_name(Path::new(path)))))
+            .map(|drive| {
+                let path = drive.image(cfg);
+                let kind = match drive {
+                    PackDrive::Diablo1 => "Diablo",
+                    PackDrive::Trident(_) => "Trident",
+                    PackDrive::DlionTrident(_) => match path.as_deref().and_then(trident_type) {
+                        Some(machine::dandelion::trident::TridentType::T80) => "T-80",
+                        Some(machine::dandelion::trident::TridentType::T300) => "T-300",
+                        None => "Trident",
+                    },
+                };
+                PackRow { drive, image: path.as_deref().map(file_name), kind }
+            })
             .collect()
     }
 
     pub(crate) fn label(self) -> String {
         match self {
-            AltoDrive::Diablo1 => "Diablo drive 1".into(),
-            AltoDrive::Trident(unit) => format!("Trident drive {unit}"),
+            PackDrive::Diablo1 => "Diablo drive 1".into(),
+            PackDrive::Trident(unit) | PackDrive::DlionTrident(unit) => format!("Trident drive {unit}"),
         }
     }
 
     fn unit(self) -> usize {
         match self {
-            AltoDrive::Diablo1 => 1,
-            AltoDrive::Trident(unit) => unit,
+            PackDrive::Diablo1 => 1,
+            PackDrive::Trident(unit) | PackDrive::DlionTrident(unit) => unit,
         }
     }
+}
 
-    fn kind(self) -> &'static str {
-        match self {
-            AltoDrive::Diablo1 => "Diablo",
-            AltoDrive::Trident(_) => "Trident",
-        }
+/// The type of the Trident pack at `path`, remembered: the menus ask
+/// every frame.
+pub(crate) fn trident_type(path: &Path) -> Option<machine::dandelion::trident::TridentType> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static KNOWN: Mutex<Option<HashMap<PathBuf, machine::dandelion::trident::TridentType>>> = Mutex::new(None);
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let known = known.get_or_insert_with(HashMap::new);
+    if let Some(&t) = known.get(path) {
+        return Some(t);
     }
-
-    pub(crate) fn row(self, image: Option<&str>) -> String {
-        format!("    {}: {} ({})", self.unit(), image.unwrap_or("No pack"), self.kind())
-    }
+    let t = machine::dandelion::trident::image_type(path)?;
+    known.insert(path.to_path_buf(), t);
+    Some(t)
 }
 
 /// A menu command (from a machine window's menu bar or the macOS menu bar).
@@ -196,8 +259,8 @@ pub enum MenuAction {
     DiskLoad,
     DiskNew(&'static str),
     DiskUnload,
-    AltoDiskLoad(AltoDrive),
-    AltoDiskUnload(AltoDrive),
+    PackLoad(PackDrive),
+    PackUnload(PackDrive),
     Configuration,
     /// The machine's settings, at the Storage page.
     StorageSettings,
@@ -244,7 +307,7 @@ enum Pick {
     RigidNew(&'static str),
     ScanPage,
     Screenshot,
-    AltoDisk(AltoDrive),
+    Pack(PackDrive),
 }
 
 type Confirm = Box<dyn FnOnce(&mut Session)>;
@@ -857,7 +920,8 @@ impl Session {
             boot: self.cfg.boot,
             floppy: self.cfg.floppy.as_ref().map(|p| file_name(p)),
             hard_disk: self.cfg.hard_disk.as_ref().map(|p| file_name(p)),
-            alto_drives: AltoDrive::menu_rows(&self.cfg),
+            rigid_disk: !self.cfg.uses_trident(),
+            pack_drives: PackDrive::menu_rows(&self.cfg),
             write_protect: self.cfg.floppy_write_protect,
             fullscreen: self.fullscreen,
             display: self.cfg.display,
@@ -908,10 +972,10 @@ impl Session {
                     s.power_on();
                 });
             }
-            MenuAction::AltoDiskLoad(drive) => self.open(Pick::AltoDisk(drive)),
-            MenuAction::AltoDiskUnload(drive) => {
+            MenuAction::PackLoad(drive) => self.open(Pick::Pack(drive)),
+            MenuAction::PackUnload(drive) => {
                 self.confirm("Removing the pack restarts the machine.", move |s| {
-                    s.cfg.options.insert(drive.key(), String::new());
+                    drive.set(&mut s.cfg, None);
                     s.save_config();
                     s.power_on();
                 });
@@ -1011,11 +1075,14 @@ impl Session {
                 Err(e) => self.note(format!("Cannot load {}: {e}", path.display())),
             },
             Pick::RigidLoad => self.confirm("Changing the rigid disk restarts the machine.", move |s| s.load_rigid(path)),
-            Pick::AltoDisk(drive) => self.confirm("Changing the pack restarts the machine.", move |s| {
-                s.cfg.options.insert(drive.key(), path.display().to_string());
-                s.save_config();
-                s.power_on();
-            }),
+            Pick::Pack(drive) => match drive.refuse(&path) {
+                Some(why) => self.note(why),
+                None => self.confirm("Changing the pack restarts the machine.", move |s| {
+                    drive.set(&mut s.cfg, Some(path));
+                    s.save_config();
+                    s.power_on();
+                }),
+            },
             Pick::RigidNew(kind) => match machine::new_disk(self.cfg.model, kind, &path, self.cfg.host_id) {
                 Ok(desc) => {
                     self.note(format!("Created {}: {desc}", file_name(&path)));
@@ -1035,6 +1102,8 @@ impl Session {
 
     fn load_rigid(&mut self, path: PathBuf) {
         self.cfg.hard_disk = Some(path);
+        // On the 8010 a Trident pack goes in Trident unit 0.
+        self.cfg.adopt_trident_rigid_disk();
         if matches!(self.cfg.model, Model::Daybreak | Model::Duke) {
             self.cfg.daybreak.disk_auto = true;
         }
@@ -1061,8 +1130,10 @@ pub(crate) struct MenuState {
     pub boot: BootDevice,
     pub floppy: Option<String>,
     pub hard_disk: Option<String>,
-    /// Alto drives beyond rigid-disk unit 0: the drive and its pack, if one is in.
-    pub alto_drives: Vec<(AltoDrive, Option<String>)>,
+    /// The rigid disk is attached (not on an 8010 with Trident drives).
+    pub rigid_disk: bool,
+    /// Drives with removable packs beyond the rigid disk (see `PackDrive`).
+    pub pack_drives: Vec<PackRow>,
     pub write_protect: bool,
     pub fullscreen: bool,
     pub display: DisplaySettings,
@@ -1084,7 +1155,8 @@ impl MenuState {
             boot: BootDevice::Default,
             floppy: None,
             hard_disk: None,
-            alto_drives: Vec::new(),
+            rigid_disk: true,
+            pack_drives: Vec::new(),
             write_protect: false,
             fullscreen: false,
             display: DisplaySettings::default(),
@@ -1095,7 +1167,8 @@ impl MenuState {
             state.boot = cfg.boot;
             state.floppy = cfg.floppy.as_ref().map(|p| file_name(p));
             state.hard_disk = cfg.hard_disk.as_ref().map(|p| file_name(p));
-            state.alto_drives = AltoDrive::menu_rows(cfg);
+            state.rigid_disk = !cfg.uses_trident();
+            state.pack_drives = PackDrive::menu_rows(cfg);
             state.write_protect = cfg.floppy_write_protect;
             state.display = cfg.display;
         }
@@ -1221,24 +1294,28 @@ pub(crate) fn menu_bar(ui: &mut egui::Ui, st: &MenuState) -> Option<MenuAction> 
                 });
                 ui.separator();
             }
-            widgets::caption(ui, "Rigid disk");
-            let row = format!("    0: {} ({})", name(&st.hard_disk, if st.model.rigid_disk_removable() { "No pack" } else { "No image" }), st.model.rigid_disk_kind());
-            if st.model.rigid_disk_removable() {
-                ui.add_enabled_ui(on, |ui| {
-                    ui.menu_button(row, |ui| {
-                        pick(ui, if st.hard_disk.is_some() { "Change Pack…" } else { "Insert Pack…" }, true, MenuAction::DiskLoad);
-                        pick(ui, "Eject", st.hard_disk.is_some(), MenuAction::DiskUnload);
+            if st.rigid_disk {
+                widgets::caption(ui, "Rigid disk");
+                let row = format!("    0: {} ({})", name(&st.hard_disk, if st.model.rigid_disk_removable() { "No pack" } else { "No image" }), st.model.rigid_disk_kind());
+                if st.model.rigid_disk_removable() {
+                    ui.add_enabled_ui(on, |ui| {
+                        ui.menu_button(row, |ui| {
+                            pick(ui, if st.hard_disk.is_some() { "Change Pack…" } else { "Insert Pack…" }, true, MenuAction::DiskLoad);
+                            pick(ui, "Eject", st.hard_disk.is_some(), MenuAction::DiskUnload);
+                        });
                     });
-                });
+                } else {
+                    widgets::quiet(ui, row);
+                }
             } else {
-                widgets::quiet(ui, row);
+                widgets::caption(ui, "Trident disks");
             }
-            for (drive, image) in &st.alto_drives {
-                let row = drive.row(image.as_deref());
+            for row in &st.pack_drives {
+                let (drive, loaded) = (row.drive, row.image.is_some());
                 ui.add_enabled_ui(on, |ui| {
-                    ui.menu_button(row, |ui| {
-                        pick(ui, if image.is_some() { "Change Pack…" } else { "Insert Pack…" }, true, MenuAction::AltoDiskLoad(*drive));
-                        pick(ui, "Eject", image.is_some(), MenuAction::AltoDiskUnload(*drive));
+                    ui.menu_button(row.text(), |ui| {
+                        pick(ui, if loaded { "Change Pack…" } else { "Insert Pack…" }, true, MenuAction::PackLoad(drive));
+                        pick(ui, "Eject", loaded, MenuAction::PackUnload(drive));
                     });
                 });
             }
@@ -1344,19 +1421,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn alto_drive_rows_follow_their_configuration() {
+    fn pack_drive_rows_follow_their_configuration() {
+        let row = |drive, image: Option<&str>, kind| PackRow { drive, image: image.map(String::from), kind };
         let mut cfg = Config { model: Model::Alto, ..Default::default() };
-        assert_eq!(AltoDrive::configured(&cfg), vec![AltoDrive::Diablo1]);
+        assert_eq!(PackDrive::configured(&cfg), vec![PackDrive::Diablo1]);
         cfg.options.insert("alto.trident2".into(), "packs/ifs.dk".into());
         cfg.options.insert("alto.trident0".into(), String::new());
-        assert_eq!(AltoDrive::configured(&cfg), vec![AltoDrive::Diablo1, AltoDrive::Trident(0), AltoDrive::Trident(2)]);
+        assert_eq!(PackDrive::configured(&cfg), vec![PackDrive::Diablo1, PackDrive::Trident(0), PackDrive::Trident(2)]);
         assert_eq!(
-            AltoDrive::menu_rows(&cfg),
-            vec![(AltoDrive::Diablo1, None), (AltoDrive::Trident(0), None), (AltoDrive::Trident(2), Some("ifs.dk".into()))]
+            PackDrive::menu_rows(&cfg),
+            vec![row(PackDrive::Diablo1, None, "Diablo"), row(PackDrive::Trident(0), None, "Trident"), row(PackDrive::Trident(2), Some("ifs.dk"), "Trident")]
         );
-        assert_eq!(AltoDrive::Trident(2).row(Some("ifs.dk")), "    2: ifs.dk (Trident)");
+        assert_eq!(row(PackDrive::Trident(2), Some("ifs.dk"), "Trident").text(), "    2: ifs.dk (Trident)");
         cfg.model = Model::Dandelion;
-        assert!(AltoDrive::configured(&cfg).is_empty());
+        assert!(PackDrive::configured(&cfg).is_empty());
+    }
+
+    #[test]
+    fn dandelion_trident_units_are_menu_rows_in_trident_mode() {
+        let dir = std::env::temp_dir().join(format!("dunnock-packrows-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let t300 = dir.join("big.dsk");
+        // Only the header is looked at.
+        std::fs::write(&t300, b"DUNTRID1\x02").unwrap();
+        let mut cfg = Config { model: Model::Dandelion, ..Default::default() };
+        cfg.trident_disks[1] = Some(t300.clone());
+        assert!(PackDrive::configured(&cfg).is_empty(), "rigid mode lists no Trident units");
+        cfg.trident_controller = true;
+        let rows = PackDrive::menu_rows(&cfg);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].text(), "    0: No pack (Trident)");
+        assert_eq!(rows[1].text(), "    1: big.dsk (T-300)");
+        assert_eq!(PackDrive::DlionTrident(1).image(&cfg), Some(t300.clone()));
+        assert!(PackDrive::DlionTrident(0).refuse(&t300).is_none());
+        let rigid = dir.join("rigid.rd");
+        std::fs::write(&rigid, [0u8; 64]).unwrap();
+        assert!(PackDrive::DlionTrident(0).refuse(&rigid).unwrap().contains("not a Trident pack"));
+        PackDrive::DlionTrident(1).set(&mut cfg, None);
+        assert_eq!(cfg.trident_disks[1], None);
+        let st = MenuState::idle(Some(&cfg));
+        assert!(!st.rigid_disk);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

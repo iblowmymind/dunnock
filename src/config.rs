@@ -14,6 +14,10 @@
 //! [disks]
 //! rigid = /path/to/disk.img
 //! ```
+//!
+//! An 8010 has either the standard rigid-disk controller with one drive
+//! (`rigid`) or the large-disk controller with up to four Trident drives
+//! (`controller = trident`, `trident0` .. `trident3`); never both.
 
 use crate::machine::daybreak::sysconfig::SysConfig;
 use crate::machine::Model;
@@ -454,6 +458,12 @@ pub struct Config {
 
     // [disks]
     pub hard_disk: Option<PathBuf>,
+    /// 8010: the large-disk (Trident) controller is fitted instead of the
+    /// rigid-disk controller; `trident_disks` are attached and `hard_disk`
+    /// is not used.
+    pub trident_controller: bool,
+    /// 8010: the Trident packs in units 0..3 (None: no pack in that unit).
+    pub trident_disks: [Option<PathBuf>; TRIDENT_UNITS],
     pub floppy: Option<PathBuf>,
     pub floppy_write_protect: bool,
     /// Disk and floppy operations complete at once instead of taking a real
@@ -524,6 +534,8 @@ impl Default for Config {
             headless: false,
             control_store_kw: 4,
             hard_disk: None,
+            trident_controller: false,
+            trident_disks: Default::default(),
             floppy: None,
             floppy_write_protect: false,
             fast_disks: false,
@@ -547,6 +559,14 @@ impl Default for Config {
             path: None,
         }
     }
+}
+
+/// Trident drives on the 8010's large-disk controller.
+pub const TRIDENT_UNITS: usize = 4;
+
+/// The unit of a `[disks] tridentN` key.
+fn trident_unit_key(k: &str) -> Option<usize> {
+    k.strip_prefix("trident").and_then(|n| n.parse().ok()).filter(|&n| n < TRIDENT_UNITS)
 }
 
 /// The ROM directory. Bundled layouts are tried first: `roms` next to the
@@ -691,6 +711,7 @@ impl Config {
             }
         }
         cfg.resolve_paths();
+        cfg.adopt_trident_rigid_disk();
         (cfg, warnings)
     }
 
@@ -749,6 +770,14 @@ impl Config {
                 self.control_store_kw = kw;
             }
             ("disks", "rigid") => self.hard_disk = path(v),
+            ("disks", "controller") => {
+                self.trident_controller = match v.to_ascii_lowercase().as_str() {
+                    "rigid" | "" => false,
+                    "trident" | "large-disk" => true,
+                    _ => return Err(bad()),
+                }
+            }
+            ("disks", k) if trident_unit_key(k).is_some() => self.trident_disks[trident_unit_key(k).unwrap()] = path(v),
             ("disks", "floppy") => self.floppy = path(v),
             ("disks", "floppy_write_protect") => self.floppy_write_protect = parse_bool(v).ok_or_else(bad)?,
             ("disks", "fast_disks") => self.fast_disks = parse_bool(v).ok_or_else(bad)?,
@@ -837,6 +866,14 @@ impl Config {
         let _ = writeln!(s, "control_store = {}", self.control_store_kw);
         let _ = writeln!(s, "\n[disks]");
         let _ = writeln!(s, "rigid = {}", p(&self.hard_disk));
+        if self.trident_controller || self.trident_disks.iter().any(Option::is_some) {
+            let _ = writeln!(s, "controller = {}", if self.trident_controller { "trident" } else { "rigid" });
+            for (unit, disk) in self.trident_disks.iter().enumerate() {
+                if disk.is_some() {
+                    let _ = writeln!(s, "trident{unit} = {}", p(disk));
+                }
+            }
+        }
         let _ = writeln!(s, "floppy = {}", p(&self.floppy));
         let _ = writeln!(s, "floppy_write_protect = {}", self.floppy_write_protect);
         let _ = writeln!(s, "fast_disks = {}", self.fast_disks);
@@ -912,11 +949,39 @@ impl Config {
             }
             p.to_path_buf()
         };
-        for p in [&mut self.hard_disk, &mut self.floppy, &mut self.eeprom, &mut self.boot_rom].into_iter().flatten() {
+        for p in self.paths_mut() {
             *p = resolve(p);
         }
         for (key, value) in &mut self.options {
             *value = map_option_paths(key, value, resolve);
+        }
+    }
+
+    /// The disk and ROM image paths of the typed settings.
+    pub fn paths_mut(&mut self) -> impl Iterator<Item = &mut PathBuf> {
+        [&mut self.hard_disk, &mut self.floppy, &mut self.eeprom, &mut self.boot_rom].into_iter().chain(self.trident_disks.iter_mut()).flatten()
+    }
+
+    /// Whether the machine uses the 8010's large-disk (Trident) controller.
+    pub fn uses_trident(&self) -> bool {
+        self.model == Model::Dandelion && self.trident_controller
+    }
+
+    /// An 8010 rigid disk that is a Trident pack becomes Trident unit 0
+    /// (configurations from before multi-drive support, `--hd` and new
+    /// disks made as the rigid disk): the large-disk controller is
+    /// selected, and the pack moves to unit 0 unless that unit is taken.
+    pub fn adopt_trident_rigid_disk(&mut self) {
+        if self.model != Model::Dandelion {
+            return;
+        }
+        let Some(hd) = self.hard_disk.as_deref() else { return };
+        if !crate::machine::dandelion::trident::is_trident_image(hd) {
+            return;
+        }
+        self.trident_controller = true;
+        if self.trident_disks[0].is_none() {
+            self.trident_disks[0] = self.hard_disk.take();
         }
     }
 
@@ -1075,6 +1140,76 @@ mod tests {
         assert_eq!(Path::new(d.option("dolphin.boot_dir").unwrap()), dir.join("boot"));
         assert_eq!(d.option("dorado.alto_add").unwrap(), format!("{},{}", dir.join("Lisp.run").display(), dir.join("My Files/AltoD1MC.eb").display()));
         assert_eq!(d.to_text(), c.to_text());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn trident_units_round_trip() {
+        let dir = std::env::temp_dir().join(format!("dunnock-cfg-trident-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("disks")).unwrap();
+        // Only the header is looked at.
+        std::fs::write(dir.join("disks/a.dsk"), b"DUNTRID1\x01").unwrap();
+        std::fs::write(dir.join("disks/b.dsk"), b"DUNTRID1\x02").unwrap();
+        let f = dir.join("t.cfg");
+        let mut c = Config { model: Model::Dandelion, path: Some(f.clone()), ..Config::default() };
+        c.hard_disk = Some(dir.join("q2040.rd"));
+        c.trident_controller = true;
+        c.trident_disks[0] = Some(dir.join("disks/a.dsk"));
+        c.trident_disks[3] = Some(dir.join("disks/b.dsk"));
+        c.save(None).unwrap();
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(text.contains("controller = trident\ntrident0 = disks/a.dsk\ntrident3 = disks/b.dsk\n"), "{text}");
+        let (d, w) = Config::load(&f);
+        assert!(w.is_empty(), "{w:?}");
+        assert!(d.uses_trident());
+        assert_eq!(d.trident_disks, [Some(dir.join("disks/a.dsk")), None, None, Some(dir.join("disks/b.dsk"))]);
+        // The rigid disk is kept for going back to it.
+        assert_eq!(d.hard_disk, Some(dir.join("q2040.rd")));
+        assert_eq!(d.to_text(), c.to_text());
+        // Rigid mode keeps the Trident packs too.
+        let mut e = d.clone();
+        e.trident_controller = false;
+        e.save(None).unwrap();
+        let (e2, _) = Config::load(&f);
+        assert!(!e2.uses_trident());
+        assert_eq!(e2.trident_disks, d.trident_disks);
+        assert!(c.clone().set("disks", "trident4", "x").is_err());
+        assert!(c.clone().set("disks", "controller", "smd").is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_trident_rigid_disk_becomes_unit_0() {
+        let dir = std::env::temp_dir().join(format!("dunnock-cfg-trident-old-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("t300.dsk"), b"DUNTRID1\x02").unwrap();
+        std::fs::write(dir.join("q2040.rd"), [0u8; 16]).unwrap();
+        let f = dir.join("old.cfg");
+        // A configuration from before multi-drive support.
+        std::fs::write(&f, "[machine]\ntype = 8010\n[disks]\nrigid = t300.dsk\n").unwrap();
+        let (c, w) = Config::load(&f);
+        assert!(w.is_empty(), "{w:?}");
+        assert!(c.uses_trident());
+        assert_eq!(c.trident_disks[0], Some(dir.join("t300.dsk")));
+        assert_eq!(c.hard_disk, None);
+        // Saving writes it in the new form.
+        c.save(None).unwrap();
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(text.contains("rigid = \ncontroller = trident\ntrident0 = t300.dsk\n"), "{text}");
+        // A rigid disk image stays the rigid disk; other machines are left alone.
+        std::fs::write(&f, "[machine]\ntype = 8010\n[disks]\nrigid = q2040.rd\n").unwrap();
+        let (c, _) = Config::load(&f);
+        assert!(!c.uses_trident());
+        assert_eq!(c.hard_disk, Some(dir.join("q2040.rd")));
+        std::fs::write(&f, "[machine]\ntype = 1132\n[disks]\nrigid = t300.dsk\n").unwrap();
+        let (c, _) = Config::load(&f);
+        assert!(!c.trident_controller && c.hard_disk.is_some());
+        // With unit 0 taken, the controller is selected and the rigid disk left as it is.
+        let mut c = Config { model: Model::Dandelion, hard_disk: Some(dir.join("t300.dsk")), ..Config::default() };
+        c.trident_disks[0] = Some(dir.join("other.dsk"));
+        c.adopt_trident_rigid_disk();
+        assert!(c.uses_trident());
+        assert_eq!(c.trident_disks[0], Some(dir.join("other.dsk")));
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -179,9 +179,19 @@ impl Dandelion {
         });
         dev.alt_boot = cfg.boot.alt_boot_count();
         dev.alt_boot_counter = dev.alt_boot;
-        if let Some(hd) = cfg.hard_disk.as_ref().filter(|p| trident::is_trident_image(p)) {
+        // The large-disk controller with its Trident drives, or the rigid
+        // disk; never both.  A rigid disk that is a Trident pack (a
+        // configuration not loaded from a file) is Trident unit 0.
+        let mut disks = cfg.clone();
+        disks.adopt_trident_rigid_disk();
+        if disks.uses_trident() {
             let mut t = trident::TridentController::new();
-            t.attach(0, trident::TridentPack::open(hd)?);
+            for (unit, path) in disks.trident_disks.iter().enumerate() {
+                if let Some(path) = path {
+                    let pack = trident::TridentPack::open(path).map_err(|e| io::Error::new(e.kind(), format!("Trident unit {unit}: {}: {e}", path.display())))?;
+                    t.attach(unit, pack);
+                }
+            }
             dev.trident = Some(t);
         } else if let Some(hd) = &cfg.hard_disk {
             if hd.exists() {
@@ -572,5 +582,47 @@ impl Machine for Dandelion {
         self.dev.wake = 0;
         let Devices { display, fb, .. } = &mut self.dev;
         display.reset(fb);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pack header (`TridentPack::open` reads only that at first).
+    fn pack(path: &std::path::Path, kind: u8) {
+        let mut h = b"DUNTRID1".to_vec();
+        h.resize(16, 0);
+        h[8] = kind;
+        std::fs::write(path, h).unwrap();
+    }
+
+    #[test]
+    fn trident_units_attach_and_replace_the_rigid_disk() {
+        let dir = std::env::temp_dir().join(format!("dunnock-dlion-trident-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        pack(&dir.join("a.dsk"), 1);
+        pack(&dir.join("b.dsk"), 2);
+        let mut cfg = Config { model: crate::machine::Model::Dandelion, ..Config::default() };
+        cfg.hard_disk = Some(dir.join("rigid.rd"));
+        cfg.trident_controller = true;
+        cfg.trident_disks[0] = Some(dir.join("a.dsk"));
+        cfg.trident_disks[2] = Some(dir.join("b.dsk"));
+        let m = Dandelion::new(&cfg).unwrap();
+        let t = m.dev.trident.as_ref().unwrap();
+        let kinds: Vec<_> = t.drives.iter().map(|d| d.pack.as_ref().map(|p| p.kind)).collect();
+        assert_eq!(kinds, [Some(trident::TridentType::T80), None, Some(trident::TridentType::T300), None]);
+        assert!(m.cp.disk_spare_clicks);
+        assert!(!dir.join("rigid.rd").exists(), "the rigid disk is not attached");
+        // A Trident pack given as the rigid disk is unit 0.
+        let cfg = Config { model: crate::machine::Model::Dandelion, hard_disk: Some(dir.join("b.dsk")), ..Config::default() };
+        let m = Dandelion::new(&cfg).unwrap();
+        assert_eq!(m.dev.trident.as_ref().unwrap().drives[0].pack.as_ref().map(|p| p.kind), Some(trident::TridentType::T300));
+        // A rigid disk image is not a Trident pack.
+        let mut cfg = Config { model: crate::machine::Model::Dandelion, trident_controller: true, ..Config::default() };
+        std::fs::write(dir.join("q.rd"), [0u8; 64]).unwrap();
+        cfg.trident_disks[1] = Some(dir.join("q.rd"));
+        assert!(Dandelion::new(&cfg).err().unwrap().to_string().contains("Trident unit 1"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

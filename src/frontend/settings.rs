@@ -5,7 +5,9 @@
 use crate::config::{ClockOffset, Config, DateTime, NetInterface, TodMode};
 use crate::machine::alto::SystemType;
 use crate::machine::daybreak::sysconfig::{self, Kind};
+use crate::machine::dandelion::trident;
 use crate::machine::{self, Model};
+use super::session::file_name;
 use super::{style, widgets};
 use eframe::egui;
 use super::file_dialog::FileDialog;
@@ -177,6 +179,8 @@ enum Pick {
     RigidNew(&'static str),
     Diablo1,
     Trident(usize, Option<&'static str>),
+    /// An 8010 Trident unit: choose a pack, or make one of the given type.
+    DlionTrident(usize, Option<&'static str>),
     BootFolder(&'static str),
     PupFile(usize),
     AltoFile(&'static str),
@@ -361,8 +365,28 @@ impl Settings {
         self.error = None;
         match pick {
             Pick::Rigid => {
+                if self.edit.model == Model::Dandelion && trident::is_trident_image(&path) {
+                    self.error = Some(format!("{} is a Trident pack. Choose Trident disks above to attach it to the large-disk controller.", file_name(&path)));
+                    return;
+                }
                 self.edit.hard_disk = Some(path);
                 self.edit.daybreak.disk_auto = true;
+            }
+            Pick::DlionTrident(unit, kind) => {
+                match kind {
+                    Some(kind) => {
+                        if let Err(error) = machine::new_disk(Model::Dandelion, kind, &path, self.edit.host_id) {
+                            self.error = Some(error);
+                            return;
+                        }
+                    }
+                    None if !trident::is_trident_image(&path) => {
+                        self.error = Some(format!("{} is not a Trident pack. Use New Disk to make a T-80 or T-300 pack, or choose Rigid disk for this image.", file_name(&path)));
+                        return;
+                    }
+                    None => {}
+                }
+                self.edit.trident_disks[unit] = Some(path);
             }
             Pick::Trident(unit, kind) => {
                 if let Some(kind) = kind {
@@ -402,6 +426,12 @@ impl Settings {
                 list.push_str(&name);
             }
             Pick::RigidNew(kind) => match machine::new_disk(self.edit.model, kind, &path, self.edit.host_id) {
+                Ok(_) if machine::is_trident_disk_type(self.edit.model, kind) => {
+                    // A Trident pack goes on the large-disk controller.
+                    self.edit.trident_controller = true;
+                    let unit = self.edit.trident_disks.iter().position(Option::is_none).unwrap_or(0);
+                    self.edit.trident_disks[unit] = Some(path);
+                }
                 Ok(_) => {
                     self.edit.options.remove("dolphin.import_alto");
                     self.edit.hard_disk = Some(path);
@@ -438,9 +468,13 @@ impl Settings {
         }
         self.pick = Some(pick);
         match pick {
-            Pick::RigidNew(_) | Pick::Trident(_, Some(_)) => {
+            Pick::RigidNew(_) | Pick::Trident(_, Some(_)) | Pick::DlionTrident(_, Some(_)) => {
                 let _ = std::fs::create_dir_all(&self.disk_dir);
-                self.dialog = FileDialog::new().initial_directory(self.disk_dir.clone()).default_file_name("disk.rd");
+                let name = match pick {
+                    Pick::DlionTrident(unit, _) => format!("trident{unit}.dsk"),
+                    _ => "disk.rd".into(),
+                };
+                self.dialog = FileDialog::new().initial_directory(self.disk_dir.clone()).default_file_name(&name);
                 self.dialog.save_file();
             }
             Pick::BootFolder(_) => {
@@ -812,54 +846,65 @@ impl Settings {
             }
         };
         let model = self.edit.model;
-        widgets::card(ui, "Rigid disk", |ui| {
-            let hard_disk = self.edit.hard_disk.as_ref().map(|p| p.display().to_string());
-            show_path(ui, hard_disk.as_deref());
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if ui.button("Choose…").clicked() {
-                    self.open(Pick::Rigid);
-                }
-                let types = machine::disk_types(model);
-                ui.add_enabled_ui(!types.is_empty(), |ui| {
-                    ui.menu_button("New Disk", |ui| {
-                        egui::ScrollArea::vertical().max_height(12.0 * style::CONTROL).show(ui, |ui| {
-                            for (key, desc) in types {
-                                if ui.button(desc).clicked() {
-                                    self.open(Pick::RigidNew(key));
-                                    ui.close();
+        if model == Model::Dandelion {
+            widgets::card(ui, "Disk controller", |ui| {
+                ui.radio_value(&mut self.edit.trident_controller, false, "Rigid disk (one SA1000 or SA4000 drive)");
+                ui.radio_value(&mut self.edit.trident_controller, true, "Trident disks (large-disk controller, up to four drives)");
+            });
+        }
+        if self.edit.uses_trident() {
+            self.dlion_tridents(ui);
+        } else {
+            widgets::card(ui, "Rigid disk", |ui| {
+                let hard_disk = self.edit.hard_disk.as_ref().map(|p| p.display().to_string());
+                show_path(ui, hard_disk.as_deref());
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Choose…").clicked() {
+                        self.open(Pick::Rigid);
+                    }
+                    // Trident packs are made in the Trident disks' rows.
+                    let types: Vec<_> = machine::disk_types(model).into_iter().filter(|(key, _)| !machine::is_trident_disk_type(model, key)).collect();
+                    ui.add_enabled_ui(!types.is_empty(), |ui| {
+                        ui.menu_button("New Disk", |ui| {
+                            egui::ScrollArea::vertical().max_height(12.0 * style::CONTROL).show(ui, |ui| {
+                                for (key, desc) in types {
+                                    if ui.button(desc).clicked() {
+                                        self.open(Pick::RigidNew(key));
+                                        ui.close();
+                                    }
                                 }
-                            }
+                            });
                         });
                     });
+                    if ui.add_enabled(self.edit.hard_disk.is_some(), egui::Button::new("Remove")).clicked() {
+                        self.edit.hard_disk = None;
+                    }
                 });
-                if ui.add_enabled(self.edit.hard_disk.is_some(), egui::Button::new("Remove")).clicked() {
-                    self.edit.hard_disk = None;
+                if matches!(model, Model::Daybreak | Model::Duke) {
+                    widgets::divider(ui, style::GAP);
+                    self.section_disk(ui, model == Model::Duke);
+                }
+                if model == Model::Dorado {
+                    widgets::divider(ui, style::GAP);
+                    let opts = &mut self.edit.options;
+                    let mut part = opts.get("dorado.alto_partition").cloned().unwrap_or_else(|| "19".into());
+                    widgets::form(ui, "d1part", |ui| {
+                        widgets::row(ui, "Alto pack partition", |ui| {
+                            let label = if part == "all" { "All empty partitions".to_owned() } else { format!("Partition {part}") };
+                            egui::ComboBox::from_id_salt("d1altopart").width(200.0).selected_text(label).show_ui(ui, |ui| {
+                                ui.selectable_value(&mut part, "all".to_owned(), "All empty partitions");
+                                for n in 1..=19 {
+                                    ui.selectable_value(&mut part, n.to_string(), format!("Partition {n}"));
+                                }
+                            });
+                        });
+                    });
+                    widgets::hint(ui, "Alto packs (.dsk/.bfs) chosen as the rigid disk are copied into this partition of a new T-300 disk. For AltoMesaDorado and DoradoLispMC use partition 19, Smalltalk-80 uses partition 5.");
+                    opts.insert("dorado.alto_partition".into(), part);
                 }
             });
-            if matches!(model, Model::Daybreak | Model::Duke) {
-                widgets::divider(ui, style::GAP);
-                self.section_disk(ui, model == Model::Duke);
-            }
-            if model == Model::Dorado {
-                widgets::divider(ui, style::GAP);
-                let opts = &mut self.edit.options;
-                let mut part = opts.get("dorado.alto_partition").cloned().unwrap_or_else(|| "19".into());
-                widgets::form(ui, "d1part", |ui| {
-                    widgets::row(ui, "Alto pack partition", |ui| {
-                        let label = if part == "all" { "All empty partitions".to_owned() } else { format!("Partition {part}") };
-                        egui::ComboBox::from_id_salt("d1altopart").width(200.0).selected_text(label).show_ui(ui, |ui| {
-                            ui.selectable_value(&mut part, "all".to_owned(), "All empty partitions");
-                            for n in 1..=19 {
-                                ui.selectable_value(&mut part, n.to_string(), format!("Partition {n}"));
-                            }
-                        });
-                    });
-                });
-                widgets::hint(ui, "Alto packs (.dsk/.bfs) chosen as the rigid disk are copied into this partition of a new T-300 disk. For AltoMesaDorado and DoradoLispMC use partition 19, Smalltalk-80 uses partition 5.");
-                opts.insert("dorado.alto_partition".into(), part);
-            }
-        });
+        }
         match model {
             Model::Alto => widgets::card(ui, "Diablo drive 1", |ui| {
                 show_path(ui, self.edit.option("alto.disk1"));
@@ -930,6 +975,44 @@ impl Settings {
         }
         widgets::card(ui, "Speed", |ui| {
             ui.checkbox(&mut self.edit.fast_disks, "Uncap disk speed");
+        });
+    }
+
+    /// The 8010's four Trident units.
+    fn dlion_tridents(&mut self, ui: &mut egui::Ui) {
+        let types: Vec<_> = machine::disk_types(Model::Dandelion).into_iter().filter(|(key, _)| machine::is_trident_disk_type(Model::Dandelion, key)).collect();
+        widgets::card(ui, "Trident disks", |ui| {
+            widgets::form(ui, "dlion_trident", |ui| {
+                for unit in 0..crate::config::TRIDENT_UNITS {
+                    widgets::row(ui, &format!("Unit {unit}"), |ui| {
+                        if ui.button("Choose…").clicked() {
+                            self.open(Pick::DlionTrident(unit, None));
+                        }
+                        ui.menu_button("New Disk", |ui| {
+                            for (key, desc) in &types {
+                                if ui.button(desc).clicked() {
+                                    self.open(Pick::DlionTrident(unit, Some(key)));
+                                    ui.close();
+                                }
+                            }
+                        });
+                        let pack = self.edit.trident_disks[unit].clone();
+                        if ui.add_enabled(pack.is_some(), egui::Button::new("Remove")).clicked() {
+                            self.edit.trident_disks[unit] = None;
+                        }
+                        match pack {
+                            Some(path) => {
+                                let kind = super::session::trident_type(&path).map(|t| t.label()).unwrap_or("missing");
+                                ui.label(format!("{} ({kind})", file_name(&path))).on_hover_text(path.display().to_string());
+                            }
+                            None => {
+                                widgets::quiet(ui, "None");
+                            }
+                        }
+                    });
+                }
+            });
+            widgets::hint(ui, "The 8010 boots from unit 0. The rigid disk is not attached while Trident disks are selected.");
         });
     }
 
@@ -1703,5 +1786,7 @@ pub fn needs_restart(a: &Config, b: &Config) -> bool {
         || a.fast_disks != b.fast_disks
         || a.installed_memory != b.installed_memory
         || a.hard_disk != b.hard_disk
+        || a.trident_controller != b.trident_controller
+        || a.trident_disks != b.trident_disks
         || a.options != b.options
 }

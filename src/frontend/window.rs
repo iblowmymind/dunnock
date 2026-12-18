@@ -268,6 +268,7 @@ impl App {
                         Ok(_) => {
                             cfg.hard_disk = Some(path);
                             cfg.daybreak.disk_auto = true;
+                            cfg.adopt_trident_rigid_disk();
                             let _ = cfg.save(None);
                             self.library.profiles[i].config = cfg;
                         }
@@ -996,11 +997,22 @@ fn storage_rows(c: &Config) -> Rows {
         }
         None => "None".into(),
     };
-    let mut r: Rows = vec![("Rigid disk".into(), disk(&c.hard_disk))];
+    let mut r: Rows = Vec::new();
+    if c.uses_trident() {
+        // The large-disk controller replaces the rigid disk.
+        let units: Vec<_> = session::PackDrive::configured(c).into_iter().filter_map(|drive| Some((drive, drive.image(c)?))).collect();
+        if units.is_empty() {
+            r.push(("Trident drives".into(), "None".into()));
+        }
+        for (drive, path) in units {
+            r.push((drive.label(), disk(&Some(path))));
+        }
+    } else {
+        r.push(("Rigid disk".into(), disk(&c.hard_disk)));
+    }
     if c.model == Model::Alto {
-        for drive in session::AltoDrive::configured(c) {
-            let path = drive.image(c).map(PathBuf::from);
-            r.push((drive.label(), disk(&path)));
+        for drive in session::PackDrive::configured(c) {
+            r.push((drive.label(), disk(&drive.image(c))));
         }
     }
     if c.model.has_floppy() {

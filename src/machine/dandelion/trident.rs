@@ -109,6 +109,17 @@ pub fn is_trident_image(path: &Path) -> bool {
     fs::File::open(path).and_then(|mut f| f.read_exact(&mut b)).is_ok() && &b == MAGIC
 }
 
+/// The drive type of the Trident pack at `path`, if it is one.
+pub fn image_type(path: &Path) -> Option<TridentType> {
+    let mut b = [0u8; 9];
+    fs::File::open(path).and_then(|mut f| f.read_exact(&mut b)).ok()?;
+    match (&b[..8] == MAGIC, b[8]) {
+        (true, 1) => Some(TridentType::T80),
+        (true, 2) => Some(TridentType::T300),
+        _ => None,
+    }
+}
+
 /// A Trident pack, read from and written back to its image file sector by
 /// sector.
 pub struct TridentPack {

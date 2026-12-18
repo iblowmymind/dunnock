@@ -206,7 +206,7 @@ pub fn disk_types(model: Model) -> Vec<(&'static str, String)> {
         Model::Dandelion => vec![
             ("sa1004", "10MB Shugart SA1004 (256 cyl, 4 heads)".to_string()),
             ("sa4008", "29MB Shugart SA4008 disk console (202 cyl, 8 heads, 28 sectors)".to_string()),
-            ("q2040", "40MB Quantum Q2040 (512 cyl, 8 heads)".to_string()),
+            ("q2040", "42MB Quantum Q2040 (512 cyl, 8 heads)".to_string()),
             ("q2080", "80MB Quantum Q2080 (1172 cyl, 7 heads)".to_string()),
             ("t80", "80MB Trident T-80, large-disk controller (815 cyl, 5 heads, 30 sectors)".to_string()),
             ("t300", "300MB Trident T-300, large-disk controller (815 cyl, 19 heads, 30 sectors)".to_string()),
@@ -223,6 +223,12 @@ pub fn disk_types(model: Model) -> Vec<(&'static str, String)> {
         Model::Dorado => dorado::devices::disk_types(),
         Model::Alto => alto::disk::disk_types(),
     }
+}
+
+/// Whether a new-disk type of `model` is a pack for the 8010's large-disk
+/// (Trident) controller rather than its rigid disk.
+pub fn is_trident_disk_type(model: Model, kind: &str) -> bool {
+    model == Model::Dandelion && dandelion::trident::TridentType::from_key(kind).is_some()
 }
 
 pub fn disk_types_text() -> String {

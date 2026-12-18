@@ -68,7 +68,7 @@ Dunnock offers some new and exciting features:
 - Machine manager
 - Pre-formatted (NOT PARTITIONED!) disks upon creation, so you no longer need to go through diagnostics
 - 29Mb disk for 8010
-- 80 and 300MB Trident disks (T-80, T-300) on the 8010's large-disk controller, pre-formatted as the diagnostics format them
+- 80 and 300MB Trident disks (T-80, T-300) on the 8010's large-disk controller, up to four drives, pre-formatted as the diagnostics format them
 - Serial console windows: set any serial or printer port to `console`
 - Headless 8010 servers, run from the TTY console
 - Fixes for loading the Cedar microcode on the 8010
@@ -84,6 +84,8 @@ Dunnock offers some new and exciting features:
 
 **Unreleased**
 - Add the 8010 large-disk (Trident) controller with T-80 and T-300 drives; the Large Capacity Disk Diagnostic's Format Disk, Confidence Test and Physical Volume Scavenger pass on both
+- Add up to four Trident drives on the 8010: choose Rigid disk or Trident disks in Storage settings (`--trident N PATH` on the command line)
+- Name the 8010's Q2040 the 42MB disk, as Xerox's service manual does
 - Add `console` serial links, shown in terminal windows (ported from VSEmu)
 - Add headless operation for the 8010
 

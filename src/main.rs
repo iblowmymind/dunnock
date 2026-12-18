@@ -19,7 +19,7 @@ With no arguments, the machine manager is opened.
   --list-machines      list the library's machines and exit
   --type M             system type: 8010 (default), 6085, 6085-II, 1100, 1132, alto
   --set alto.system_type=AltoI|OneKRom|TwoKRom|ThreeKRam (default ThreeKRam)
-  --hd PATH            rigid disk image
+  --hd PATH            rigid disk image (on the 8010, a Trident pack is Trident unit 0)
   --floppy PATH        floppy image (.imd or .dmk)
   --memory KW          memory in kilowords (128..768..1792 for 8010)
   --host-id ID         Ethernet host address, e.g. 00:00:aa:01:23:45
@@ -38,6 +38,8 @@ machine specific:
   --boot DEVICE        (8010) default | rigid | floppy | ethernet | rigid-diagnostics |
    floppy-diagnostics | ethernet-diagnostics | alternate-ethernet |
    trident1..3-diagnostics | head-cleaning
+  --trident N PATH     (8010) Trident pack in unit N (0..3) of the large-disk
+                       controller, which replaces the rigid disk (repeatable)
   --print-server       (8010) emulate the LSEP print-server wakeups
   --eeprom PATH        (6085) use this EEPROM image instead of the configuration
   --boot-rom PATH      (6085) boot ROM image
@@ -125,6 +127,9 @@ fn main() {
     let mut print_mp = false;
     let mut script: Vec<Script> = Vec::new();
     let mut save = false;
+    let mut rigid_given = false;
+    let mut print_config = false;
+    let mut trident_given = false;
 
     let mut i = 0;
     let need = |i: &mut usize| -> String {
@@ -154,7 +159,20 @@ fn main() {
                 let v = need(&mut i);
                 cfg.model = Model::from_name(&v).unwrap_or_else(|| die(format!("unknown system type {v}")))
             }
-            "--hd" => cfg.hard_disk = Some(need(&mut i).into()),
+            "--hd" => {
+                cfg.hard_disk = Some(need(&mut i).into());
+                rigid_given = true;
+            }
+            "--trident" => {
+                let unit: usize = need(&mut i).parse().ok().filter(|&u| u < dunnock::config::TRIDENT_UNITS).unwrap_or_else(|| die("--trident N PATH (N = 0..3)"));
+                let path = PathBuf::from(need(&mut i));
+                if !dunnock::machine::dandelion::trident::is_trident_image(&path) {
+                    die(format!("{} is not a Trident pack (create one with --new-disk t80|t300 PATH)", path.display()));
+                }
+                cfg.trident_controller = true;
+                cfg.trident_disks[unit] = Some(path);
+                trident_given = true;
+            }
             "--floppy" => cfg.floppy = Some(need(&mut i).into()),
             "--eeprom" => cfg.eeprom = Some(need(&mut i).into()),
             "--boot-rom" => cfg.boot_rom = Some(need(&mut i).into()),
@@ -222,10 +240,7 @@ fn main() {
                 cfg.set(sec.trim(), key.trim(), val.trim()).unwrap_or_else(|e| die(e));
             }
             "--save-config" => save = true,
-            "--print-config" => {
-                print!("{}", cfg.to_text());
-                return;
-            }
+            "--print-config" => print_config = true,
             "--list-disk-types" => {
                 print!("{}", dunnock::machine::disk_types_text());
                 return;
@@ -287,6 +302,25 @@ fn main() {
             other => die(format!("unknown option {other}\n\n{USAGE}")),
         }
         i += 1;
+    }
+    if cfg.model == Model::Dandelion {
+        // --hd with a Trident pack is unit 0; with any other image it
+        // selects the rigid disk, which cannot go with Trident drives.
+        if rigid_given {
+            if cfg.hard_disk.as_deref().is_some_and(dunnock::machine::dandelion::trident::is_trident_image) {
+                cfg.trident_controller = true;
+                cfg.trident_disks[0] = cfg.hard_disk.take();
+            } else if trident_given {
+                die("--hd with a rigid disk image cannot be combined with --trident: an 8010 has either the rigid disk or Trident drives");
+            } else {
+                cfg.trident_controller = false;
+            }
+        }
+        cfg.adopt_trident_rigid_disk();
+    }
+    if print_config {
+        print!("{}", cfg.to_text());
+        return;
     }
     if save {
         match cfg.save(None) {

@@ -203,7 +203,7 @@ impl Library {
             return Err(w.clone());
         }
         // Make every path absolute before the configuration moves.
-        for p in [&mut config.hard_disk, &mut config.floppy, &mut config.eeprom, &mut config.boot_rom].into_iter().flatten() {
+        for p in config.paths_mut() {
             *p = std::path::absolute(&*p).unwrap_or_else(|_| p.clone());
         }
         if config.name.trim().is_empty() {

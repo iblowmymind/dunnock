@@ -4,7 +4,7 @@
 //! Window menus a Mac application has.
 
 pub(crate) use super::session::MenuState;
-use super::session::{AltoDrive, MenuAction, Zoom};
+use super::session::{MenuAction, PackRow, Zoom};
 use crate::config::BootDevice;
 use crate::machine::Model;
 use eframe::egui;
@@ -112,10 +112,10 @@ fn action_item(actions: &mut HashMap<MenuId, MenuAction>, text: &str, enabled: b
 }
 
 /// What the Storage menu shows; it is rebuilt when this changes.
-type StorageKey = (Model, bool, bool, Option<String>, Option<String>, Vec<(AltoDrive, Option<String>)>, bool, Option<Option<String>>);
+type StorageKey = (Model, bool, bool, Option<String>, Option<String>, bool, Vec<PackRow>, bool, Option<Option<String>>);
 
 fn storage_key(s: &MenuState) -> StorageKey {
-    (s.model, s.has_machine, s.selected, s.floppy.clone(), s.hard_disk.clone(), s.alto_drives.clone(), s.write_protect, s.scanner.clone())
+    (s.model, s.has_machine, s.selected, s.floppy.clone(), s.hard_disk.clone(), s.rigid_disk, s.pack_drives.clone(), s.write_protect, s.scanner.clone())
 }
 
 impl NativeMenu {
@@ -349,21 +349,26 @@ impl NativeMenu {
             let _ = menu.append(&row);
             let _ = menu.append(&P::separator());
         }
-        let _ = menu.append(&label("Rigid Disk"));
-        let removable = s.model.rigid_disk_removable();
-        let text = format!("    0: {} ({})", s.hard_disk.as_deref().unwrap_or(if removable { "No pack" } else { "No image" }), s.model.rigid_disk_kind());
-        if removable {
-            let row = Submenu::new(text, m);
-            let _ = row.append(&action_item(a, if s.hard_disk.is_some() { "Change Pack…" } else { "Insert Pack…" }, m, MenuAction::DiskLoad));
-            let _ = row.append(&action_item(a, "Eject", m && s.hard_disk.is_some(), MenuAction::DiskUnload));
-            let _ = menu.append(&row);
+        if s.rigid_disk {
+            let _ = menu.append(&label("Rigid Disk"));
+            let removable = s.model.rigid_disk_removable();
+            let text = format!("    0: {} ({})", s.hard_disk.as_deref().unwrap_or(if removable { "No pack" } else { "No image" }), s.model.rigid_disk_kind());
+            if removable {
+                let row = Submenu::new(text, m);
+                let _ = row.append(&action_item(a, if s.hard_disk.is_some() { "Change Pack…" } else { "Insert Pack…" }, m, MenuAction::DiskLoad));
+                let _ = row.append(&action_item(a, "Eject", m && s.hard_disk.is_some(), MenuAction::DiskUnload));
+                let _ = menu.append(&row);
+            } else {
+                let _ = menu.append(&label(&text));
+            }
         } else {
-            let _ = menu.append(&label(&text));
+            let _ = menu.append(&label("Trident Disks"));
         }
-        for (drive, image) in &s.alto_drives {
-            let row = Submenu::new(drive.row(image.as_deref()), m);
-            let _ = row.append(&action_item(a, if image.is_some() { "Change Pack…" } else { "Insert Pack…" }, m, MenuAction::AltoDiskLoad(*drive)));
-            let _ = row.append(&action_item(a, "Eject", m && image.is_some(), MenuAction::AltoDiskUnload(*drive)));
+        for pack in &s.pack_drives {
+            let loaded = pack.image.is_some();
+            let row = Submenu::new(pack.text(), m);
+            let _ = row.append(&action_item(a, if loaded { "Change Pack…" } else { "Insert Pack…" }, m, MenuAction::PackLoad(pack.drive)));
+            let _ = row.append(&action_item(a, "Eject", m && loaded, MenuAction::PackUnload(pack.drive)));
             let _ = menu.append(&row);
         }
         if let Some(page) = &s.scanner {
