@@ -30,9 +30,10 @@ pub(super) const $name: &[Category] = &[Category {
         release(
             "XGV-PC 3.2, Dodo",
             "Run Dodo's NetHub and server with InstallerNSBounty.boot under key 25200007040 in its boot \
-            service, and this machine in machines.cfg with authSkipTimestampChecks. Put the 300E11593 \
-            scripts, rewritten to install from floppies (REQUEST each floppy, Close after it, one Fetch \
-            per piece of a split file), in the Installation Drawer. Set Ethernet to NetHub and boot \
+            service, and this machine in machines.cfg with authSkipTimestampChecks. Rewrite the 300E11593 \
+            scripts to install from the floppies with scripts/xgv-floppy-scripts.py (REQUEST each \
+            floppy, Close after it, one Fetch per piece of a split file) and import them into the \
+            Installation Drawer with Dodo's FsUtil. Set Ethernet to NetHub and boot \
             from Ethernet (E). Log on, run Partition, then restart the Installer (Dodo drops the idle \
             file session during partitioning) and run the install, swapping floppies as asked.",
         )
