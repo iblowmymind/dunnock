@@ -131,6 +131,11 @@ for f in sorted(src.iterdir()):
         continue
     text = f.read_bytes().decode('latin-1').replace('\r\n', '\n').replace('\r', '\n')
     text = text.replace('NETWORK XGV-PC WORKSTATION', 'XGV-PC WORKSTATION FROM FLOPPIES')
+    # Close the file service connection before the first local work of an
+    # entry that installs from floppies: the network Installer (2.3) can
+    # fault logging off a Filing session after heavy volume work (Delete
+    # Data), which the first REQUEST would otherwise do.
+    text = re.sub(r'(?im)^(\s*)(delete data user)\s*$', r'\1Close\n\1\2', text)
     out = convert(text.split('\n'), f.name)
     name = f.name.replace('(from net)', '(from floppy)')
     (dst / name).write_bytes('\r'.join(out).encode('latin-1'))
