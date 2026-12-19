@@ -978,7 +978,8 @@ impl Session {
             Pick::RigidNew(_) => {
                 let disks = folder.join("disks");
                 let _ = std::fs::create_dir_all(&disks);
-                self.dialog = FileDialog::new().title("New Rigid Disk").initial_directory(disks).default_file_name("disk.rd");
+                let name = super::settings::new_disk_name(&disks);
+                self.dialog = FileDialog::new().title("New Rigid Disk").initial_directory(disks).default_file_name(&name);
                 self.dialog.save_file();
             }
             Pick::Screenshot => {

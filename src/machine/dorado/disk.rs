@@ -147,6 +147,13 @@ const FIFO_WORDS: usize = 16;
 const HEADER_WORDS: usize = 256;
 const MAGIC: &[u8; 8] = b"DORADODK";
 
+/// Whether `path` is a Dorado disk image (it starts with the magic), whatever
+/// it is named.
+pub fn is_image(path: &Path) -> bool {
+    let mut head = [0u8; 8];
+    File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head == MAGIC
+}
+
 /// Diablo emulation constants (A/AltoDiabloDisk.mc 69-70, 192).
 pub const DIABLO_SECTORS: u16 = 14;
 pub const DIABLO_CYL_OFFSET: u16 = 3;

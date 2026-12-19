@@ -473,10 +473,7 @@ impl Settings {
         match pick {
             Pick::RigidNew(_) | Pick::Trident(_, Some(_)) | Pick::DlionTrident(_, Some(_)) => {
                 let _ = std::fs::create_dir_all(&self.disk_dir);
-                let name = match pick {
-                    Pick::DlionTrident(unit, _) => format!("trident{unit}.dsk"),
-                    _ => "disk.rd".into(),
-                };
+                let name = new_disk_name(&self.disk_dir);
                 self.dialog = FileDialog::new().initial_directory(self.disk_dir.clone()).default_file_name(&name);
                 self.dialog.save_file();
             }
@@ -1870,4 +1867,26 @@ pub fn needs_restart(a: &Config, b: &Config) -> bool {
         || a.trident_controller != b.trident_controller
         || a.trident_disks != b.trident_disks
         || a.options != b.options
+}
+
+/// The name a new disk is offered under, whatever its type: disk0.dsk, or
+/// diskN.dsk with N the first number not yet taken in `dir`.
+pub(crate) fn new_disk_name(dir: &std::path::Path) -> String {
+    (0..).map(|n| format!("disk{n}.dsk")).find(|name| !dir.join(name).exists()).unwrap()
+}
+
+#[cfg(test)]
+mod new_disk_name_tests {
+    #[test]
+    fn new_disks_take_the_next_free_number() {
+        let dir = std::env::temp_dir().join(format!("dunnock-newdisk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(super::new_disk_name(&dir), "disk0.dsk");
+        std::fs::write(dir.join("disk0.dsk"), b"").unwrap();
+        std::fs::write(dir.join("disk2.dsk"), b"").unwrap();
+        assert_eq!(super::new_disk_name(&dir), "disk1.dsk");
+        std::fs::write(dir.join("disk1.dsk"), b"").unwrap();
+        assert_eq!(super::new_disk_name(&dir), "disk3.dsk");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

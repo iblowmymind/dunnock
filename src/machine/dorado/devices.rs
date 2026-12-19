@@ -43,8 +43,10 @@ pub fn attach(cpu: &mut Cpu, cfg: &Config) -> std::io::Result<()> {
 /// made earlier gets the pack copied into a newly chosen partition if that
 /// partition is still empty; nothing already on the disk is overwritten.
 fn open_drive(p: &Path, cfg: &Config) -> Result<DiskDrive, String> {
+    // A Dorado image is opened as itself, even named .dsk (as New Disk
+    // names every disk); other .dsk/.bfs files are Alto packs to import.
     let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    if !matches!(ext.as_str(), "dsk" | "bfs" | "diablo" | "disk") {
+    if super::disk::is_image(p) || !matches!(ext.as_str(), "dsk" | "bfs" | "diablo" | "disk") {
         return DiskDrive::load(p);
     }
     let img = p.with_extension("dorado");
@@ -141,4 +143,24 @@ pub fn disk_types() -> Vec<(&'static str, String)> {
 
 pub fn new_disk(kind: &str, path: &Path) -> Result<String, String> {
     super::disk::new_disk(kind, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// New Disk names every disk diskN.dsk: a Dorado image so named opens
+    /// as itself, not as an Alto pack to import.
+    #[test]
+    fn a_dorado_image_named_dsk_opens_as_itself() {
+        let dir = std::env::temp_dir().join(format!("dunnock-d1dsk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("disk0.dsk");
+        new_disk("t80", &p).unwrap();
+        assert!(super::super::disk::is_image(&p));
+        let cfg = Config { model: crate::machine::Model::Dorado, ..Config::default() };
+        assert!(open_drive(&p, &cfg).is_ok());
+        assert!(!p.with_extension("dorado").exists(), "not imported as an Alto pack");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
