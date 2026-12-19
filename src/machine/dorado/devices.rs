@@ -85,18 +85,6 @@ pub fn flush(cpu: &mut Cpu) -> Result<(), String> {
     unsaved.finish()
 }
 
-pub fn key_label(key: Key) -> Option<&'static str> {
-    super::display::key_label(key)
-}
-
-pub fn disk_types() -> Vec<(&'static str, String)> {
-    super::disk::disk_types()
-}
-
-pub fn new_disk(kind: &str, path: &Path) -> Result<String, String> {
-    super::disk::new_disk(kind, path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,7 +96,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dunnock-d1dsk-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("disk0.dsk");
-        new_disk("t80", &p).unwrap();
+        super::super::disk::new_disk("t80", &p).unwrap();
         assert!(super::super::disk::is_image(&p));
         let cfg = Config { model: crate::machine::Model::Dorado, ..Config::default() };
         assert!(open_drive(&p, &cfg).is_ok());

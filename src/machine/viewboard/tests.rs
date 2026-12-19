@@ -478,6 +478,48 @@ mod streams {
         u16::from_le_bytes([r[1], r[2]])
     }
 
+    /// Whatever PC File Access sends, the server neither panics nor
+    /// reaches outside the folder it shares.
+    #[test]
+    fn bft_stays_in_its_folder_whatever_it_is_sent() {
+        let outer = std::env::temp_dir().join(format!("dunnock-bft-fuzz-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&outer);
+        std::fs::create_dir_all(outer.join("shared").join("SUB")).unwrap();
+        std::fs::write(outer.join("SECRET.TXT"), b"outside").unwrap();
+        std::fs::write(outer.join("shared").join("IN.TXT"), b"inside").unwrap();
+        let (mut b, mut s, c) = session(&outer.join("shared"));
+        let mut seed = 0x0123_4567_89ab_cdefu64;
+        let mut random = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 24) as u32
+        };
+        let names = ["..", "..\\..", "C:\\..\\SECRET.TXT", "..\\SECRET.TXT", "C:\\", "C:\\SUB", "SUB\\..\\..\\SECRET.TXT", "/etc/passwd", "IN.TXT", "NEW.TXT", "*.*", "D:\\X", "", ".", "A\0B", "SUB/../../SECRET.TXT", "\\\\"];
+        for _ in 0..4000 {
+            let code = 1 + (random() % 13) as u8;
+            let name = names[random() as usize % names.len()];
+            let mut cmd = match random() % 3 {
+                0 => string_cmd(code, name),
+                1 => file_cmd(code, &Listed { time: random(), size: random() % 5000, attr: random() as u8, name: name.into() }),
+                _ => std::iter::once(code).chain((0..random() % 40).map(|_| random() as u8)).collect(),
+            };
+            if random() % 8 == 0 {
+                cmd.truncate(random() as usize % (cmd.len() + 1));
+            }
+            if cmd.is_empty() {
+                continue;
+            }
+            c.send_record(&mut b, &mut s, &cmd);
+            while c.record(&mut b, &mut s).is_some() {}
+        }
+        assert_eq!(std::fs::read(outer.join("SECRET.TXT")).unwrap(), b"outside");
+        let mut outside: Vec<_> = std::fs::read_dir(&outer).unwrap().map(|e| e.unwrap().file_name()).collect();
+        outside.sort();
+        assert_eq!(outside, ["SECRET.TXT", "shared"], "nothing was made outside the shared folder");
+        let _ = std::fs::remove_dir_all(outer);
+    }
+
     #[test]
     fn bft_lists_and_walks_directories() {
         let d = folder("walk");

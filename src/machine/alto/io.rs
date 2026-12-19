@@ -183,7 +183,7 @@ impl Devices {
     }
 
     pub fn key(&mut self, key: Key, down: bool) {
-        if let Some((w, b)) = crate::machine::dorado::display::alto_key(key) {
+        if let Some((w, b)) = crate::machine::alto_keyboard::alto_key(key) {
             let m = 0x8000 >> b;
             if down {
                 self.kb[w] &= !m;

@@ -1,6 +1,7 @@
 //! The emulated machines and the interface front ends use to drive them.
 
 pub mod alto;
+pub mod alto_keyboard;
 pub mod altoconv;
 pub mod ctl;
 pub mod sched;
@@ -313,8 +314,7 @@ pub fn key_label(model: Model, key: Key) -> Option<&'static str> {
     match model {
         Model::Dandelion => dandelion::Dandelion::key_label(key),
         Model::Daybreak | Model::Duke => daybreak::Daybreak::key_label(key),
-        Model::Dolphin => dolphin::utvfc::key_label(key),
-        Model::Dorado | Model::Alto => dorado::devices::key_label(key),
+        Model::Dolphin | Model::Dorado | Model::Alto => alto_keyboard::key_label(key),
         Model::ViewBoard(_) => viewboard::ViewBoard::key_label(key),
     }
 }
@@ -338,7 +338,7 @@ pub fn disk_types(model: Model) -> Vec<(&'static str, String)> {
         Model::Dolphin => vec![
             ("sa4000", "29MB Shugart SA4008 (202C/8H/28S)".to_string()),
         ],
-        Model::Dorado => dorado::devices::disk_types(),
+        Model::Dorado => dorado::disk::disk_types(),
         Model::Alto => alto::disk::disk_types(),
         Model::ViewBoard(_) => viewboard::DISK_SIZES.iter().map(|&mb| (viewboard::disk_key(mb), format!("{mb}MB virtual disk ({}C)", mb * 64))).collect(),
     }
@@ -407,7 +407,7 @@ pub fn new_disk(model: Model, kind: &str, path: &std::path::Path, host_id: u64) 
             d.save_as(path).map_err(|e| e.to_string())?;
             Ok("1100 SA4000 pack, formatted, blank".to_string())
         }
-        Model::Dorado => dorado::devices::new_disk(kind, path),
+        Model::Dorado => dorado::disk::new_disk(kind, path),
         Model::Alto => alto::disk::new_disk(kind, path),
         Model::ViewBoard(variant) => viewboard::new_disk(variant, kind, path),
     }
