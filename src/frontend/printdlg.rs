@@ -97,6 +97,11 @@ mod platform {
             return h;
         }
         let dm = GlobalLock(h) as *mut DEVMODEW;
+        if dm.is_null() {
+            // No paper size to offer: the dialog starts from the printer's own.
+            GlobalFree(h);
+            return std::ptr::null_mut();
+        }
         (*dm).dmSize = size_of::<DEVMODEW>() as u16;
         (*dm).dmFields = DM_PAPERSIZE;
         (*dm).Anonymous1.Anonymous1.dmPaperSize = dm_paper(paper);
@@ -133,8 +138,8 @@ mod platform {
                 match page {
                     Page::Raster { width, height, dpi, bits } => {
                         // DIB rows are 32-bit aligned; a negative height means top-down.
-                        let src = ((*width + 7) / 8) as usize;
-                        let stride = ((*width as usize + 31) / 32) * 4;
+                        let src = width.div_ceil(8) as usize;
+                        let stride = (*width as usize).div_ceil(32) * 4;
                         let mut dib = vec![0u8; stride * *height as usize];
                         for y in 0..*height as usize {
                             dib[y * stride..y * stride + src].copy_from_slice(&bits[y * src..(y + 1) * src]);
