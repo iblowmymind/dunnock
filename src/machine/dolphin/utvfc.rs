@@ -17,7 +17,8 @@
 //! buttons (177030) and type 6 the mouse motion in excess-128 notation.
 
 use super::{Controller, HostInput};
-use crate::input::{Key, MouseButton};
+use crate::input::Key;
+use crate::machine::alto_keyboard;
 use crate::video::{Framebuffer, BLACK};
 use std::collections::VecDeque;
 
@@ -392,12 +393,9 @@ impl Utvfc {
             self.boot_button = down;
         }
         if let Some((w, b)) = alto_key(key) {
-            let m = 0x8000 >> b;
-            if down {
-                self.kb[w] &= !m;
-            } else {
-                self.kb[w] |= m;
-            }
+            alto_keyboard::press(&mut self.kb[w], 0x8000 >> b, down);
+        } else if let Some(m) = alto_keyboard::keyset_bit(key) {
+            alto_keyboard::press(&mut self.buttons, m, down);
         }
     }
 }
@@ -507,18 +505,7 @@ impl Controller for Utvfc {
                 self.mouse_dx += dx;
                 self.mouse_dy += dy;
             }
-            HostInput::Button(b, down) => {
-                let m = match b {
-                    MouseButton::Left => 4,
-                    MouseButton::Right => 2,
-                    MouseButton::Middle => 1,
-                };
-                if down {
-                    self.buttons &= !m;
-                } else {
-                    self.buttons |= m;
-                }
-            }
+            HostInput::Button(b, down) => alto_keyboard::press(&mut self.buttons, alto_keyboard::mouse_bit(b), down),
         }
     }
 
@@ -532,5 +519,33 @@ impl Controller for Utvfc {
 
     fn framebuffer(&self) -> Option<&Framebuffer> {
         Some(&self.fb)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Read back-channel bits until a message of type `typ` arrives.
+    fn next_message(u: &mut Utvfc, typ: u16) -> u16 {
+        for _ in 0..64 {
+            while !u.next_bit() {}
+            let mut v = 0u32;
+            for _ in 0..4 + 3 + 16 {
+                v = v << 1 | u.next_bit() as u32;
+            }
+            if (v >> 16) & 7 == typ as u32 {
+                return v as u16;
+            }
+        }
+        panic!("no type {typ} message");
+    }
+
+    #[test]
+    fn keyset_paddles_go_out_as_type_5_with_the_mouse_buttons() {
+        let mut u = Utvfc::new(Terminal::Csl);
+        u.host_input(&HostInput::Key(Key::F6, true));
+        u.host_input(&HostInput::Button(crate::input::MouseButton::Left, true));
+        assert_eq!(next_message(&mut u, 5), !0o100 & !0o4);
     }
 }

@@ -11,6 +11,7 @@ use super::orbit::Orbit;
 use super::trident::{Trident, T_TRIDENT_RD, T_TRIDENT_WR};
 use crate::config::Config;
 use crate::input::{Key, MouseButton};
+use crate::machine::alto_keyboard;
 use crate::video::Framebuffer;
 
 pub const T_ORBIT: u8 = 1;
@@ -183,13 +184,10 @@ impl Devices {
     }
 
     pub fn key(&mut self, key: Key, down: bool) {
-        if let Some((w, b)) = crate::machine::alto_keyboard::alto_key(key) {
-            let m = 0x8000 >> b;
-            if down {
-                self.kb[w] &= !m;
-            } else {
-                self.kb[w] |= m;
-            }
+        if let Some((w, b)) = alto_keyboard::alto_key(key) {
+            alto_keyboard::press(&mut self.kb[w], 0x8000 >> b, down);
+        } else if let Some(m) = alto_keyboard::keyset_bit(key) {
+            alto_keyboard::press(&mut self.utilin, m, down);
         }
     }
 
@@ -199,16 +197,7 @@ impl Devices {
     }
 
     pub fn mouse_button(&mut self, b: MouseButton, down: bool) {
-        let m = match b {
-            MouseButton::Left => 4,
-            MouseButton::Right => 2,
-            MouseButton::Middle => 1,
-        };
-        if down {
-            self.utilin &= !m;
-        } else {
-            self.utilin |= m;
-        }
+        alto_keyboard::press(&mut self.utilin, alto_keyboard::mouse_bit(b), down);
     }
 
     /// Save the packs; the error says which could not be.
@@ -217,5 +206,23 @@ impl Devices {
         self.disk.flush(&mut unsaved);
         self.trident.flush(&mut unsaved);
         unsaved.finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyset_paddles_and_mouse_buttons_read_in_utilin_active_low() {
+        let mut d = Devices::new(&Config::default()).unwrap();
+        d.key(Key::F5, true);
+        d.key(Key::F9, true);
+        d.mouse_button(MouseButton::Middle, true);
+        assert_eq!(d.io_read(0o177030), 0o176777 & !0o200 & !0o10 & !0o1);
+        d.key(Key::F5, false);
+        d.key(Key::F9, false);
+        d.mouse_button(MouseButton::Middle, false);
+        assert_eq!(d.io_read(0o177033), 0o176777);
     }
 }

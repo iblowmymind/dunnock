@@ -1,7 +1,8 @@
-//! The Alto keyboard, which the Dolphin and the Dorado have as well: where
-//! each host key is in its four words, and what it is called.
+//! The Alto keyboard, mouse buttons and five-finger keyset, which the
+//! Dolphin and the Dorado have as well: where each host key is in its four
+//! words or in UTILIN (177030B), and what it is called.
 
-use crate::input::Key;
+use crate::input::{Key, MouseButton};
 
 /// The host key standing for the keyboard's boot button.
 pub const BOOT_KEY: Key = Key::Pause;
@@ -12,6 +13,9 @@ pub fn key_label(k: Key) -> Option<&'static str> {
     use Key::*;
     if k == BOOT_KEY {
         return Some("BOOT\nbutton");
+    }
+    if let Some(i) = KEYSET_KEYS.iter().position(|&p| p == k) {
+        return Some(["KEYSET\n0", "KEYSET\n1", "KEYSET\n2", "KEYSET\n3", "KEYSET\n4"][i]);
     }
     alto_key(k)?;
     Some(match k {
@@ -50,4 +54,53 @@ pub fn alto_key(k: Key) -> Option<(usize, u8)> {
         Equals => (3, 11), RShift => (3, 12), F3 => (3, 13),
         _ => return None,
     })
+}
+
+/// The host keys standing for the keyset's five paddles, leftmost first.
+/// F5-F9 are a row of five that the keyboard itself leaves free.
+pub const KEYSET_KEYS: [Key; 5] = [Key::F5, Key::F6, Key::F7, Key::F8, Key::F9];
+
+/// The UTILIN (177030B) bit for a keyset paddle's host key: key 0, the
+/// leftmost, is bit 8 and key 4 bit 12, MSB = 0 (Alto HM 5.3).
+pub fn keyset_bit(k: Key) -> Option<u16> {
+    let i = KEYSET_KEYS.iter().position(|&p| p == k)?;
+    Some(0x80 >> i)
+}
+
+/// The UTILIN bit for a mouse button: red (left) bit 13, blue (right) bit
+/// 14, yellow (middle) bit 15 (Alto HM 5.2).
+pub fn mouse_bit(b: MouseButton) -> u16 {
+    match b {
+        MouseButton::Left => 4,
+        MouseButton::Right => 2,
+        MouseButton::Middle => 1,
+    }
+}
+
+/// Press (clear) or release (set) `mask` in an active-low word.
+pub fn press(word: &mut u16, mask: u16, down: bool) {
+    if down {
+        *word &= !mask;
+    } else {
+        *word |= mask;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyset_paddles_are_utilin_bits_8_to_12_leftmost_first() {
+        let bits: Vec<u16> = KEYSET_KEYS.iter().filter_map(|&k| keyset_bit(k)).collect();
+        assert_eq!(bits, [0o200, 0o100, 0o40, 0o20, 0o10]);
+    }
+
+    #[test]
+    fn keyset_keys_are_free_on_the_keyboard_and_labelled() {
+        for k in KEYSET_KEYS {
+            assert_eq!(alto_key(k), None, "{k:?}");
+            assert!(key_label(k).is_some_and(|l| l.starts_with("KEYSET")), "{k:?}");
+        }
+    }
 }

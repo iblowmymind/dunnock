@@ -92,6 +92,7 @@ pub const AWT: u8 = 0o11;
 pub const DWT: u8 = 0o13;
 
 pub use crate::machine::alto_keyboard::{alto_key, key_label, BOOT_KEY};
+use crate::machine::alto_keyboard;
 
 const PS_PER_CYCLE: u64 = CYCLE_NS * 1000;
 /// GUESS: DWT wakeup spacing after Block (HM 130: "8 or more cycles"
@@ -724,6 +725,8 @@ impl Display {
         }
         if let Some((w, b)) = alto_key(key) {
             self.set_alto_key(w, b, down);
+        } else if let Some(m) = alto_keyboard::keyset_bit(key) {
+            alto_keyboard::press(&mut self.term.buttons, m, down);
         }
     }
 
@@ -731,12 +734,7 @@ impl Display {
     /// 177034-177037) bit `bit` (0 = MSB).  The words are active low.
     pub fn set_alto_key(&mut self, word: usize, bit: u8, down: bool) {
         if word < 4 && bit < 16 {
-            let m = 0x8000 >> bit;
-            if down {
-                self.term.kb[word] &= !m;
-            } else {
-                self.term.kb[word] |= m;
-            }
+            alto_keyboard::press(&mut self.term.kb[word], 0x8000 >> bit, down);
         }
     }
 
@@ -758,22 +756,7 @@ impl Display {
     }
 
     pub fn mouse_button(&mut self, b: MouseButton, down: bool) {
-        let m = match b {
-            MouseButton::Left => 4,
-            MouseButton::Right => 2,
-            MouseButton::Middle => 1,
-        };
-        if down {
-            self.term.buttons &= !m;
-        } else {
-            self.term.buttons |= m;
-        }
-    }
-
-    /// Keyset paddles: bit 0 = leftmost of the five (177033 bits 8-12).
-    pub fn set_keyset(&mut self, paddles: u8) {
-        let bits = ((paddles as u16) & 0x1F) << 3;
-        self.term.buttons = (self.term.buttons & !0o370) | (!bits & 0o370);
+        alto_keyboard::press(&mut self.term.buttons, alto_keyboard::mouse_bit(b), down);
     }
 
     /// Make the terminal resend its whole state promptly.
@@ -1286,6 +1269,21 @@ mod tests {
         d.key(Key::Space, true);
         run_lines(&mut d, &mut dec, 100);
         assert_eq!(dec.mem.get(&0o177037), Some(&!(0x8000 >> 9)));
+    }
+
+    #[test]
+    fn keyset_paddles_reach_177030_over_the_back_channel() {
+        let mut d = Display::new();
+        init_hram(&mut d, 0, 760, 656, 14, 70);
+        let mut dec = Decoder::default();
+        run_lines(&mut d, &mut dec, 400);
+        d.key(Key::F5, true);
+        d.key(Key::F7, true);
+        run_lines(&mut d, &mut dec, 200);
+        assert_eq!(dec.mem.get(&0o177030), Some(&(!0o200 & !0o40)));
+        d.key(Key::F7, false);
+        run_lines(&mut d, &mut dec, 200);
+        assert_eq!(dec.mem.get(&0o177030), Some(&!0o200));
     }
 
     #[test]
