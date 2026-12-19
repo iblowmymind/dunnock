@@ -25,7 +25,8 @@ pub struct CpMemory<'a> {
     pub ram: &'a mut [u8],
     /// Installed bytes (see `IopMemory::top`).
     pub top: usize,
-    /// Parity state, so Mesa writes give words good or bad parity.
+    /// Parity state: Mesa writes give words good or bad parity, and Mesa
+    /// reads are checked like IOP reads.
     pub parity: &'a mut super::memory::Parity,
 }
 
@@ -36,6 +37,9 @@ impl CpMemory<'_> {
         let b = ((w as usize) << 1) & mask;
         if b >= self.top {
             return 0xffff;
+        }
+        if self.parity.active() {
+            self.parity.read(b);
         }
         ((self.ram[b] as u16) << 8) | self.ram[(b + 1) & mask] as u16
     }
@@ -1159,5 +1163,28 @@ fn lrot(v: u16, fz: u8) -> u16 {
         fzn::LROT8 => v.rotate_left(8),
         fzn::LROT4 => v.rotate_left(4),
         _ => v,
+    }
+}
+
+#[cfg(test)]
+mod parity_tests {
+    use super::super::memory::Parity;
+    use super::CpMemory;
+
+    #[test]
+    fn a_mesa_read_of_a_bad_parity_word_raises_peint_and_logs_the_fault() {
+        let mut ram = vec![0u8; 2 * 1024 * 1024];
+        let mut parity = Parity::default();
+        let mut mem = CpMemory { top: ram.len(), ram: &mut ram, parity: &mut parity };
+        // Word 0x10208 is byte 0x20410, on MCC #1 (the display block).
+        mem.parity.even[0] = true;
+        mem.write(0x10208, 0x1234);
+        mem.parity.even[0] = false;
+        let _ = mem.read(0x10207);
+        assert!(!mem.parity.interrupt(), "a good neighbour reads clean");
+        assert_eq!(mem.read(0x10208), 0x1234);
+        assert!(mem.parity.interrupt());
+        assert_eq!(mem.parity.status(0, false), (0x20410usize >> 10) as u8);
+        assert_eq!(mem.parity.status(0, true) & 0x80, 0, "PEINT' is low");
     }
 }

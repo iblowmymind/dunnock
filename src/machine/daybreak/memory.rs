@@ -32,8 +32,10 @@ pub struct IopMemory {
 /// register that logs the page of the first parity error and holds the
 /// PEINT' interrupt (IOP master IR0) until it is cleared.  MCC #1 and #2 are
 /// on the DCM (the 512 KB display block and the 1 MB above it), MCC #3 is
-/// the MEB.  Only IOP reads check parity here; a Mesa access to a bad word
-/// (a Mesa trap on the hardware) is not modelled.
+/// the MEB.  IOP and Mesa reads are both checked (4.2: the MCC checks every
+/// read); either logs the fault and raises PEINT'.  The manual also says a
+/// Mesa access "traps the Mesa processor", but the trap machine's error
+/// types (Table 2.10) have no parity code, so no CP trap is taken here.
 #[derive(Default)]
 pub struct Parity {
     pub even: [bool; 3],
