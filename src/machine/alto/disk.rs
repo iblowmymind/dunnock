@@ -497,7 +497,7 @@ impl Disk {
         }
     }
 
-    pub fn flush(&mut self) {
+    pub fn flush(&mut self, unsaved: &mut crate::machine::Unsaved) {
         self.store_track();
         // Save a two-drive dump as a pair, even if the guest only wrote one.
         if self.paired_dump && self.drives.iter().any(|d| d.dirty) {
@@ -506,9 +506,7 @@ impl Disk {
             }
         }
         for d in self.drives.iter_mut() {
-            if let Err(e) = d.save() {
-                eprintln!("alto disk: {e}");
-            }
+            unsaved.check("Diablo pack", d.save());
         }
     }
 
@@ -561,7 +559,9 @@ mod tests {
         let mut disk = Disk::new(&cfg).unwrap();
         disk.drives[1].pack.as_mut().unwrap().pages[0][10] = 123;
         disk.drives[1].dirty = true;
-        disk.flush();
+        let mut unsaved = crate::machine::Unsaved::default();
+        disk.flush(&mut unsaved);
+        unsaved.finish().unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), source);
         cfg.options.insert("alto.disk1".into(), dir.join("pair.1.dsk").display().to_string());
         assert!(Disk::new(&cfg).is_err());

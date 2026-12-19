@@ -75,14 +75,14 @@ pub fn mouse_button(cpu: &mut Cpu, b: MouseButton, down: bool) {
     }
 }
 
-pub fn flush(cpu: &mut Cpu) {
+pub fn flush(cpu: &mut Cpu) -> Result<(), String> {
+    let mut unsaved = crate::machine::Unsaved::default();
     for d in cpu.io.iter_mut() {
         if let Some(c) = d.as_any().downcast_mut::<DiskController>() {
-            if let Err(e) = c.flush() {
-                eprintln!("dorado: saving disk: {e}");
-            }
+            unsaved.check("disk", c.flush());
         }
     }
+    unsaved.finish()
 }
 
 pub fn key_label(key: Key) -> Option<&'static str> {

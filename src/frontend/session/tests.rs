@@ -15,6 +15,8 @@ struct Fake {
     fb: crate::video::Framebuffer,
     seen: Arc<parking_lot::Mutex<Vec<Seen>>>,
     fail: bool,
+    /// While set, its disks cannot be saved.
+    unsavable: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Machine for Fake {
@@ -44,8 +46,12 @@ impl Machine for Fake {
     fn insert_floppy(&mut self, _: Option<&Path>) -> std::io::Result<()> {
         Ok(())
     }
-    fn shutdown(&mut self) {
+    fn shutdown(&mut self) -> Result<(), String> {
+        if self.unsavable.load(Ordering::Relaxed) {
+            return Err("rigid disk: no space left".into());
+        }
         self.seen.lock().push(Seen::Shutdown);
+        Ok(())
     }
     fn status(&self) -> String {
         String::new()
@@ -55,12 +61,39 @@ impl Machine for Fake {
 
 /// A paused session whose machine is a `Fake`, and the fake's record.
 fn fake_session(name: &str, fail: bool) -> (Session, Arc<parking_lot::Mutex<Vec<Seen>>>) {
+    let (session, seen, _) = fake_session_with_disk(name, fail);
+    (session, seen)
+}
+
+/// The same, with the switch that makes the fake's disks unsavable.
+fn fake_session_with_disk(name: &str, fail: bool) -> (Session, Arc<parking_lot::Mutex<Vec<Seen>>>, Arc<std::sync::atomic::AtomicBool>) {
     let mut session = Session::start(name.into(), Config { throttle: false, ..Config::default() });
     session.set_running(false);
     let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
-    let fake = Fake { now: 0, fb: crate::video::Framebuffer::new(8, 8), seen: seen.clone(), fail };
+    let unsavable = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fake = Fake { now: 0, fb: crate::video::Framebuffer::new(8, 8), seen: seen.clone(), fail, unsavable: unsavable.clone() };
     session.core.lock().machine = Some(Box::new(fake));
-    (session, seen)
+    (session, seen, unsavable)
+}
+
+/// A reset or power-off whose save failed went ahead all the same, with
+/// the failure printed where a windowed user never sees it.
+#[test]
+fn a_machine_whose_disks_cannot_be_saved_runs_on_until_the_user_decides() {
+    let (mut session, seen, unsavable) = fake_session_with_disk("unsaved-test", false);
+    session.set_running(true);
+    unsavable.store(true, Ordering::Relaxed);
+    session.reset();
+    assert_eq!(session.power, Power::Running);
+    assert!(session.core.lock().machine.as_ref().is_some_and(|m| m.name() == "fake"), "the machine is still the one with the unsaved disk");
+    let (question, _) = session.confirm.take().expect("the user is asked");
+    assert!(question.contains("rigid disk: no space left") && question.contains("Reset anyway"), "{question}");
+    assert_eq!(session.power_off(), Err("rigid disk: no space left".into()));
+    assert!(session.core.lock().machine.is_some());
+    // Space is made: the next try saves and powers off.
+    unsavable.store(false, Ordering::Relaxed);
+    session.power_off().unwrap();
+    assert_eq!(*seen.lock(), [Seen::Shutdown]);
 }
 
 fn wait_for(what: impl Fn() -> bool) {
@@ -81,7 +114,7 @@ fn a_crashed_machine_saves_its_disks_and_reset_brings_it_back_running() {
     assert!(session.error().is_some_and(|e| e.contains("emulation failed")));
     session.reset();
     assert!(session.power == Power::Running && session.core.lock().running);
-    session.power_off();
+    session.power_off().unwrap();
 }
 
 /// Two library entries naming one disk could both be started, each
@@ -114,11 +147,11 @@ fn a_second_machine_cannot_start_on_a_disk_in_use() {
     second.reset();
     assert!(second.error().is_some(), "the disk in use is still held");
     // Power off frees the disk: the second machine starts on a reset.
-    first.power_off();
+    first.power_off().unwrap();
     second.reset();
     assert_eq!(second.power, Power::Running);
-    second.power_off();
-    third.power_off();
+    second.power_off().unwrap();
+    third.power_off().unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -144,7 +177,7 @@ fn each_machine_has_its_own_scanner_glass() {
     let mut plain = Session::start("glass-none".into(), Config { model: Model::Daybreak, ..Config::default() });
     assert_eq!(plain.menu_state().scanner, None);
     for s in [&mut a, &mut b, &mut plain] {
-        s.power_off();
+        s.power_off().unwrap();
     }
 }
 
@@ -162,7 +195,7 @@ fn console_input_waits_while_the_machine_is_paused() {
     let typed = [k(Key::A, true), k(Key::A, false), k(Key::LShift, true), k(Key::B, true), k(Key::B, false), k(Key::LShift, false)];
     assert_eq!(seen.lock()[..6], typed);
     assert_eq!(seen.lock()[6..], [b(MouseButton::Left, true), b(MouseButton::Left, false)]);
-    session.power_off();
+    session.power_off().unwrap();
 }
 
 #[test]
@@ -187,7 +220,7 @@ fn keys_held_are_released_when_the_window_stops_listening() {
     assert_eq!(seen.lock()[4..], [Seen::Key(Key::B, true), Seen::Key(Key::B, false)]);
     frame(&mut session, true, vec![]);
     assert_eq!(seen.lock().len(), 6, "released once");
-    session.power_off();
+    session.power_off().unwrap();
 }
 
 #[test]
@@ -341,5 +374,5 @@ fn runner_progresses_during_a_frame_and_parks_on_pause() {
         assert!(Instant::now() < deadline);
         std::thread::yield_now();
     }
-    session.power_off();
+    session.power_off().unwrap();
 }

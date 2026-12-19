@@ -364,7 +364,9 @@ fn main() {
         let run = std::panic::AssertUnwindSafe(|| run_headless(m.as_mut(), seconds, shot, shot_every, print_mp, realtime, script));
         if std::panic::catch_unwind(run).is_err() {
             eprintln!("dunnock: the emulation failed; saving the disks");
-            machine::shutdown_after_panic(m);
+            if let Err(e) = machine::shutdown_after_panic(m) {
+                eprintln!("dunnock: not saved: {e}");
+            }
             std::process::exit(101);
         }
     } else {
@@ -471,7 +473,10 @@ fn run_headless(
         std::fs::write(&p, m.framebuffer().to_png()).expect("screenshot");
         eprintln!("screenshot: {}", p.display());
     }
-    m.shutdown();
+    if let Err(e) = m.shutdown() {
+        eprintln!("dunnock: not saved: {e}");
+        std::process::exit(1);
+    }
 }
 
 #[cfg(test)]

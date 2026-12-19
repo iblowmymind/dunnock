@@ -168,7 +168,7 @@ fn alto_session() {
             None
         }
     });
-    a.shutdown();
+    a.shutdown().unwrap();
 }
 
 /// Trace `n` microinstructions of the tasks in `mask` to the scratch file.

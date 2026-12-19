@@ -19,9 +19,10 @@ use super::PacketLink;
 use libloading::Library;
 use std::ffi::{c_char, c_int, c_long, c_uint, c_void, CStr, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::{Arc, OnceLock};
 use std::thread;
+use std::time::{Duration, Instant};
 
 const ERRBUF_SIZE: usize = 256;
 const DLT_EN10MB: c_int = 1;
@@ -276,16 +277,16 @@ impl Drop for Handle {
     }
 }
 
-/// A machine's Ethernet on a host adapter.
-pub struct PcapLink {
+/// The adapter while it is open: a handle to send on, and a thread
+/// reading the other handle.  Dropping it stops the reader.
+struct Adapter {
     tx: Handle,
-    rx: Receiver<Vec<u8>>,
+    frames: Receiver<Vec<u8>>,
     stop: Arc<AtomicBool>,
-    local: [u8; 6],
 }
 
-impl PcapLink {
-    pub fn open(device: &str, local: [u8; 6]) -> Result<PcapLink, String> {
+impl Adapter {
+    fn open(device: &str, local: [u8; 6]) -> Result<Adapter, String> {
         let api = api()?;
         if device.is_empty() {
             return Err("no adapter chosen".into());
@@ -293,7 +294,7 @@ impl PcapLink {
         let reader = Handle::open(api, device)?;
         let tx = Handle::open(api, device)?;
         let stop = Arc::new(AtomicBool::new(false));
-        let (send, rx) = channel();
+        let (send, frames) = channel();
         let halt = stop.clone();
         thread::Builder::new()
             .name("pcap".into())
@@ -325,43 +326,68 @@ impl PcapLink {
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(PcapLink { tx, rx, stop, local })
+        Ok(Adapter { tx, frames, stop })
     }
 }
 
-impl Drop for PcapLink {
+impl Drop for Adapter {
     fn drop(&mut self) {
         // The reader sees this at its next read timeout and closes its handle.
         self.stop.store(true, Ordering::Relaxed);
     }
 }
 
+/// A machine's Ethernet on a host adapter.  An adapter that goes away
+/// (unplugged, brought down) is opened again when it is back.
+pub struct PcapLink {
+    device: String,
+    local: [u8; 6],
+    adapter: Option<Adapter>,
+    retry_at: Instant,
+}
+
+impl PcapLink {
+    const RETRY: Duration = Duration::from_secs(2);
+
+    pub fn open(device: &str, local: [u8; 6]) -> Result<PcapLink, String> {
+        let adapter = Adapter::open(device, local)?;
+        Ok(PcapLink { device: device.to_string(), local, adapter: Some(adapter), retry_at: Instant::now() })
+    }
+
+    /// The adapter, opened again if it was lost and it is time to try.
+    fn adapter(&mut self) -> Option<&Adapter> {
+        if self.adapter.is_none() && Instant::now() >= self.retry_at {
+            self.retry_at = Instant::now() + Self::RETRY;
+            self.adapter = Adapter::open(&self.device, self.local).ok();
+        }
+        self.adapter.as_ref()
+    }
+}
+
 impl PacketLink for PcapLink {
     fn send(&mut self, frame: &[u8]) {
-        let api = match api() {
-            Ok(a) => a,
-            Err(_) => return,
-        };
-        let mut buf;
-        let out = if frame.len() < MIN_FRAME {
-            buf = frame.to_vec();
-            buf.resize(MIN_FRAME, 0);
-            &buf[..]
-        } else {
-            frame
-        };
+        let (Ok(api), Some(adapter)) = (api(), self.adapter()) else { return };
+        let mut out = frame.to_vec();
+        if out.len() < MIN_FRAME {
+            out.resize(MIN_FRAME, 0);
+        }
         let n = out.len().min(SNAPLEN as usize);
-        unsafe { (api.sendpacket)(self.tx.0, out.as_ptr(), n as c_int) };
+        unsafe { (api.sendpacket)(adapter.tx.0, out.as_ptr(), n as c_int) };
     }
 
     fn poll(&mut self) -> Option<Vec<u8>> {
-        while let Ok(f) = self.rx.try_recv() {
-            let dst = &f[0..6];
-            if dst == self.local || dst[0] & 1 != 0 {
-                return Some(f);
+        loop {
+            match self.adapter()?.frames.try_recv() {
+                Ok(f) if f[0..6] == self.local || f[0] & 1 != 0 => return Some(f),
+                Ok(_) => {}
+                Err(TryRecvError::Empty) => return None,
+                // The reader gave up: the adapter is gone.
+                Err(TryRecvError::Disconnected) => {
+                    self.adapter = None;
+                    self.retry_at = Instant::now() + Self::RETRY;
+                }
             }
         }
-        None
     }
 }
 

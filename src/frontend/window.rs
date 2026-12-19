@@ -76,6 +76,11 @@ enum Convert {
 enum Ask {
     Remove(String),
     Quit,
+    /// A machine's disks could not be saved (what was not): power it off
+    /// anyway?
+    PowerOffUnsaved(String, String),
+    /// The same, for the machines still on after Quit.
+    QuitUnsaved(String),
 }
 
 struct App {
@@ -221,15 +226,48 @@ impl App {
         self.sessions.push(s);
     }
 
+    /// Power machine `id` off.  If its disks cannot be saved it stays on
+    /// and the user is asked.
     fn power_off(&mut self, id: &str) {
+        let Some(i) = self.session_index(id) else { return };
+        match self.sessions[i].power_off() {
+            Ok(()) => self.forget_session(i),
+            Err(e) => self.ask = Some(Ask::PowerOffUnsaved(id.to_string(), e)),
+        }
+    }
+
+    /// Power machine `id` off as it stands, whether or not its disks save.
+    fn power_off_unsaved(&mut self, id: &str) {
         if let Some(i) = self.session_index(id) {
-            let mut s = self.sessions.remove(i);
-            self.remember_window(&s);
-            s.power_off();
-            self.beeps.lock().unwrap().retain(|b| !Arc::ptr_eq(b, &s.beep));
-            if self.active.as_deref() == Some(id) {
-                self.active = None;
+            self.sessions[i].power_off_unsaved();
+            self.forget_session(i);
+        }
+    }
+
+    /// Drop the session at `index`, which has been powered off.
+    fn forget_session(&mut self, index: usize) {
+        let s = self.sessions.remove(index);
+        self.remember_window(&s);
+        self.beeps.lock().unwrap().retain(|b| !Arc::ptr_eq(b, &s.beep));
+        if self.active.as_deref() == Some(s.id.as_str()) {
+            self.active = None;
+        }
+    }
+
+    /// Power every machine off; the ones whose disks could not be saved
+    /// stay on, and the error says which and why.
+    fn power_off_all(&mut self) -> Result<(), String> {
+        let mut unsaved = Vec::new();
+        for i in (0..self.sessions.len()).rev() {
+            match self.sessions[i].power_off() {
+                Ok(()) => self.forget_session(i),
+                Err(e) => unsaved.push(format!("{}: {e}", self.sessions[i].name())),
             }
+        }
+        if unsaved.is_empty() {
+            Ok(())
+        } else {
+            Err(unsaved.join("\n"))
         }
     }
 
@@ -307,7 +345,8 @@ impl App {
     }
 
     fn remove_machine(&mut self, id: &str) {
-        self.power_off(id);
+        // Its disks go with it, or are left as they were last saved.
+        self.power_off_unsaved(id);
         if self.settings.as_ref().is_some_and(|s| s.id == id) {
             self.settings = None;
         }
@@ -872,6 +911,11 @@ impl App {
                     let n = self.sessions.len();
                     ("Quit Dunnock", format!("{n} machine{} running. Power {} off and quit?", if n == 1 { " is" } else { "s are" }, if n == 1 { "it" } else { "them" }), "Quit", false)
                 }
+                Ask::PowerOffUnsaved(id, unsaved) => {
+                    let name = self.session_index(id).map(|i| self.sessions[i].name()).unwrap_or_default();
+                    ("Power Off", format!("{name} could not be saved ({unsaved}). Power it off anyway? What it wrote since its last save will be lost."), "Power Off", true)
+                }
+                Ask::QuitUnsaved(unsaved) => ("Quit Dunnock", format!("Not saved:\n{unsaved}\nQuit anyway? What these machines wrote since their last save will be lost."), "Quit", true),
             };
             let mut open = true;
             widgets::dialog(title, &mut open).show(ctx, |ui| {
@@ -887,15 +931,20 @@ impl App {
         if let Some(a) = answer {
             match self.ask.take() {
                 Some(Ask::Remove(id)) if a => self.remove_machine(&id),
-                Some(Ask::Quit) if a => {
-                    for mut s in std::mem::take(&mut self.sessions) {
-                        self.remember_window(&s);
-                        s.power_off();
+                Some(Ask::Quit) if a => match self.power_off_all() {
+                    Ok(()) => {
+                        self.quitting = true;
+                        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
                     }
+                    Err(unsaved) => self.ask = Some(Ask::QuitUnsaved(unsaved)),
+                },
+                Some(Ask::PowerOffUnsaved(id, _)) if a => self.power_off_unsaved(&id),
+                Some(Ask::QuitUnsaved(_)) if a => {
+                    // `on_exit` powers off what is left, as it stands.
                     self.quitting = true;
                     ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
                 }
-                _ => {}
+                Some(Ask::Remove(_) | Ask::Quit | Ask::PowerOffUnsaved(..) | Ask::QuitUnsaved(_)) | None => {}
             }
         }
         if self.about_open {
@@ -1006,9 +1055,14 @@ impl eframe::App for App {
         if let Some(Convert::Running(_, job)) = self.convert.take() {
             let _ = job.join();
         }
+        // The window is closing: what cannot be saved now (the user was
+        // asked, unless a signal is closing it) is reported and let go.
+        if let Err(unsaved) = self.power_off_all() {
+            eprintln!("dunnock: not saved:\n{unsaved}");
+        }
         for mut s in std::mem::take(&mut self.sessions) {
             self.remember_window(&s);
-            s.power_off();
+            s.power_off_unsaved();
         }
     }
 }

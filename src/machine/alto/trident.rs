@@ -316,11 +316,9 @@ impl Trident {
         self.xfer = Xfer::Idle;
     }
 
-    pub fn flush(&mut self) {
+    pub fn flush(&mut self, unsaved: &mut crate::machine::Unsaved) {
         for drv in self.drives.iter_mut().flatten() {
-            if let Err(error) = drv.pack.flush() {
-                eprintln!("Trident writeback failed: {error}");
-            }
+            unsaved.check("Trident pack", drv.pack.flush());
         }
     }
 

@@ -343,8 +343,8 @@ impl Machine for Dorado {
     fn insert_floppy(&mut self, _path: Option<&std::path::Path>) -> io::Result<()> {
         Ok(())
     }
-    fn shutdown(&mut self) {
-        super::devices::flush(&mut self.cpu);
+    fn shutdown(&mut self) -> Result<(), String> {
+        super::devices::flush(&mut self.cpu)
     }
     fn status(&self) -> String {
         let h = match &self.cpu.halted {

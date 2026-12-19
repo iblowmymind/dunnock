@@ -136,10 +136,13 @@ impl Fdc {
         self.drive.disk = disk;
     }
 
-    pub fn insert(&mut self, img: FloppyImage) {
-        self.eject();
+    /// Put `img` in the drive, in place of the floppy that is in (saved
+    /// first; if that fails it stays in and `img` does not go in).
+    pub fn insert(&mut self, img: FloppyImage) -> std::io::Result<()> {
+        self.eject()?;
         self.drive.disk = Some(img);
         self.drive.disk_change = true;
+        Ok(())
     }
 
     /// Write a changed floppy back to its file from time to time.
@@ -149,13 +152,15 @@ impl Fdc {
         }
     }
 
-    pub fn eject(&mut self) {
-        if let Some(mut d) = self.drive.disk.take() {
-            if let Err(e) = d.save_if_modified() {
-                eprintln!("dunnock: saving floppy {}: {e}", d.path.display());
-            }
+    /// Take the floppy out, saving it.  One that cannot be saved stays in:
+    /// its changes are only in memory.
+    pub fn eject(&mut self) -> std::io::Result<()> {
+        if let Some(d) = self.drive.disk.as_mut() {
+            d.save_if_modified()?;
+            self.drive.disk = None;
             self.drive.disk_change = true;
         }
+        Ok(())
     }
 
     fn raise_interrupt(&mut self) {

@@ -284,6 +284,11 @@ impl I8272 {
         std::mem::replace(&mut self.disk, disk)
     }
 
+    /// The diskette in the drive.
+    pub fn disk_mut(&mut self) -> Option<&mut FloppyImage> {
+        self.disk.as_mut()
+    }
+
     fn has_media(&self, unit: u8) -> bool {
         unit == 0 && self.disk.is_some()
     }

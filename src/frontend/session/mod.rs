@@ -96,12 +96,14 @@ fn runner(core: Arc<FairMutex<Core>>, beep: Arc<AtomicU32>) {
             m.run_for_deferred(budget.as_nanos() as u64);
         }));
         if let Err(e) = ran {
-            g.crashed = Some(panic_text(e.as_ref()));
+            let failure = panic_text(e.as_ref());
             g.running = false;
             beep.store(0f32.to_bits(), Ordering::Relaxed);
             let m = g.machine.take().unwrap();
             drop(g);
-            machine::shutdown_after_panic(m);
+            let saved = machine::shutdown_after_panic(m);
+            let unsaved = saved.err().map(|e| format!("\nNot saved: {e}")).unwrap_or_default();
+            core.lock().crashed = Some(format!("{failure}{unsaved}"));
             continue;
         }
         beep.store((m.beeper().unwrap_or(0.0) as f32).to_bits(), Ordering::Relaxed);
@@ -288,12 +290,39 @@ impl Session {
         }
     }
 
-    /// (Re)create the machine from the configuration: a power cycle.
+    /// Save the machine's disks and take it from the runner.  If something
+    /// cannot be saved the machine goes back as it was (what it wrote is
+    /// only in its memory) and the error says what.
+    fn retire(&mut self) -> Result<(), String> {
+        let Some(mut m) = self.core.lock().machine.take() else { return Ok(()) };
+        m.shutdown().inspect_err(|_| {
+            self.core.lock().machine = Some(m);
+            self.wake_runner();
+        })
+    }
+
+    /// Ask whether to go on with `action` although `unsaved` could not be
+    /// saved; `forced` does it.
+    fn ask_unsaved(&mut self, action: &str, unsaved: &str, forced: impl FnOnce(&mut Session) + 'static) {
+        self.show();
+        let question = format!("Not saved: {unsaved}.\n{action} anyway? What the machine wrote since its last save will be lost.");
+        self.confirm = Some((question, Box::new(forced)));
+    }
+
+    /// A power cycle: save the disks, then make the machine again from the
+    /// configuration.  If the disks cannot be saved the machine runs on and
+    /// the user is asked.
     fn power_on(&mut self) {
-        let old = self.core.lock().machine.take();
-        if let Some(mut m) = old {
-            m.shutdown();
+        match self.retire() {
+            Ok(()) => self.restart(),
+            Err(e) => self.ask_unsaved("Reset", &e, Session::restart),
         }
+    }
+
+    /// Make the machine from the configuration, in place of the one there
+    /// is (which is dropped as it stands).
+    fn restart(&mut self) {
+        self.core.lock().machine = None;
         // The old machine's images are free again; take the new one's.
         self.locks = ImageLocks::default();
         self.packs = self.cfg.packs();
@@ -349,17 +378,23 @@ impl Session {
         self.core.lock().machine.as_mut().map(|m| f(m.as_mut()))
     }
 
-    /// Stop the machine for good: save its disks and end its thread.
-    pub fn power_off(&mut self) {
-        let machine = {
+    /// Stop the machine for good: save its disks and end its thread.  If
+    /// the disks cannot be saved the machine runs on, and the error says
+    /// what was not saved.
+    pub fn power_off(&mut self) -> Result<(), String> {
+        self.retire()?;
+        self.power_off_unsaved();
+        Ok(())
+    }
+
+    /// Stop the machine for good as it stands, without saving its disks.
+    pub fn power_off_unsaved(&mut self) {
+        {
             let mut g = self.core.lock();
             g.stop = true;
-            g.machine.take()
-        };
-        self.wake_runner();
-        if let Some(mut m) = machine {
-            m.shutdown();
+            g.machine = None;
         }
+        self.wake_runner();
         self.locks = ImageLocks::default();
         if let Some(t) = self.runner.take() {
             let _ = t.join();
@@ -1018,7 +1053,10 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.power_off();
+        if let Err(e) = self.power_off() {
+            eprintln!("dunnock: {}: not saved: {e}", self.name());
+            self.power_off_unsaved();
+        }
     }
 }
 

@@ -103,8 +103,7 @@ pub fn run_with<M: Machine>(
                         std::fs::write(arg, m.framebuffer().to_png()).map_or_else(|e| e.to_string(), |_| "ok".into())
                     }
                     "save" => {
-                        m.shutdown();
-                        "ok".into()
+                        m.shutdown().map_or_else(|e| e, |()| "ok".into())
                     }
                     "status" => m.status(),
                     "quit" => {

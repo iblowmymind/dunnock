@@ -18,7 +18,7 @@ use crate::config::Config;
 use crate::cpu::i8085::I8085;
 use crate::cpu::Bus8085;
 use crate::input::{Key, MouseButton};
-use crate::machine::Machine;
+use crate::machine::{Machine, Unsaved};
 use crate::host::media::floppy::FloppyImage;
 use crate::video::Framebuffer;
 use cp::DlionCp;
@@ -204,7 +204,7 @@ impl Dandelion {
         if let Some(fd) = &cfg.floppy {
             let mut img = FloppyImage::load(fd)?;
             img.write_protected |= cfg.floppy_write_protect;
-            dev.fdc.insert(img);
+            dev.fdc.insert(img)?;
         }
         let mut m = Dandelion { iop: I8085::new(), cp: DlionCp::new(), dev, iop_debt: 0, floppy_wp: cfg.floppy_write_protect, cp_cycle_rem: 0, trace_from: std::env::var("DUNNOCK_TRACE_PORTS").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| (s * 1e9) as u64) };
         m.cp.print_server = cfg.print_server;
@@ -521,21 +521,19 @@ impl Machine for Dandelion {
             Some(p) => {
                 let mut img = FloppyImage::load(p)?;
                 img.write_protected |= self.floppy_wp;
-                self.dev.fdc.insert(img)
+                self.dev.fdc.insert(img)?
             }
-            None => self.dev.fdc.eject(),
+            None => self.dev.fdc.eject()?,
         }
         Ok(())
     }
 
-    fn shutdown(&mut self) {
-        if let Err(e) = self.dev.disk.drive.save() {
-            eprintln!("dunnock: saving rigid disk: {e}");
-        }
-        if let Some(Err(e)) = self.dev.trident.as_mut().map(|t| t.save()) {
-            eprintln!("dunnock: saving Trident disk: {e}");
-        }
-        self.dev.fdc.eject();
+    fn shutdown(&mut self) -> Result<(), String> {
+        let mut unsaved = Unsaved::default();
+        unsaved.check("rigid disk", self.dev.disk.drive.save());
+        unsaved.check("Trident disk", self.dev.trident.as_mut().map_or(Ok(()), |t| t.save()));
+        unsaved.check("floppy", self.dev.fdc.eject());
+        unsaved.finish()
     }
 
     fn status(&self) -> String {

@@ -211,8 +211,11 @@ impl Devices {
         }
     }
 
-    pub fn flush(&mut self) {
-        self.disk.flush();
-        self.trident.flush();
+    /// Save the packs; the error says which could not be.
+    pub fn flush(&mut self) -> Result<(), String> {
+        let mut unsaved = crate::machine::Unsaved::default();
+        self.disk.flush(&mut unsaved);
+        self.trident.flush(&mut unsaved);
+        unsaved.finish()
     }
 }

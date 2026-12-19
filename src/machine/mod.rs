@@ -213,8 +213,9 @@ pub trait Machine: Send {
     fn mp_code(&self) -> Option<u16>;
     /// Swap the floppy disk (None ejects).
     fn insert_floppy(&mut self, path: Option<&std::path::Path>) -> std::io::Result<()>;
-    /// Flush disks and other persistent state.
-    fn shutdown(&mut self);
+    /// Save disks and other persistent state.  The error says what could
+    /// not be saved, for whoever shut the machine down to tell the user.
+    fn shutdown(&mut self) -> Result<(), String>;
     /// One-line status for the window title / logs.
     fn status(&self) -> String;
     /// Text the guest has written to its maintenance TTY since the last call.
@@ -254,11 +255,36 @@ pub trait Machine: Send {
 /// Save what a machine whose emulation panicked had on its disks: the
 /// guest's writes up to that point are as good as any, and for the machines
 /// that write a pack back only at shutdown they are the whole session.
-pub fn shutdown_after_panic(mut m: Box<dyn Machine>) {
-    let saved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.shutdown()));
-    if saved.is_err() {
-        // Its state is too far gone to save, or to drop.
-        std::mem::forget(m);
+pub fn shutdown_after_panic(mut m: Box<dyn Machine>) -> Result<(), String> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.shutdown())) {
+        Ok(saved) => saved,
+        Err(_) => {
+            // Its state is too far gone to save, or to drop.
+            std::mem::forget(m);
+            Err("the disks could not be saved".into())
+        }
+    }
+}
+
+/// What a shutdown could not save, gathered as it goes: one failure does
+/// not stop the rest from being saved.
+#[derive(Default)]
+pub struct Unsaved(Vec<String>);
+
+impl Unsaved {
+    /// Note `saved`'s failure, if it is one, as "`what`: the error".
+    pub fn check<E: std::fmt::Display>(&mut self, what: &str, saved: Result<(), E>) {
+        if let Err(e) = saved {
+            self.0.push(format!("{what}: {e}"));
+        }
+    }
+
+    pub fn finish(self) -> Result<(), String> {
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            Err(self.0.join("; "))
+        }
     }
 }
 

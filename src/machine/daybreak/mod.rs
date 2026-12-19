@@ -19,7 +19,7 @@ use crate::config::{BootDevice, Config};
 use crate::cpu::i80186::{I80186, Pcb186};
 use crate::cpu::Bus186;
 use crate::input::{Key, MouseButton};
-use crate::machine::Machine;
+use crate::machine::{Machine, Unsaved};
 use crate::host::media::floppy::FloppyImage;
 use crate::video::Framebuffer;
 use chips::i8251::I8251;
@@ -1508,19 +1508,18 @@ impl Machine for Daybreak {
             }
             None => None,
         };
-        // Eject now; the new disk goes in three seconds later, as an operator would.
-        if let Some(mut old) = self.io.fdc.set_disk(None) {
-            if let Err(e) = old.save_if_modified() {
-                // Its changes are only in memory: it stays in the drive.
-                self.io.fdc.set_disk(Some(old));
-                return Err(e);
-            }
+        // Eject now; the new disk goes in three seconds later, as an
+        // operator would.  A disk that cannot be saved stays in the drive:
+        // its changes are only in memory.
+        if let Some(old) = self.io.fdc.disk_mut() {
+            old.save_if_modified()?;
         }
+        self.io.fdc.set_disk(None);
         self.pending_floppy = new.map(|img| (self.now_ns + 3_000_000_000, img));
         Ok(())
     }
 
-    fn shutdown(&mut self) {
+    fn shutdown(&mut self) -> Result<(), String> {
         if let (Some(f), Ok(p)) = (&self.cp.feat, std::env::var("DUNNOCK_FEAT")) {
             let out: String = f.iter().map(|(k, v)| format!("{k}\t{v:04x}\n")).collect();
             let _ = std::fs::write(p, out);
@@ -1560,12 +1559,10 @@ impl Machine for Daybreak {
             }
             eprintln!();
         }
-        if let Err(e) = self.io.rdc.drive.save() {
-            eprintln!("dunnock: saving rigid disk: {e}");
-        }
-        if let Some(mut d) = self.io.fdc.set_disk(None) {
-            let _ = d.save_if_modified();
-        }
+        let mut unsaved = Unsaved::default();
+        unsaved.check("rigid disk", self.io.rdc.drive.save());
+        unsaved.check("floppy", self.io.fdc.disk_mut().map_or(Ok(()), |d| d.save_if_modified()));
+        unsaved.finish()
     }
 
     fn status(&self) -> String {

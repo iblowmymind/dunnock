@@ -581,12 +581,12 @@ impl Machine for Dolphin {
     fn insert_floppy(&mut self, _path: Option<&std::path::Path>) -> io::Result<()> {
         Ok(())
     }
-    fn shutdown(&mut self) {
+    fn shutdown(&mut self) -> Result<(), String> {
+        let mut unsaved = crate::machine::Unsaved::default();
         for b in self.bus.boards.iter_mut() {
-            if let Err(e) = b.flush() {
-                eprintln!("dolphin: saving disk: {e}");
-            }
+            unsaved.check("disk", b.flush());
         }
+        unsaved.finish()
     }
     fn status(&self) -> String {
         format!("MP {:04}", self.cpu.mp_display())

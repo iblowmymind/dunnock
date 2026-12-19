@@ -135,8 +135,8 @@ impl Machine for Alto {
     fn insert_floppy(&mut self, _path: Option<&std::path::Path>) -> io::Result<()> {
         Ok(())
     }
-    fn shutdown(&mut self) {
-        self.cpu.dev.flush();
+    fn shutdown(&mut self) -> Result<(), String> {
+        self.cpu.dev.flush()
     }
     fn status(&self) -> String {
         format!("task {} mpc {:?}", self.cpu.mir_task, self.cpu.mir_addr)
