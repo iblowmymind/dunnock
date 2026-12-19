@@ -8,21 +8,20 @@
 //! for pitch, spacing and emphasis).
 
 use super::{Job, Page, Paper};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub struct TextPrinter {
     name: String,
     pub paper: Paper,
     pub cpi: f32,
     pub lpi: f32,
-    /// Hand the job over after this long without data.
-    pub idle: Duration,
+    /// Ends the job when the host goes quiet.
+    pub quiet: super::Quiet,
     pages: Vec<Page>,
     lines: Vec<Vec<char>>,
     row: usize,
     col: usize,
     escape: bool,
-    last: Option<Instant>,
 }
 
 impl TextPrinter {
@@ -32,13 +31,12 @@ impl TextPrinter {
             paper,
             cpi: 10.0,
             lpi: 6.0,
-            idle: Duration::from_secs(5),
+            quiet: super::Quiet::new(Duration::from_secs(5)),
             pages: Vec::new(),
             lines: Vec::new(),
             row: 0,
             col: 0,
             escape: false,
-            last: None,
         }
     }
 
@@ -112,7 +110,7 @@ impl TextPrinter {
             }
         }
         if !data.is_empty() {
-            self.last = Some(Instant::now());
+            self.quiet.touch();
         }
     }
 
@@ -124,7 +122,7 @@ impl TextPrinter {
         self.lines.clear();
         self.row = 0;
         self.col = 0;
-        self.last = None;
+        self.quiet.clear();
         let pages = std::mem::take(&mut self.pages);
         if pages.iter().all(|p| matches!(p, Page::Text { lines, .. } if lines.iter().all(|l| l.is_empty()))) {
             return None;
@@ -134,11 +132,9 @@ impl TextPrinter {
 
     /// Hand the job to the print pipeline once the host has gone quiet.
     pub fn poll(&mut self) {
-        if let Some(t) = self.last {
-            if t.elapsed() >= self.idle {
-                if let Some(job) = self.take_job() {
-                    super::submit(job);
-                }
+        if self.quiet.poll() {
+            if let Some(job) = self.take_job() {
+                super::submit(job);
             }
         }
     }

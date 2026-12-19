@@ -33,13 +33,14 @@ pub mod services;
 pub mod store;
 pub mod presets;
 
+use crate::clock::RunClock;
 use crate::config::{ClockOffset, Config, DateTime};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// This server's 48-bit Ethernet address.
 pub const SERVER_MAC: [u8; 6] = [0x00, 0x00, 0xaa, 0x00, 0x00, 0x86];
@@ -174,38 +175,11 @@ enum Output {
     Ethernet3(Sender<Vec<u16>>),
 }
 
-/// The time the servers' timers run on: wall-clock time that passes only
-/// while the machine is using its network.  The servers run on threads of
-/// their own while the guest runs in emulated time, which stops when the
-/// machine is paused; on the host's clock a pause would time connections
-/// out and fill the wire with retransmissions nobody is there to hear.
-pub struct Clock(Mutex<(Instant, Duration)>);
-
-impl Clock {
-    /// The longest one visit from the machine counts for: a pause shows as
-    /// a gap between visits.
-    const MAX_STEP: Duration = Duration::from_millis(100);
-
-    fn new() -> Clock {
-        Clock(Mutex::new((Instant::now(), Duration::ZERO)))
-    }
-
-    /// The machine sent a frame or looked for one.
-    fn tick(&self) {
-        let (last, time) = &mut *self.0.lock().unwrap();
-        let now = Instant::now();
-        *time += now.duration_since(*last).min(Self::MAX_STEP);
-        *last = now;
-    }
-
-    pub fn now(&self) -> Duration {
-        self.0.lock().unwrap().1
-    }
-}
-
 /// Local Pup sockets shared by both Ethernet transports.
 pub struct PupNet {
-    pub clock: Clock,
+    /// The time the servers' timers run on: it stops while the machine is
+    /// paused, as the guest's own time does.
+    pub clock: RunClock,
     /// The machine's end of the network is gone (it was reset or powered
     /// off): every server thread ends at its next look.
     gone: AtomicBool,
@@ -508,7 +482,7 @@ fn start_pup_services(
     }
     let ours: Vec<u8> = (1..=servers.len() as u8).collect();
     let net = Arc::new(PupNet {
-        clock: Clock::new(),
+        clock: RunClock::default(),
         gone: AtomicBool::new(false),
         out,
         pup_net,
@@ -1244,19 +1218,10 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// The servers' clock counts a pause (no visit from the machine) as
-    /// one short step, and a server waiting on a connection ends as soon
-    /// as the machine lets go of its network instead of two minutes later.
+    /// A server waiting on a connection ends as soon as the machine lets
+    /// go of its network, not two minutes later.
     #[test]
-    fn servers_keep_the_machines_time_and_stop_with_it() {
-        let clock = Clock::new();
-        clock.tick();
-        let before = clock.now();
-        std::thread::sleep(Duration::from_millis(250));
-        assert_eq!(clock.now(), before, "no time passes between visits");
-        clock.tick();
-        assert_eq!(clock.now() - before, Clock::MAX_STEP);
-
+    fn servers_stop_with_the_machine() {
         let (tx, _rx) = channel();
         let (net, _) = start_pup_services(Output::Ethernet3(tx), PUP_NET, services::Services::default(), 0, 0, false);
         let (done_tx, done) = channel();

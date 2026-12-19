@@ -21,7 +21,7 @@
 
 use super::{Glyph, Job, Page, Paper};
 use std::collections::{BTreeSet, VecDeque};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const ESC: u8 = 0x1b;
 
@@ -45,8 +45,8 @@ const PAGE_OFFSET: f32 = 18.0;
 pub struct DiabloPrinter {
     name: String,
     pub paper: Paper,
-    /// Hand the job over after this long without data.
-    pub idle: Duration,
+    /// Ends the job when the host goes quiet.
+    pub quiet: super::Quiet,
     hmi: i32,
     vmi: i32,
     /// Position in 1/120 inch from the left edge and 1/48 inch from the top.
@@ -65,7 +65,6 @@ pub struct DiabloPrinter {
     glyphs: Vec<Glyph>,
     pages: Vec<Page>,
     replies: VecDeque<u8>,
-    last: Option<Instant>,
 }
 
 impl DiabloPrinter {
@@ -73,7 +72,7 @@ impl DiabloPrinter {
         let mut p = DiabloPrinter {
             name: name.to_string(),
             paper,
-            idle: Duration::from_secs(5),
+            quiet: super::Quiet::new(Duration::from_secs(5)),
             hmi: 12,
             vmi: 8,
             x: 0,
@@ -91,7 +90,6 @@ impl DiabloPrinter {
             glyphs: Vec::new(),
             pages: Vec::new(),
             replies: VecDeque::new(),
-            last: None,
         };
         p.reset_format();
         p
@@ -240,7 +238,7 @@ impl DiabloPrinter {
             self.byte(b);
         }
         if !data.is_empty() {
-            self.last = Some(Instant::now());
+            self.quiet.touch();
         }
     }
 
@@ -328,7 +326,7 @@ impl DiabloPrinter {
         self.glyphs.clear();
         self.y = 0;
         self.x = self.left;
-        self.last = None;
+        self.quiet.clear();
         let pages: Vec<Page> = std::mem::take(&mut self.pages).into_iter().filter(|p| !matches!(p, Page::Glyphs { glyphs } if glyphs.is_empty())).collect();
         if pages.is_empty() {
             return None;
@@ -338,11 +336,9 @@ impl DiabloPrinter {
 
     /// Hand the job to the print pipeline once the host has gone quiet.
     pub fn poll(&mut self) {
-        if let Some(t) = self.last {
-            if t.elapsed() >= self.idle {
-                if let Some(job) = self.take_job() {
-                    super::submit(job);
-                }
+        if self.quiet.poll() {
+            if let Some(job) = self.take_job() {
+                super::submit(job);
             }
         }
     }

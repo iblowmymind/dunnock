@@ -53,6 +53,40 @@ impl Paper {
     }
 }
 
+/// Tells a character printer that its job has ended: nothing has come from
+/// the host for `idle`, on a clock that stops while the machine is paused
+/// (on the host's clock, resuming a machine paused in the middle of a job
+/// printed the job in two).
+pub struct Quiet {
+    pub idle: std::time::Duration,
+    clock: crate::clock::RunClock,
+    /// When the last of the job arrived, while one is under way.
+    last: Option<std::time::Duration>,
+}
+
+impl Quiet {
+    pub fn new(idle: std::time::Duration) -> Quiet {
+        Quiet { idle, clock: Default::default(), last: None }
+    }
+
+    /// Something for the job arrived.
+    pub fn touch(&mut self) {
+        self.clock.tick();
+        self.last = Some(self.clock.now());
+    }
+
+    /// The job was taken: nothing is under way.
+    pub fn clear(&mut self) {
+        self.last = None;
+    }
+
+    /// Whether a job is under way and the host has been quiet for `idle`.
+    pub fn poll(&mut self) -> bool {
+        self.clock.tick();
+        self.last.is_some_and(|last| self.clock.now() - last >= self.idle)
+    }
+}
+
 /// One printed page.
 #[derive(Clone, Debug)]
 pub enum Page {
@@ -188,6 +222,26 @@ pub fn temp_pdf(job: &Job) -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Resuming a machine paused in the middle of a job used to end the
+    /// job at once: the pause counted as the host going quiet.
+    #[test]
+    fn a_pause_is_not_the_host_going_quiet() {
+        use std::time::Duration;
+        let mut quiet = Quiet::new(Duration::from_millis(200));
+        assert!(!quiet.poll(), "no job under way");
+        quiet.touch();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!quiet.poll(), "the machine was not running");
+        let polled_from = std::time::Instant::now();
+        while !quiet.poll() {
+            assert!(polled_from.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(polled_from.elapsed() >= Duration::from_millis(90));
+        quiet.clear();
+        assert!(!quiet.poll());
+    }
 
     /// A job queued for a print dialog that will never come (the window
     /// is closing) used to be dropped.

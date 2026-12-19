@@ -25,7 +25,7 @@ const MAX_PUPS_AHEAD: u16 = 8;
 /// Pups sent before asking for an acknowledgement: the DLion's Pup driver
 /// has few receive buffers.
 const WINDOW: usize = 4;
-// These are measured on the network's clock (`super::Clock`), which stands
+// These are measured on the network's clock (`PupNet::clock`), which stands
 // still while the machine is paused.
 const RETRANSMIT: Duration = Duration::from_millis(500);
 const IDLE: Duration = Duration::from_secs(120);
