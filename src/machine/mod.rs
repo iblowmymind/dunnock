@@ -124,7 +124,11 @@ impl Model {
             Model::Dolphin => std::iter::once(AltBoot { key: "default", label: "Normal" })
                 .chain(dolphin::BOOT_SELECTIONS.iter().map(|s| AltBoot { key: s.0, label: s.3 }))
                 .collect(),
-            Model::Dorado => [AltBoot { key: "", label: "Normal" }, AltBoot { key: "BS QUOTE", label: "NetExec" }]
+            Model::Dorado => [
+                AltBoot { key: "", label: "Normal" },
+                AltBoot { key: "BS QUOTE", label: "NetExec" },
+                AltBoot { key: "BS RETURN X", label: "Cedar NetExec" },
+            ]
                 .into_iter()
                 .chain(dorado::system::BOOT_KEYS.iter().map(|b| AltBoot { key: b.0, label: b.1 }))
                 .collect(),

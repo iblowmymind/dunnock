@@ -65,26 +65,18 @@ const ETHER_KEY_HOLD_NS: u64 = 6_000_000_000;
 pub const PARTITION_KEYS: [(&str, u16); 9] =
     [("1", 1), ("2", 2), ("3", 3), ("4", 4), ("5", 5), ("6", 16), ("7", 17), ("8", 18), ("9", 19)];
 
-fn boot_key(k: &str) -> Option<Key> {
-    Some(match k {
-        "M" => Key::M,
-        "S" => Key::S,
-        "L" => Key::L,
-        "C" => Key::C,
-        "T" => Key::T,
-        "BS" => Key::Backspace,
-        "QUOTE" => Key::Quote,
-        "1" => Key::Num1,
-        "2" => Key::Num2,
-        "3" => Key::Num3,
-        "4" => Key::Num4,
-        "5" => Key::Num5,
-        "6" => Key::Num6,
-        "7" => Key::Num7,
-        "8" => Key::Num8,
-        "9" => Key::Num9,
-        _ => return None,
-    })
+/// Whether a power-on key stays down after Initial hands over, for the
+/// emulator it loaded to read.  With BS down, AltoMesaDorado Ethernet-boots
+/// and the other keys spell the boot file number (BS RETURN X is boot file
+/// 200, the Cedar NetExec), so only Initial's own alternate selectors
+/// (InitialMain.mc EtherBooting: RETURN, right SHIFT, [, =, T) go up.
+/// Without BS, the partition digit and QUOTE stay.
+pub(super) fn kept_after_initial(k: Key, ether: bool) -> bool {
+    if ether {
+        !matches!(k, Key::Return | Key::RShift | Key::LBracket | Key::Equals | Key::T)
+    } else {
+        is_digit(k) || k == Key::Quote
+    }
 }
 
 fn is_digit(k: Key) -> bool {
@@ -149,8 +141,8 @@ impl Dorado {
         // dorado.boot_keys: keys held down at power-on ("M", "S", ...;
         // empty for none); dorado.partition_key: a digit held with them
         // for the Alto emulator's disk boot.
-        let mut keys: Vec<Key> = opt(cfg, "boot_keys", "").split([' ', ',']).filter_map(boot_key).collect();
-        keys.extend(boot_key(opt(cfg, "partition_key", "").trim()).filter(|k| is_digit(*k)));
+        let mut keys = Key::chord(&opt(cfg, "boot_keys", ""));
+        keys.extend(Key::from_name(opt(cfg, "partition_key", "").trim()).filter(|k| is_digit(*k)));
         let boot = Boot { bootstrap: load("Bootstrap.mb")?, initial: load("Initial.mb")?, keys };
         let mw: usize = opt(cfg, "memory_mw", "1").parse().unwrap_or(1).clamp(1, 4);
         let cpu = Cpu::new(mw << 20);
@@ -222,9 +214,8 @@ impl Dorado {
     /// Ethernet boot chord after the handover.
     fn release_keys(&mut self, all: bool) {
         let held = std::mem::take(&mut self.held);
-        let (go, keep): (Vec<Key>, Vec<Key>) = held.into_iter().partition(|k| {
-            all || !(is_digit(*k) || matches!(k, Key::Backspace | Key::Quote))
-        });
+        let ether = held.contains(&Key::Backspace);
+        let (go, keep): (Vec<Key>, Vec<Key>) = held.into_iter().partition(|k| all || !kept_after_initial(*k, ether));
         if std::env::var_os("D1DISKLOG").is_some() {
             eprintln!("keys up at {} ms: {go:?} (pc {:o})", self.now_ns / 1_000_000, self.cpu.pc);
         }

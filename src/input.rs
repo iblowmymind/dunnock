@@ -34,9 +34,9 @@ impl Key {
             "0" => Num0, "1" => Num1, "2" => Num2, "3" => Num3, "4" => Num4,
             "5" => Num5, "6" => Num6, "7" => Num7, "8" => Num8, "9" => Num9,
             "-" | "MINUS" => Minus, "=" | "EQUALS" => Equals, "[" => LBracket, "]" => RBracket,
-            ";" => Semicolon, "'" => Quote, "`" | "←" | "BACKQUOTE" => Backquote, "\\" => Backslash,
+            ";" => Semicolon, "'" | "QUOTE" => Quote, "`" | "←" | "BACKQUOTE" => Backquote, "\\" => Backslash,
             "," => Comma, "." => Period, "/" => Slash, "SPACE" | " " => Space,
-            "RETURN" | "ENTER" => Return, "BACKSPACE" => Backspace, "TAB" => Tab, "ESC" | "ESCAPE" => Escape,
+            "RETURN" | "ENTER" => Return, "BACKSPACE" | "BS" => Backspace, "TAB" => Tab, "ESC" | "ESCAPE" => Escape,
             "CAPSLOCK" => CapsLock, "LSHIFT" | "SHIFT" => LShift, "RSHIFT" => RShift,
             "LCTRL" | "CTRL" => LCtrl, "RCTRL" => RCtrl, "LALT" | "ALT" => LAlt, "RALT" => RAlt,
             "LMETA" | "META" | "CMD" | "WIN" => LMeta, "RMETA" => RMeta, "PAUSE" => Pause,
@@ -46,6 +46,13 @@ impl Key {
             "PAGEUP" => PageUp, "PAGEDOWN" => PageDown, "INSERT" => Insert, "DELETE" => Delete,
             _ => return None,
         })
+    }
+
+    /// The keys of a chord held at power-on, such as "BS RETURN X": names
+    /// as `from_name` takes them, separated by spaces, commas or plus signs.
+    /// Unknown names are left out.
+    pub fn chord(s: &str) -> Vec<Key> {
+        s.split([' ', ',', '+']).filter(|k| !k.is_empty()).filter_map(Key::from_name).collect()
     }
 
     /// US layout plus the Alto arrow key (open quotes on a Dandelion).

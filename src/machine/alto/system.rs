@@ -25,10 +25,6 @@ pub const BOOT_KEYS: [(&str, &str); 2] = [("BS", "Ethernet"), ("BS '", "NetExec"
 /// as a user holds them until the small square appears.
 const KEY_HOLD_NS: u64 = 8_000_000_000;
 
-fn boot_keys(s: &str) -> Vec<Key> {
-    s.split([' ', ',', '+']).filter(|k| !k.is_empty()).filter_map(|k| if k.eq_ignore_ascii_case("BS") { Some(Key::Backspace) } else { Key::from_name(k) }).collect()
-}
-
 /// Visible raster: 606 x 808.
 pub const WIDTH: usize = 606;
 pub const HEIGHT: usize = 808;
@@ -55,7 +51,7 @@ impl Alto {
         let banks = system.memory_banks(cfg);
         let dev = Devices::new(cfg)?;
         let cpu = Cpu::new(mi, k, system, banks * 65536, dev);
-        let mut a = Alto { cpu, fb: Framebuffer::new(WIDTH, HEIGHT), now_ns: 0, boot_keys: boot_keys(&opt(cfg, "boot_keys", "")), held: Vec::new(), release_at: 0 };
+        let mut a = Alto { cpu, fb: Framebuffer::new(WIDTH, HEIGHT), now_ns: 0, boot_keys: Key::chord(&opt(cfg, "boot_keys", "")), held: Vec::new(), release_at: 0 };
         a.hold_boot_keys();
         Ok(a)
     }

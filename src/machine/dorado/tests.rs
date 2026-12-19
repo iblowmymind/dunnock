@@ -40,6 +40,22 @@ fn alu_functions() {
 }
 
 #[test]
+fn the_cedar_netexec_chord_keeps_bs_and_x_down_for_altomesa_and_lets_return_go() {
+    use crate::input::Key;
+    // Cedar 6.1 ReleaseMessage: "triple-boot holding down the BS, RETURN and
+    // X keys" reaches the CedarNetExec once disk Initial microcode is
+    // installed.  RETURN makes Initial Ethernet-boot AltoMesaDorado; BS and
+    // X then ask it for boot file 200.
+    let keys = Key::chord("BS RETURN X");
+    assert_eq!(keys, [Key::Backspace, Key::Return, Key::X]);
+    let kept: Vec<Key> = keys.into_iter().filter(|k| system::kept_after_initial(*k, true)).collect();
+    assert_eq!(kept, [Key::Backspace, Key::X]);
+    assert_eq!(Key::chord("BS QUOTE"), [Key::Backspace, Key::Quote]);
+    let alone: Vec<Key> = Key::chord("C 3").into_iter().filter(|k| system::kept_after_initial(*k, false)).collect();
+    assert_eq!(alone, [Key::Num3], "without BS only the partition digit stays down");
+}
+
+#[test]
 fn conditional_branch_and_call() {
     let mut c = Cpu::new(1 << 18);
     std_alufm(&mut c);
@@ -256,6 +272,11 @@ fn dorado_session() {
                 let v: Vec<usize> = arg.split_whitespace().filter_map(|x| usize::from_str_radix(x, 8).ok()).collect();
                 let i = ((*v.first()? & 3) << 8) | (*v.get(1)? & 255);
                 Some(format!("ifum[{:o}] lh {:o} rh {:o}; insset {}", i, d.cpu.ifu.ifum_lh[i], d.cpu.ifu.ifum_rh[i], d.cpu.ifu.insset))
+            }
+            "rm" => {
+                // rm <rbase> (octal): the sixteen RM registers of one RBase.
+                let b = usize::from_str_radix(arg.trim(), 8).ok()? & 0o17;
+                Some((0..16).map(|i| format!("{:06o}", d.cpu.rm[b * 16 + i])).collect::<Vec<_>>().join(" "))
             }
             "im" => {
                 let a = usize::from_str_radix(arg.trim(), 8).ok()? & 0o7777;
