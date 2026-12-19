@@ -759,6 +759,7 @@ dependencies = [
  "libloading",
  "miniz_oxide 0.8.9",
  "rusqlite",
+ "serde_json",
  "sha2",
 ]
 
