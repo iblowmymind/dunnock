@@ -12,7 +12,8 @@ use dunnock::machine::{self, Model};
 use std::path::{Path, PathBuf};
 
 /// A prefix whose Boot Service working directory holds every file of the
-/// floppies in `floppies`, with its ports picked by the system.
+/// floppies in `floppies`, set up by genesis, with its ports picked by
+/// the system.
 fn etherboot_prefix(floppies: &Path, name: &str) -> PathBuf {
     use drongo::prefix::profile::{NETWORK, SERVER};
     let dir = std::env::temp_dir().join(format!("dunnock-netboot-{name}-{}", std::process::id()));
@@ -21,6 +22,10 @@ fn etherboot_prefix(floppies: &Path, name: &str) -> PathBuf {
     for (section, entry) in [(NETWORK, "NetHub Address"), (SERVER, "Executive Address"), (SERVER, "Management Address")] {
         p.set(section, entry, "127.0.0.1:0").unwrap();
     }
+    use drongo::genesis::{Admin, Genesis};
+    let admin = Admin { name: "Admin".into(), password: "test".into(), description: String::new() };
+    let genesis = Genesis { network: 1, server: "Dunnock:Test:Xerox".into(), description: String::new(), processor: None, admin, file_service: "Files".into() };
+    drongo::genesis::run(&p, &genesis).unwrap();
     let mut images: Vec<_> = std::fs::read_dir(floppies).unwrap().flatten().map(|e| e.path()).collect();
     images.sort();
     let mut written = 0;

@@ -7,6 +7,11 @@
 //! this process and also meets the hub's other stations.  A 3 Mb machine
 //! (Alto, Dolphin, Dorado) gets the server's Pup services on a wire of its
 //! own (`Server::attach3`).
+//!
+//! A new prefix has no server name or network number until genesis sets
+//! it up, which the Services Executive window asks for the first time it
+//! opens.  Until then machines on the prefix wait off the emulation
+//! thread, quiet, and join once it is set up.
 
 use crate::config::Config;
 use crate::host::net::PacketLink;
@@ -15,7 +20,8 @@ use drongo::server::Server;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 /// A prefix's server: running, or why it could not start.  A failed start
 /// is tried again the next time a machine asks.
@@ -68,47 +74,74 @@ pub fn status(prefix: &Path) -> Option<Started> {
 }
 
 /// Something made on a thread of its own and taken when it is ready.
-pub enum Pending<T> {
+/// The thread can tell when nobody wants it any more (the `Pending` was
+/// dropped) and give up.
+pub struct Pending<T> {
+    state: State<T>,
+    _wanted: Arc<()>,
+}
+
+enum State<T> {
     Waiting(Receiver<Result<T, String>>),
     Ready(T),
-    Failed(String),
+    /// It could not be made (nothing shows why yet).
+    Failed,
 }
 
 impl<T: Send + 'static> Pending<T> {
-    pub fn spawn(make: impl FnOnce() -> Result<T, String> + Send + 'static) -> Pending<T> {
+    pub fn spawn(make: impl FnOnce(&Weak<()>) -> Result<T, String> + Send + 'static) -> Pending<T> {
+        let wanted = Arc::new(());
+        let weak = Arc::downgrade(&wanted);
         let (tx, rx) = channel();
         let made = std::thread::Builder::new().name("drongo start".into()).spawn(move || {
-            let _ = tx.send(make());
+            let _ = tx.send(make(&weak));
         });
-        match made {
-            Ok(_) => Pending::Waiting(rx),
-            Err(e) => Pending::Failed(e.to_string()),
-        }
+        let state = match made {
+            Ok(_) => State::Waiting(rx),
+            Err(_) => State::Failed,
+        };
+        Pending { state, _wanted: wanted }
     }
 
     /// The thing, if it was ready when last asked for.
     pub fn ready(&self) -> Option<&T> {
-        match self {
-            Pending::Ready(t) => Some(t),
-            Pending::Waiting(_) | Pending::Failed(_) => None,
+        match &self.state {
+            State::Ready(t) => Some(t),
+            State::Waiting(_) | State::Failed => None,
         }
     }
 
     /// The thing, once it is ready.
     pub fn get(&mut self) -> Option<&mut T> {
-        if let Pending::Waiting(rx) = self {
-            *self = match rx.try_recv() {
-                Ok(Ok(t)) => Pending::Ready(t),
-                Ok(Err(e)) => Pending::Failed(e),
+        if let State::Waiting(rx) = &self.state {
+            self.state = match rx.try_recv() {
+                Ok(Ok(t)) => State::Ready(t),
+                Ok(Err(_)) => State::Failed,
                 Err(TryRecvError::Empty) => return None,
-                Err(TryRecvError::Disconnected) => Pending::Failed("the start thread ended".into()),
+                Err(TryRecvError::Disconnected) => State::Failed,
             };
         }
-        match self {
-            Pending::Ready(t) => Some(t),
-            Pending::Waiting(_) | Pending::Failed(_) => None,
+        match &mut self.state {
+            State::Ready(t) => Some(t),
+            State::Waiting(_) | State::Failed => None,
         }
     }
+}
+
+/// How often a machine waiting for its prefix's genesis looks again.
+const SETUP_POLL: Duration = Duration::from_secs(1);
+
+/// The server on `prefix` once genesis has set the prefix up, waiting
+/// for that as long as someone `wanted` it.
+fn server_when_set_up(prefix: &Path, wanted: &Weak<()>) -> Result<Arc<Server>, String> {
+    let p = drongo::prefix::Prefix::open(prefix).map_err(|e| format!("Drongo on {}: {e}", prefix.display()))?;
+    while !drongo::genesis::done(&p) {
+        if wanted.strong_count() == 0 {
+            return Err("no longer wanted".into());
+        }
+        std::thread::sleep(SETUP_POLL);
+    }
+    server(prefix)
 }
 
 impl PacketLink for drongo::net::Station {
@@ -128,7 +161,7 @@ impl Link {
     pub fn new(cfg: &Config, local: [u8; 6]) -> Link {
         let prefix = prefix_for(cfg);
         let name = cfg.display_name();
-        Link(Pending::spawn(move || join(&*server(&prefix)?, &name, local)))
+        Link(Pending::spawn(move |wanted| join(&*server_when_set_up(&prefix, wanted)?, &name, local)))
     }
 }
 
@@ -163,16 +196,19 @@ impl PacketLink for Link {
 /// A 3 Mb machine's Pup services from its prefix's server.
 pub fn pup3_for(cfg: &Config) -> Pending<drongo::Pup3> {
     let prefix = prefix_for(cfg);
-    Pending::spawn(move || Ok(server(&prefix)?.attach3()))
+    Pending::spawn(move |wanted| Ok(server_when_set_up(&prefix, wanted)?.attach3()))
 }
 
 /// The Services Executive of the server on `prefix`, run in this process
 /// on a console window's pipe: what it prints goes to the window, what is
 /// typed there comes to it.  It ends when the window lets go of the pipe.
+/// On a prefix genesis has not set up, it first asks what a new Services
+/// server asks at its first boot (network number, server name, first
+/// administrator).
 pub fn open_executive(prefix: PathBuf) -> Arc<ConsolePipe> {
     let pipe = Arc::new(ConsolePipe::default());
     let mut term = PipeTerm(pipe.clone());
-    let started = std::thread::Builder::new().name("services executive".into()).spawn(move || match server(&prefix) {
+    let started = std::thread::Builder::new().name("services executive".into()).spawn(move || match set_up(&prefix, &mut term).and_then(|()| server(&prefix)) {
         Ok(s) => {
             let _ = drongo::exec::term::Term::put(&mut term, &s.herald());
             drongo::exec::Session::new(s, &mut term, drongo::server::LOCAL.into(), false).run();
@@ -183,6 +219,15 @@ pub fn open_executive(prefix: PathBuf) -> Arc<ConsolePipe> {
         pipe.show(format!("The Services Executive could not start: {e}\r\n").as_bytes());
     }
     pipe
+}
+
+/// Run genesis at `term` if `prefix` needs it.
+fn set_up(prefix: &Path, term: &mut PipeTerm) -> Result<(), String> {
+    let p = drongo::prefix::Prefix::open(prefix).map_err(|e| format!("Drongo on {}: {e}", prefix.display()))?;
+    if drongo::genesis::done(&p) {
+        return Ok(());
+    }
+    drongo::genesis::dialog(&p, term).map_err(|_| "Genesis was not finished.".to_string())
 }
 
 /// An Executive's terminal on a console window's pipe.
@@ -208,11 +253,34 @@ impl drongo::exec::term::Term for PipeTerm {
     }
 }
 
+/// What genesis is told for a test prefix.
+#[cfg(test)]
+fn test_genesis() -> drongo::genesis::Genesis {
+    use drongo::genesis::{Admin, Genesis};
+    Genesis {
+        network: 1,
+        server: "Dunnock:Test:Xerox".into(),
+        description: String::new(),
+        processor: None,
+        admin: Admin { name: "Admin".into(), password: "test".into(), description: String::new() },
+        file_service: "Files".into(),
+    }
+}
+
 /// A new prefix in a folder of its own whose NetHub and Executive listen
 /// on ports the system picks, so tests run side by side and beside a
 /// running Dunnock or Drongo.
 #[cfg(test)]
 pub fn test_prefix(name: &str) -> PathBuf {
+    let dir = new_test_prefix(name);
+    let p = drongo::prefix::Prefix::open(&dir).unwrap();
+    drongo::genesis::run(&p, &test_genesis()).unwrap();
+    dir
+}
+
+/// A test prefix genesis has not set up yet.
+#[cfg(test)]
+fn new_test_prefix(name: &str) -> PathBuf {
     use drongo::prefix::profile::{NETWORK, SERVER};
     let dir = std::env::temp_dir().join(format!("dunnock-drongo-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -237,18 +305,44 @@ mod tests {
         }))
     }
 
-    #[test]
-    fn a_ten_megabit_machine_on_local_network_services_finds_its_prefixs_name_server() {
-        let prefix = test_prefix("tenmb");
+    /// A ten-megabit machine's Ethernet on `prefix`, and a Pup name
+    /// lookup frame it sends.
+    fn ten_megabit_machine(prefix: &Path) -> (Box<dyn PacketLink>, Vec<u8>) {
         let mut cfg = Config { model: Model::Daybreak, net_interface: NetInterface::Local, ..Config::default() };
         cfg.options.insert("localnet.prefix".into(), prefix.display().to_string());
         let me = [0, 0, 0xaa, 1, 2, 3];
-        let mut link = crate::host::net::link_for(&cfg, me);
+        let link = crate::host::net::link_for(&cfg, me);
         let p = Pup { ptype: 0o220, id: 9, dst: PupAddr { net: 0, host: 0, socket: 4 }, src: PupAddr { net: 0, host: 0o100, socket: 0o777 }, data: b"GrapevineRServer".to_vec() };
         let mut f = vec![0xff; 6];
         f.extend_from_slice(&me);
         f.extend_from_slice(&[0x02, 0x00]);
         f.extend(make_pup(&p));
+        (link, f)
+    }
+
+    #[test]
+    fn a_machine_on_a_new_prefix_waits_quietly_and_joins_once_genesis_sets_it_up() {
+        let prefix = new_test_prefix("genesis-wait");
+        let (mut link, f) = ten_megabit_machine(&prefix);
+        for _ in 0..30 {
+            link.send(&f);
+            assert!(link.poll().is_none(), "no services before genesis");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(status(&prefix).is_none(), "nothing tried to start the server");
+        drongo::genesis::run(&drongo::prefix::Prefix::open(&prefix).unwrap(), &test_genesis()).unwrap();
+        let reply = until(|| {
+            link.send(&f);
+            link.poll()
+        });
+        assert!(reply.is_some(), "an answer once the prefix is set up");
+    }
+
+    #[test]
+    fn a_ten_megabit_machine_on_local_network_services_finds_its_prefixs_name_server() {
+        let prefix = test_prefix("tenmb");
+        let me = [0, 0, 0xaa, 1, 2, 3];
+        let (mut link, f) = ten_megabit_machine(&prefix);
         let reply = until(|| {
             link.send(&f);
             link.poll()
@@ -270,5 +364,16 @@ mod tests {
         })
         .expect("the Executive's herald");
         assert!(text.contains("\r\n"), "lines end as a terminal expects: {text:?}");
+    }
+
+    #[test]
+    fn the_services_executive_asks_for_genesis_on_a_new_prefix() {
+        let pipe = open_executive(new_test_prefix("exec-genesis"));
+        let mut shown = Vec::new();
+        let asked = until(|| {
+            shown.extend(pipe.take_output());
+            String::from_utf8_lossy(&shown).contains("Please enter network number").then_some(())
+        });
+        assert!(asked.is_some(), "{:?}", String::from_utf8_lossy(&shown));
     }
 }
