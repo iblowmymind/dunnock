@@ -1,9 +1,18 @@
-[package]
-name = "dunnock"
+[workspace]
+members = [".", "crates/localnet"]
+default-members = [".", "crates/localnet"]
+
+[workspace.package]
 version = "1.2.0"
 edition = "2021"
-description = "A multisystem emulator for Xerox workstations"
 license = "MIT"
+
+[package]
+name = "dunnock"
+version.workspace = true
+edition.workspace = true
+description = "A multisystem emulator for Xerox workstations"
+license.workspace = true
 
 [lib]
 path = "src/lib.rs"
@@ -23,6 +32,7 @@ egui-file-dialog = { version = "0.16", optional = true }
 vt100 = { version = "0.18", optional = true }
 unicode-width = { version = "0.2", optional = true }
 cpal = { version = "0.18", optional = true }
+dunnock-localnet = { path = "crates/localnet" }
 miniz_oxide = "0.8"
 libloading = "0.8"
 
@@ -43,12 +53,15 @@ objc2-pdf-kit = { version = "0.3", optional = true, default-features = false, fe
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", optional = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_System_Memory", "Win32_UI_Controls_Dialogs"] }
 
+[lints]
+workspace = true
+
 # Lints are part of the build: `cargo clippy --all-targets -- -D warnings`
-# passes, and CI holds it there.
-[lints.rust]
+# passes, and CI holds it there.  Every crate of the workspace takes them.
+[workspace.lints.rust]
 unused_must_use = "deny"
 
-[lints.clippy]
+[workspace.lints.clippy]
 # No unfinished or debugging code, and no silent suppressions: a lint is
 # switched off only with `#[expect(.., reason = "..")]`, which also reports
 # when it stops being needed.

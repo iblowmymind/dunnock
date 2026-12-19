@@ -134,7 +134,7 @@ impl Library {
         }
         // Pup servers set up before the local network services move to them.
         for p in &mut found {
-            if crate::localnet::services::migrate(&mut p.config) {
+            if crate::localnet::migrate(&mut p.config) {
                 if let Err(e) = p.save() {
                     lib.warnings.push(format!("{}: {e}", p.id));
                 }

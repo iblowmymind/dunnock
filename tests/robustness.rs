@@ -67,7 +67,7 @@ fn text_parsers_refuse_what_they_cannot_read() {
             std::fs::write(&file, text).unwrap();
             let (config, _warnings) = Config::load(&file);
             let _ = (config.to_text(), config.tod_seconds(), config.images(), config.alternate_boot_label(), config.display_name());
-            let _ = dunnock::localnet::services::Services::for_machine(&config);
+            let _ = dunnock::localnet::services_for(&config);
         }
     }
     let _ = std::fs::remove_dir_all(dir);

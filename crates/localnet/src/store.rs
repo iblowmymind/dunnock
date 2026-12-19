@@ -577,7 +577,7 @@ impl FileStore {
         if let Some(d) = e.path.parent() {
             std::fs::create_dir_all(d)?;
         }
-        crate::host::media::write_atomic(&e.path, data)?;
+        crate::fs::write_atomic(&e.path, data)?;
         if let Some(t) = parse_date(date) {
             if let Ok(f) = std::fs::File::options().write(true).open(&e.path) {
                 let _ = f.set_modified(UNIX_EPOCH + Duration::from_secs(t.max(0) as u64));

@@ -18,8 +18,8 @@ use super::{bsp, PupNet};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-pub(crate) const ENQUIRY: u32 = 0o50;
-const POLL: u32 = 0o52;
+pub const ENQUIRY: u32 = 0o50;
+pub const POLL: u32 = 0o52;
 
 pub(super) fn listen<'a>(net: &Arc<PupNet>, accounts: &[Account], sites: impl Iterator<Item = (&'a str, u8)>) {
     let primary = net.ours[0];
@@ -189,8 +189,7 @@ impl Grapevine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::localnet::{make_pup, parse_pup, words, Pup, PupAddr};
-    use crate::machine::dolphin::ether3::{BootServer, Ether3Node};
+    use crate::{make_pup, parse_pup, words, Pup, PupAddr};
 
     fn request(socket: u32, ptype: u8, data: Vec<u8>) -> Vec<u16> {
         let p = Pup {
@@ -204,32 +203,8 @@ mod tests {
     }
 
     #[test]
-    fn registration_without_boot_or_ftp_on_three_megabit_machines() {
-        use crate::config::{Config, NetInterface};
-        use crate::machine::Model;
-        for model in [Model::Alto, Model::Dolphin, Model::Dorado] {
-            let mut cfg = Config { model, net_interface: NetInterface::Local, ..Config::default() };
-            let poll = request(POLL, 1, vec![1, 2, 3]);
-            let mut off = BootServer::for_machine(&cfg, Default::default());
-            off.receive(&poll, 0);
-            assert!(off.poll(2_000_000).is_none());
-            cfg.options.insert("localnet.grapevine".into(), "true".into());
-            let mut server = BootServer::for_machine(&cfg, Default::default());
-            server.receive(&request(4, 0o220, b"GrapevineRServer".to_vec()), 0);
-            let name = server.poll(2_000_000).unwrap();
-            assert_eq!(&name[12..15], &[0x101, 0, ENQUIRY as u16]);
-            server.receive(&poll, 3_000_000);
-            let reply = server.poll(5_000_000).unwrap();
-            assert_eq!(reply[0], 0x4501);
-            let bytes: Vec<_> = reply[2..].iter().flat_map(|w| w.to_be_bytes()).collect();
-            let p = parse_pup(&bytes).unwrap();
-            assert_eq!((p.ptype, p.id, p.src.socket, p.data), (2, 42, POLL, vec![1, 2, 3]));
-        }
-    }
-
-    #[test]
     fn registration_serves_the_first_enabled_matching_account_over_bsp() {
-        use crate::localnet::services::Services;
+        use crate::services::Services;
         let services = Services {
             grapevine: true,
             accounts: vec![
@@ -240,8 +215,8 @@ mod tests {
             ],
             ..Default::default()
         };
-        let mut server = crate::localnet::Pup3::new(1, services, 0);
-        let reply = |server: &crate::localnet::Pup3, kind| loop {
+        let mut server = crate::Pup3::new(1, services, 0);
+        let reply = |server: &crate::Pup3, kind| loop {
             let frame = server.replies.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
             let bytes: Vec<_> = frame[2..].iter().flat_map(|w| w.to_be_bytes()).collect();
             let p = parse_pup(&bytes).unwrap();

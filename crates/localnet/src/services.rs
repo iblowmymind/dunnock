@@ -23,14 +23,15 @@
 //! ```
 
 use super::{BootFile, PREFIX};
-use crate::config::{ClockOffset, Config, NetInterface};
+use crate::time::ClockOffset;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// A configuration's `section.key` settings (`Config::options`).
 pub type Options = BTreeMap<String, String>;
 
-fn yes(v: Option<&String>) -> bool {
+/// Whether a setting reads as on: true, on, yes or 1, any case.
+pub fn yes(v: Option<&String>) -> bool {
     v.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "on" | "yes" | "1"))
 }
 
@@ -61,8 +62,9 @@ pub fn auth_enabled(m: &Options) -> bool {
     flag_default(m, "auth_enabled", flag(m, "grapevine"))
 }
 
-/// Which local service protocols a machine model supports.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Which service protocols a client can speak (a machine model knows
+/// some of Pup and XNS, not always both).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Capabilities {
     pub pup_boot: bool,
     pub xns_boot: bool,
@@ -75,52 +77,6 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
-    pub const fn for_model(model: crate::machine::Model) -> Self {
-        use crate::machine::Model;
-        match model {
-            Model::Alto => Self {
-                pup_boot: true,
-                xns_boot: false,
-                pup_ftp: true,
-                xns_file: false,
-                pup_time: true,
-                xns_time: false,
-                pup_grapevine: true,
-                xns_clearinghouse: false,
-            },
-            Model::Dolphin | Model::Dorado => Self {
-                pup_boot: true,
-                xns_boot: false,
-                pup_ftp: true,
-                xns_file: false,
-                pup_time: true,
-                xns_time: true,
-                pup_grapevine: true,
-                xns_clearinghouse: false,
-            },
-            Model::Dandelion => Self {
-                pup_boot: true,
-                xns_boot: true,
-                pup_ftp: true,
-                xns_file: true,
-                pup_time: true,
-                xns_time: true,
-                pup_grapevine: true,
-                xns_clearinghouse: true,
-            },
-            Model::Daybreak | Model::Duke | Model::ViewBoard(_) => Self {
-                pup_boot: false,
-                xns_boot: true,
-                pup_ftp: false,
-                xns_file: true,
-                pup_time: false,
-                xns_time: true,
-                pup_grapevine: false,
-                xns_clearinghouse: true,
-            },
-        }
-    }
-
     pub const fn has_boot(self) -> bool { self.pup_boot || self.xns_boot }
     pub const fn has_file(self) -> bool { self.pup_ftp || self.xns_file }
     pub const fn has_time(self) -> bool { self.pup_time || self.xns_time }
@@ -269,22 +225,15 @@ pub struct Services {
 }
 
 impl Services {
-    /// What `cfg`'s machine sees: nothing unless its Ethernet is set to
-    /// Local network services; then the services it has turned on.
-    pub fn for_machine(cfg: &Config) -> Services {
-        if cfg.net_interface != NetInterface::Local {
-            return Services::default();
-        }
-        let caps = Capabilities::for_model(cfg.model);
-        let mut services = Services::from_options(&cfg.options);
-        services.pup_boot &= caps.pup_boot;
-        services.xns_boot &= caps.xns_boot;
-        services.file_server &= caps.pup_ftp;
-        services.pup_time &= caps.pup_time;
-        services.xns_time &= caps.xns_time;
-        services.grapevine &= caps.pup_grapevine;
-        services.boot_files = super::presets::boot_rows(cfg).iter().filter_map(|r| BootFile::parse(r)).collect();
-        services
+    /// Only the services a client speaking `caps` can use.
+    pub fn limited_to(mut self, caps: Capabilities) -> Services {
+        self.pup_boot &= caps.pup_boot;
+        self.xns_boot &= caps.xns_boot;
+        self.file_server &= caps.pup_ftp;
+        self.pup_time &= caps.pup_time;
+        self.xns_time &= caps.xns_time;
+        self.grapevine &= caps.pup_grapevine;
+        self
     }
 
     pub fn from_options(o: &Options) -> Services {
@@ -322,53 +271,6 @@ impl Services {
     }
 }
 
-/// Move the Pup servers of a configuration from before the local network
-/// services (`<machine>.boot_server`, `<machine>.file_server` and its
-/// folders) to its `[localnet]` section.  Returns whether anything moved.
-pub fn migrate(cfg: &mut Config) -> bool {
-    let mut moved = false;
-    for m in ["dolphin", "dorado", "alto"] {
-        let get = |k: &str| cfg.options.get(&format!("{m}.{k}")).cloned();
-        let boot = get("boot_server");
-        let ftp = get("file_server");
-        let rows = crate::machine::dolphin::ether3::legacy_share_rows(&cfg.options, m);
-        if boot.is_none() && ftp.is_none() && rows.is_empty() {
-            continue;
-        }
-        moved = true;
-        let boot_on = yes(boot.as_ref());
-        let ftp_on = match &ftp {
-            Some(v) => yes(Some(v)),
-            None => !rows.is_empty(),
-        };
-        let o = &mut cfg.options;
-        if boot_on {
-            o.insert(format!("{PREFIX}.pup_boot"), "true".into());
-        }
-        let mut have = share_rows(o);
-        for (name, dir) in &rows {
-            if !have.iter().any(|r| r.dir.trim() == dir.trim() && r.name.trim() == name.trim()) {
-                have.push(ShareRow { on: true, server: String::new(), name: name.clone(), dir: dir.clone() });
-            }
-        }
-        set_share_rows(o, &have);
-        if ftp_on {
-            o.insert(format!("{PREFIX}.file_server"), "true".into());
-        }
-        let head = format!("{m}.");
-        o.retain(|k, _| {
-            !(k.starts_with(&head) && {
-                let r = &k[head.len()..];
-                r == "boot_server" || r == "file_server" || r == "file_server_dir" || r.starts_with("file_share.")
-            })
-        });
-        if (boot_on || ftp_on) && cfg.net_interface == NetInterface::None {
-            cfg.net_interface = NetInterface::Local;
-        }
-    }
-    moved
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,11 +293,17 @@ mod tests {
         assert!(s.pup_boot && !s.xns_boot && s.file_server && !s.grapevine);
         assert_eq!(s.time_offset, ClockOffset { years: -40, days: 2, hours: -3, ..ClockOffset::default() });
         assert_eq!(s.shares.iter().map(|s| (s.server.as_str(), s.volume.as_str())).collect::<Vec<_>>(), [("Cyan", "Cedar6.1"), ("", "Lisp")]);
-        let mut cfg = Config::default();
-        cfg.options = o;
-        assert!(!Services::for_machine(&cfg).any());
-        cfg.net_interface = NetInterface::Local;
-        assert!(Services::for_machine(&cfg).pup_boot);
+    }
+
+    #[test]
+    fn a_client_sees_only_the_services_its_protocols_reach() {
+        let mut o = Options::new();
+        for k in ["pup_boot", "xns_boot", "file_server", "grapevine"] {
+            o.insert(format!("localnet.{k}"), "true".into());
+        }
+        let xns_only = Capabilities { xns_boot: true, xns_file: true, xns_time: true, xns_clearinghouse: true, ..Capabilities::default() };
+        let s = Services::from_options(&o).limited_to(xns_only);
+        assert!(!s.pup_boot && s.xns_boot && !s.file_server && !s.grapevine && !s.pup_time && s.xns_time);
     }
 
     #[test]
@@ -411,50 +319,5 @@ mod tests {
         assert!(Services::from_options(&o).accounts == rows);
         set_accounts(&mut o, &[]);
         assert!(accounts(&o).is_empty());
-    }
-
-    #[test]
-    fn migration() {
-        let mut cfg = Config::default();
-        cfg.options.insert("dorado.boot_server".into(), "true".into());
-        cfg.options.insert("dorado.file_share.1.name".into(), "LISP".into());
-        cfg.options.insert("dorado.file_share.1.dir".into(), "/x".into());
-        assert!(migrate(&mut cfg));
-        assert_eq!(cfg.net_interface, NetInterface::Local);
-        assert!(!cfg.options.keys().any(|k| k.starts_with("dorado.")));
-        let s = Services::for_machine(&cfg);
-        assert!(s.pup_boot && s.file_server && s.shares.len() == 1 && s.shares[0].volume == "LISP");
-    }
-
-    #[test]
-    fn capabilities_and_service_enable_toggles() {
-        use crate::machine::Model;
-
-        let alto = Capabilities::for_model(Model::Alto);
-        assert!(alto.pup_boot && !alto.xns_boot && alto.pup_ftp && !alto.xns_file && alto.pup_time && !alto.xns_time && alto.pup_grapevine && !alto.xns_clearinghouse);
-
-        let dorado = Capabilities::for_model(Model::Dorado);
-        assert!(dorado.pup_boot && !dorado.xns_boot && dorado.pup_time && dorado.xns_time && !dorado.xns_file);
-
-        let dlion = Capabilities::for_model(Model::Dandelion);
-        assert!(dlion.pup_boot && dlion.xns_boot && dlion.pup_ftp && dlion.xns_file && dlion.pup_time && dlion.xns_time && dlion.pup_grapevine && dlion.xns_clearinghouse);
-
-        let daybreak = Capabilities::for_model(Model::Daybreak);
-        assert!(!daybreak.pup_boot && daybreak.xns_boot && !daybreak.pup_ftp && daybreak.xns_file && !daybreak.pup_time && daybreak.xns_time && !daybreak.pup_grapevine && daybreak.xns_clearinghouse);
-
-        // Capability filtering in Services::for_machine
-        let mut cfg = Config { model: Model::Daybreak, net_interface: NetInterface::Local, ..Default::default() };
-        cfg.options.insert("localnet.pup_boot".into(), "true".into());
-        cfg.options.insert("localnet.xns_boot".into(), "true".into());
-        cfg.options.insert("localnet.file_server".into(), "true".into());
-        cfg.options.insert("localnet.grapevine".into(), "true".into());
-        let s = Services::for_machine(&cfg);
-        assert!(!s.pup_boot && s.xns_boot && !s.file_server && !s.grapevine && !s.pup_time && s.xns_time);
-
-        // Top-level enable toggles gate protocol flags without erasing them.
-        cfg.options.insert("localnet.boot_enabled".into(), "false".into());
-        cfg.options.insert("localnet.time_enabled".into(), "false".into());
-        let s = Services::for_machine(&cfg);
-        assert!(!s.xns_boot && !s.xns_time && !s.any());
     }
 }

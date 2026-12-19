@@ -1302,7 +1302,7 @@ impl Settings {
     /// and name servers that were on the PARC and Xerox networks.
     fn local_services(&mut self, ui: &mut egui::Ui) {
         use crate::localnet::services;
-        let caps = services::Capabilities::for_model(self.edit.model);
+        let caps = crate::localnet::capabilities(self.edit.model);
         let ten = !matches!(self.edit.model, Model::Dolphin | Model::Dorado | Model::Alto);
         let key = |k: &str| format!("localnet.{k}");
         let flag = |o: &mut services::Options, ui: &mut egui::Ui, k: &str, label: &str| {

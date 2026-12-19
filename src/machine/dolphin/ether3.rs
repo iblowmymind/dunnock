@@ -628,7 +628,7 @@ impl BootServer {
     /// All three 3 Mb machines expose the same optional services. D0FTPDIR
     /// can supply folders independently for the hardware test harness.
     pub fn for_machine(cfg: &crate::config::Config, dir: PathBuf) -> Self {
-        let mut services = crate::localnet::services::Services::for_machine(cfg);
+        let mut services = crate::localnet::services_for(cfg);
         if let Some(files) = env_shares() {
             services.file_server = !files.is_empty();
             services.shares = files;

@@ -646,6 +646,7 @@ name = "dunnock"
 version = "1.2.0"
 dependencies = [
  "cpal",
+ "dunnock-localnet",
  "eframe",
  "egui-file-dialog",
  "flate2",
@@ -664,6 +665,10 @@ dependencies = [
  "vt100",
  "windows-sys 0.59.0",
 ]
+
+[[package]]
+name = "dunnock-localnet"
+version = "1.2.0"
 
 [[package]]
 name = "ecolor"

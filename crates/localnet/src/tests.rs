@@ -35,7 +35,6 @@ fn boot_specs() {
 /// close request ends the file.
 #[test]
 fn xns_boot_over_spp() {
-    use crate::host::net::PacketLink;
     let dir = std::env::temp_dir().join(format!("dunnock-sppboot-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("Test.boot");
@@ -171,7 +170,6 @@ fn names_and_time() {
     let s = services::Services { grapevine: true, client_name: "Workstation".into(), ..Default::default() };
     let me = [0, 0, 0xaa, 1, 2, 3];
     let mut l = LocalLink::start(s, 0, me);
-    use crate::host::net::PacketLink;
     let p = Pup { ptype: 0o220, id: 9, dst: PupAddr { net: 0, host: 0, socket: 4 }, src: PupAddr { net: 0, host: 0o100, socket: 0o777 }, data: b"GrapevineRServer".to_vec() };
     let mut f = vec![0xff; 6];
     f.extend_from_slice(&me);
@@ -198,7 +196,6 @@ fn pup_time_uses_the_time_servers_own_offset() {
     let s = services::Services { pup_time: true, ..Default::default() };
     let me = [0, 0, 0xaa, 1, 2, 3];
     let mut link = LocalLink::start_with_time_clock(s, -40 * 365 * 86_400, 3600, me);
-    use crate::host::net::PacketLink;
     let p = Pup { ptype: 0o206, id: 10, dst: PupAddr { net: 0, host: 0, socket: 4 }, src: PupAddr { net: 0, host: 0o100, socket: 0o777 }, data: Vec::new() };
     let mut f = vec![0xff; 6];
     f.extend_from_slice(&me);
@@ -430,7 +427,6 @@ fn xns_rip_and_time_v1_v2_responses() {
 /// and the machine would be off the network until it was reset.
 #[test]
 fn no_frame_from_the_guest_stops_the_servers() {
-    use crate::host::net::PacketLink;
     let dir = std::env::temp_dir().join(format!("dunnock-netfuzz-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("Notes.txt"), b"hi").unwrap();

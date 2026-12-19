@@ -24,6 +24,15 @@ pub trait PacketLink: Send {
     fn poll(&mut self) -> Option<Vec<u8>>;
 }
 
+impl PacketLink for crate::localnet::LocalLink {
+    fn send(&mut self, frame: &[u8]) {
+        crate::localnet::LocalLink::send(self, frame);
+    }
+    fn poll(&mut self) -> Option<Vec<u8>> {
+        crate::localnet::LocalLink::poll(self)
+    }
+}
+
 /// No network: everything sent vanishes.
 pub struct NullLink;
 
@@ -169,7 +178,7 @@ pub fn open_link(spec: &str, local: [u8; 6]) -> Box<dyn PacketLink> {
 /// or the local network services it selected.
 pub fn link_for(cfg: &crate::config::Config, local: [u8; 6]) -> Box<dyn PacketLink> {
     match cfg.net_interface {
-        crate::config::NetInterface::Local => Box::new(crate::localnet::LocalLink::for_machine(cfg, local)),
+        crate::config::NetInterface::Local => Box::new(crate::localnet::link_for(cfg, local)),
         _ => open_link(&cfg.network_spec(), local),
     }
 }
