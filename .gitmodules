@@ -1,3 +1,4 @@
 [submodule "crates/drongo"]
 	path = crates/drongo
 	url = https://github.com/iblowmymind/drongo.git
+	branch = main
