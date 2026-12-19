@@ -15,7 +15,9 @@ use crate::video::Framebuffer;
 /// (BS: boot from the Ethernet; the other keys spell the boot file number,
 /// EtherBoot memo: 3 2 W Q S A 9 I X O L , " ] BLANK-MIDDLE BLANK-TOP, most
 /// significant bit first).  None held: boot from the disk.
-pub const BOOT_KEYS: [(&str, &str); 2] = [("BS", "Ethernet: DMT, boot file 0"), ("BS '", "Ethernet: NetExec, boot file 10")];
+/// The keys held at power-on and the boot's name: BS boots boot file 0
+/// (DMT) from the Ethernet, BS ' boot file 10 (NetExec).
+pub const BOOT_KEYS: [(&str, &str); 2] = [("BS", "Ethernet"), ("BS '", "NetExec")];
 
 /// Power-on keys are let go after this long, or as soon as a real key is
 /// pressed.  The boot loader reads them only when a Breath of Life packet

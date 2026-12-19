@@ -8,7 +8,7 @@ const LCM_DISKS: (&str, &str) = (
 pub(super) const CATEGORIES: &[Category] = &[
     Category {
         title: "Alto OS",
-        setup: "Set Power-on keys to None. In Storage choose an unpacked copy of the pack as Rigid disk. \
+        setup: "Set Alternate boot to Normal. In Storage choose an unpacked copy of the pack as Rigid disk. \
                 After a BFS import reopen the resulting .dsk to keep changes.",
         releases: &[
             release(
@@ -44,7 +44,7 @@ pub(super) const CATEGORIES: &[Category] = &[
     Category {
         title: "Mesa and BCPL",
         setup: "Use Alto II XM with 256 KW and 3K RAM for Mesa 6.0. Choose a writable copy of the pack \
-                in Storage and leave Power-on keys at None.",
+                in Storage and leave Alternate boot at Normal.",
         releases: &[
             release(
                 "Mesa 5.0",
@@ -81,8 +81,8 @@ pub(super) const CATEGORIES: &[Category] = &[
     },
     Category {
         title: "Smalltalk",
-        setup: "Select 256 KW and 3K RAM. Boot a copy of the unpacked disk with Power-on keys set to \
-                None.",
+        setup: "Select 256 KW and 3K RAM. Boot a copy of the unpacked disk with Alternate boot set to \
+                Normal.",
         releases: &[
             release(
                 "72 • Music",
@@ -122,7 +122,7 @@ pub(super) const CATEGORIES: &[Category] = &[
     },
     Category {
         title: "Network boot and diagnostics",
-        setup: "Enable Pup boot and choose Ethernet NetExec under Power-on keys (Backspace + quote).",
+        setup: "Enable Pup boot and choose NetExec under Alternate boot.",
         releases: &[
             release(
                 "BCPL Net Executive/13",
@@ -156,7 +156,7 @@ pub(super) const CATEGORIES: &[Category] = &[
     },
     Category {
         title: "Servers",
-        setup: "Boot the selected pack with the default processor and Power-on keys set to None.",
+        setup: "Boot the selected pack with the default processor and Alternate boot set to Normal.",
         releases: &[
             release(
                 "Grapevine",

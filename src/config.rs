@@ -1055,7 +1055,7 @@ impl Config {
 
     /// The machine's alternate boot, as the key `Model::alternate_boots`
     /// gives it: the 8010's and ViewBoards' boot device, the Dolphin's
-    /// keyboard boot selection, the Dorado's power-on keys.
+    /// keyboard boot selection, the Alto's and Dorado's power-on keys.
     pub fn alternate_boot(&self) -> String {
         match self.model {
             Model::Dolphin => match self.option("dolphin.boot").map(str::trim) {
@@ -1063,6 +1063,7 @@ impl Config {
                 Some(b) => b.to_ascii_lowercase(),
             },
             Model::Dorado => self.option("dorado.boot_keys").unwrap_or("").trim().to_ascii_uppercase(),
+            Model::Alto => self.option("alto.boot_keys").unwrap_or("").trim().to_ascii_uppercase(),
             m if m.is_viewboard() => match self.boot {
                 BootDevice::Floppy | BootDevice::FloppyDiagnostics => BootDevice::Floppy.key().into(),
                 BootDevice::Ethernet | BootDevice::EthernetDiagnostics | BootDevice::AlternateEthernet => BootDevice::Ethernet.key().into(),
@@ -1080,6 +1081,9 @@ impl Config {
             }
             Model::Dorado => {
                 self.options.insert("dorado.boot_keys".into(), key.into());
+            }
+            Model::Alto => {
+                self.options.insert("alto.boot_keys".into(), key.into());
             }
             _ => {
                 if let Some(b) = BootDevice::from_key(key) {

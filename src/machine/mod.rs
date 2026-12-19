@@ -103,7 +103,7 @@ impl Model {
 
     /// Whether the machine has an alternate boot: the 8010's boot devices,
     /// the device letter on a ViewBoard's TCALLEE command line, or the keys
-    /// held at power-on on the Dolphin and Dorado.  Settings, the Machine ▸
+    /// held at power-on on the Alto, Dolphin and Dorado.  Settings, the Machine ▸
     /// Alternate Boot menu and the overview all offer the same choices.
     pub fn has_alternate_boot(self) -> bool {
         !self.alternate_boots().is_empty()
@@ -123,6 +123,9 @@ impl Model {
             Model::Dorado => [AltBoot { key: "", label: "Normal" }, AltBoot { key: "BS QUOTE", label: "NetExec" }]
                 .into_iter()
                 .chain(dorado::system::BOOT_KEYS.iter().map(|b| AltBoot { key: b.0, label: b.1 }))
+                .collect(),
+            Model::Alto => std::iter::once(AltBoot { key: "", label: "Normal" })
+                .chain(alto::system::BOOT_KEYS.iter().map(|b| AltBoot { key: b.0, label: b.1 }))
                 .collect(),
             _ => Vec::new(),
         }
@@ -391,9 +394,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn alternate_boot_is_on_the_8010_dolphin_dorado_and_viewboards() {
+    fn alternate_boot_is_on_all_but_the_6085s() {
         for model in Model::ALL {
-            let expect = matches!(model, Model::Dandelion | Model::Dolphin | Model::Dorado) || model.is_viewboard();
+            let expect = matches!(model, Model::Dandelion | Model::Dolphin | Model::Dorado | Model::Alto) || model.is_viewboard();
             assert_eq!(model.has_alternate_boot(), expect, "{model:?}");
         }
     }

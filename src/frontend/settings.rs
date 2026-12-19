@@ -775,7 +775,6 @@ impl Settings {
 
     fn alto_system(&mut self, ui: &mut egui::Ui) {
         let mut system = SystemType::from_config(&self.edit);
-        let mut keys = self.edit.option("alto.boot_keys").unwrap_or("").trim().to_ascii_uppercase();
         widgets::card(ui, "Processor", |ui| {
             widgets::form(ui, "altosys", |ui| {
                 alto_type_row(ui, &mut system, 250.0);
@@ -798,27 +797,8 @@ impl Settings {
             });
             widgets::hint(ui, "The 2K ROM includes Mesa 5.0. Use 3K RAM for Smalltalk-80 and later Mesa microcode.");
         });
-        widgets::card(ui, "Boot", |ui| {
-            widgets::form(ui, "altoboot", |ui| {
-                widgets::row(ui, "Power-on keys", |ui| {
-                    let label = |k: &str| -> String {
-                        match crate::machine::alto::system::BOOT_KEYS.iter().find(|b| b.0 == k) {
-                            Some((k, what)) => format!("{what} (keys {k})"),
-                            None => "None (disk)".to_string(),
-                        }
-                    };
-                    egui::ComboBox::from_id_salt("altokeys").width(240.0).selected_text(label(&keys)).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut keys, String::new(), label(""));
-                        for (k, _) in crate::machine::alto::system::BOOT_KEYS {
-                            ui.selectable_value(&mut keys, k.to_string(), label(k));
-                        }
-                    });
-                });
-            });
-            widgets::hint(ui, "To reboot with these keys, hold the keys and press Pause.");
-        });
         system.store(&mut self.edit);
-        self.edit.options.insert("alto.boot_keys".into(), keys);
+        self.alternate_boot_card(ui, |_, _| {}, "Takes effect at the next reset.");
     }
 
     fn display(&mut self, ui: &mut egui::Ui) {
