@@ -11,6 +11,7 @@ use super::disk::Disk;
 use super::display::Display;
 use super::ether::{Board, Ether};
 use super::hytype::{self, HyType};
+use super::versatec::{self, Versatec};
 use super::orbit::Orbit;
 use super::trident::{Trident, T_TRIDENT_RD, T_TRIDENT_WR};
 use crate::config::Config;
@@ -36,8 +37,8 @@ pub struct Devices {
     /// The EIA line: bit 15 of 177700B is the guest's output, of 177701B
     /// its input (1 = marking).
     pub eia: BitLine,
-    /// The Diablo HyType printer, when one is attached (`alto.hytype`).
-    pub hytype: Option<HyType>,
+    /// What is on the UTILOUT port (`alto.utilout`).
+    pub utilout: UtilOut,
     /// Keyboard words 177034-177037B, active low.
     pub kb: [u16; 4],
     /// UTILIN: keyset and mouse buttons, active low.
@@ -45,6 +46,13 @@ pub struct Devices {
     mouse_dx: i32,
     mouse_dy: i32,
     last_addr: u16,
+}
+
+/// The device on the UTILOUT/UTILIN printer port (HM 5.4).
+pub enum UtilOut {
+    Nothing,
+    HyType(HyType),
+    Versatec(Versatec),
 }
 
 impl Devices {
@@ -60,7 +68,12 @@ impl Devices {
                 crate::host::serial::Link::open(&cfg.rs232).map_err(|e| io::Error::other(format!("Serial: {e}")))?,
                 cfg.line_baud,
             ),
-            hytype: (cfg.option("alto.hytype") == Some("true")).then(HyType::default),
+            utilout: match cfg.option("alto.utilout") {
+                None | Some("" | "none") => UtilOut::Nothing,
+                Some("hytype") => UtilOut::HyType(HyType::default()),
+                Some("versatec") => UtilOut::Versatec(Versatec::default()),
+                Some(other) => return Err(io::Error::other(format!("UTILOUT port: {other} is not none, hytype or versatec"))),
+            },
             kb: [0xffff; 4],
             // Bit 6 is the memory configuration switch (HM 5.6): 0 normal,
             // 1 alternate.  The alternate position exchanges the first two
@@ -122,8 +135,10 @@ impl Devices {
         self.orbit.clock(cycle);
         self.trident.clock(cycle);
         self.eia.poll(cycle * CYCLE_NS);
-        if let Some(p) = self.hytype.as_mut() {
-            p.poll(cycle * CYCLE_NS);
+        match &mut self.utilout {
+            UtilOut::Nothing => {}
+            UtilOut::HyType(p) => p.poll(cycle * CYCLE_NS),
+            UtilOut::Versatec(p) => p.poll(cycle * CYCLE_NS),
         }
     }
 
@@ -155,9 +170,10 @@ impl Devices {
     pub fn io_read(&mut self, a: u16, cycle: u64) -> u16 {
         self.last_addr = a;
         match a {
-            0o177030..=0o177033 => match self.hytype {
-                Some(_) => (self.utilin & 0o1777) | hytype::STATUS_READY,
-                None => self.utilin,
+            0o177030..=0o177033 => match self.utilout {
+                UtilOut::Nothing => self.utilin,
+                UtilOut::HyType(_) => (self.utilin & 0o1777) | hytype::STATUS_READY,
+                UtilOut::Versatec(_) => (self.utilin & 0o1777) | versatec::STATUS_READY,
             },
             0o177034..=0o177037 => self.kb[(a - 0o177034) as usize],
             0o177024 => self.last_addr,
@@ -170,11 +186,11 @@ impl Devices {
     pub fn io_write(&mut self, a: u16, v: u16, cycle: u64) {
         match a {
             0o177700 => self.eia.set_tx(v & 1 != 0, cycle * CYCLE_NS),
-            0o177016 => {
-                if let Some(p) = self.hytype.as_mut() {
-                    p.write(v, cycle * CYCLE_NS);
-                }
-            }
+            0o177016 => match &mut self.utilout {
+                UtilOut::Nothing => {}
+                UtilOut::HyType(p) => p.write(v, cycle * CYCLE_NS),
+                UtilOut::Versatec(p) => p.write(v, cycle * CYCLE_NS),
+            },
             _ => {}
         }
     }
@@ -319,13 +335,30 @@ mod tests {
     fn an_attached_hytype_reads_ready_in_utilin_and_takes_utilout() {
         let mut cfg = Config::default();
         assert_eq!(Devices::new(&cfg).unwrap().io_read(0o177030, 0) >> 10, 0o77, "no printer: bits 0-5 float high");
-        cfg.options.insert("alto.hytype".into(), "true".into());
+        cfg.options.insert("alto.utilout".into(), "hytype".into());
         let mut d = Devices::new(&cfg).unwrap();
         assert_eq!(d.io_read(0o177030, 0) >> 10, 0o30, "ready, no check");
         d.io_write(0o177016, 0x1000 | u16::from(b'x'), 0);
         d.io_write(0o177016, 0, 0);
         d.clock(10_000_000_000 / CYCLE_NS, &mut []);
-        assert_eq!(d.hytype.as_mut().unwrap().take_pages_for_test().len(), 1);
+        let UtilOut::HyType(p) = &mut d.utilout else { panic!("a HyType") };
+        assert_eq!(p.take_pages_for_test().len(), 1);
+    }
+
+    #[test]
+    fn an_attached_versatec_reads_on_line_and_ready_in_utilin() {
+        let mut cfg = Config::default();
+        cfg.options.insert("alto.utilout".into(), "versatec".into());
+        let mut d = Devices::new(&cfg).unwrap();
+        // Bits 1-3 (ONLINE*, NOPAP, READY*) low; 0, 4, 5 float high.
+        assert_eq!(d.io_read(0o177030, 0) >> 10, 0o43);
+        // Print mode: one character, then a line terminate.
+        d.io_write(0o177016, 0x1000 | (!u16::from(b'A') & 0xff), 0);
+        d.io_write(0o177016, !u16::from(b'A') & 0xff, 0);
+        d.io_write(0o177016, 0x1000 | 0x2000, 0);
+        d.clock(10_000_000_000 / CYCLE_NS, &mut []);
+        let UtilOut::Versatec(p) = &mut d.utilout else { panic!("a Versatec") };
+        assert_eq!(p.take_pages_for_test().len(), 1);
     }
 
     #[test]

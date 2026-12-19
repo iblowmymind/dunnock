@@ -1169,13 +1169,25 @@ impl Settings {
                 widgets::hint(ui, "The program times this line's bits itself: set Baud to the rate it uses (the Alto's EIAStream defaults to 300).");
             }
             if self.edit.model == Model::Alto {
-                let mut hytype = self.edit.option("alto.hytype") == Some("true");
-                if ui.checkbox(&mut hytype, "Diablo HyType printer on the UTILOUT port").changed() {
-                    if hytype {
-                        self.edit.options.insert("alto.hytype".into(), "true".into());
-                    } else {
-                        self.edit.options.remove("alto.hytype");
-                    }
+                let mut port = self.edit.option("alto.utilout").unwrap_or("none").to_string();
+                let label = |k: &str| match k {
+                    "hytype" => "Diablo HyType printer",
+                    "versatec" => "Versatec printer/plotter",
+                    _ => "Nothing",
+                };
+                widgets::form(ui, "utilout", |ui| {
+                    widgets::row(ui, "UTILOUT port", |ui| {
+                        egui::ComboBox::from_id_salt("alto-utilout").selected_text(label(&port)).show_ui(ui, |ui| {
+                            for k in ["none", "hytype", "versatec"] {
+                                ui.selectable_value(&mut port, k.to_string(), label(k));
+                            }
+                        });
+                    });
+                });
+                if port == "none" {
+                    self.edit.options.remove("alto.utilout");
+                } else {
+                    self.edit.options.insert("alto.utilout".into(), port);
                 }
             }
             if d {

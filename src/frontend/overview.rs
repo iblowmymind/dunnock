@@ -107,8 +107,10 @@ pub(super) fn network_rows(c: &Config) -> Rows {
             if c.rs232 != "none" {
                 r.push(("Serial".into(), format!("{} at {} baud", c.rs232, c.line_baud)));
             }
-            if c.option("alto.hytype") == Some("true") {
-                r.push(("Printer".into(), "Diablo HyType".into()));
+            match c.option("alto.utilout") {
+                Some("hytype") => r.push(("Printer".into(), "Diablo HyType".into())),
+                Some("versatec") => r.push(("Printer".into(), "Versatec printer/plotter".into())),
+                _ => {}
             }
         }
         SerialPorts::PortAndPrinter => {
