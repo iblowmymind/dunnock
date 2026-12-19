@@ -46,6 +46,12 @@ impl DriveType {
     pub fn geometry(&self) -> super::rdc::Geometry {
         super::rdc::Geometry { cylinders: self.cylinders as usize, heads: self.heads as usize, sectors: self.sectors as usize }
     }
+
+    /// The drive as menus name it: its label and geometry, e.g.
+    /// "20MB (Mod 2) TM702 (480C/4H/16S)".
+    pub fn description(&self) -> String {
+        format!("{} ({}C/{}H/{}S)", self.label, self.cylinders, self.heads, self.sectors)
+    }
 }
 
 /// The drives of the System Configuration Utility's lists, in its order,

@@ -1627,9 +1627,9 @@ impl Settings {
         let current = if sys.disk_auto {
             "Automatic (from disk)".to_string()
         } else {
-            sys.drive_type().map(|d| d.label.to_string()).unwrap_or_else(|| {
+            sys.drive_type().map(|d| d.description()).unwrap_or_else(|| {
                 let (c, h, s) = sys.disk_geometry();
-                format!("Custom: {c} cylinders, {h} heads, {s} sectors")
+                format!("Custom ({c}C/{h}H/{s}S)")
             })
         };
         // The 6085-2's own drives lead its list.
@@ -1643,7 +1643,7 @@ impl Settings {
                     }
                     for d in drives {
                         let on = !sys.disk_auto && sys.drive_type() == Some(d);
-                        if ui.selectable_label(on, format!("{}  ({} cyl, {} heads)", d.label, d.cylinders, d.heads)).clicked() {
+                        if ui.selectable_label(on, d.description()).clicked() {
                             sys.set_drive_type(d);
                             sys.disk_auto = false;
                         }
