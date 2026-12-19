@@ -196,13 +196,18 @@ pub fn parse_date(s: &str) -> Option<i64> {
     let mut p = dmy.split('-');
     let d: u32 = p.next()?.parse().ok()?;
     let mon = p.next()?;
-    let m = MONTHS.iter().position(|x| x.eq_ignore_ascii_case(&mon[..mon.len().min(3)]))? as u32 + 1;
+    // (A guest sends these; nothing says the bytes are a date, or ASCII.)
+    let m = MONTHS.iter().position(|x| mon.get(..3).is_some_and(|mon| x.eq_ignore_ascii_case(mon)))? as u32 + 1;
     let mut y: i64 = p.next()?.parse().ok()?;
     if y < 100 {
         y += 1900;
     }
+    if !(1..=31).contains(&d) || !(0..=9999).contains(&y) {
+        return None;
+    }
     let mut t = hms.split(':');
-    let (hh, mm, ss): (i64, i64, i64) = (t.next()?.parse().ok()?, t.next()?.parse().ok()?, t.next().unwrap_or("0").parse().ok()?);
+    let field = |v: Option<&str>| v.unwrap_or("0").parse::<u8>().ok().map(i64::from);
+    let (hh, mm, ss) = (field(Some(t.next()?))?, field(Some(t.next()?))?, field(t.next())?);
     let off = match zone.to_ascii_uppercase().as_str() {
         "PST" => -8,
         "PDT" | "MST" => -7,
@@ -631,6 +636,10 @@ mod tests {
         // DF dates are true.
         assert_eq!(manifest_date("18-Jun-85 15:47:08 PDT"), "18-Jun-85 15:47:08 PDT");
         assert_eq!(pup_time("01-Jan-01 00:00:00 GMT"), 0);
+        // What a guest sends as a date need not be one (this one panicked).
+        for not_a_date in ["5-4@\u{e9}\u{df}y 1:2", "1-Jan-99999999999 0:0", "1-Jan-86 999:0:0", "99-Jan-86 0:0", ""] {
+            assert_eq!(parse_date(not_a_date), None, "{not_a_date}");
+        }
     }
 
     #[test]

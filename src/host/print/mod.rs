@@ -87,6 +87,12 @@ impl Quiet {
     }
 }
 
+/// The most pages one job holds.  A guest that prints without ever
+/// pausing (or sends a printer nonsense) would otherwise build a job, in
+/// memory, for as long as it ran; past this the job goes out and the
+/// pages that follow start another.
+pub const MAX_JOB_PAGES: usize = 500;
+
 /// One printed page.
 #[derive(Clone, Debug)]
 pub enum Page {

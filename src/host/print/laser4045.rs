@@ -31,6 +31,16 @@ const ESC: u8 = 0x1b;
 /// The 4045's resolution.
 pub const DPI: f32 = 300.0;
 
+/// A scan line's longest (twice the width of the widest paper) and a
+/// page's most scan lines (twice the longest paper), in bytes and lines.
+/// The printer's own would be the paper's; a stream that runs past these
+/// is not a page, and without them a short stream could ask for a page
+/// image of any size.
+const MAX_LINE_BYTES: usize = 1024;
+const MAX_PAGE_LINES: usize = 10_000;
+/// The most page image one job holds, in bytes (some 250 full pages).
+const MAX_JOB_BYTES: usize = 256 << 20;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum State {
     Text,
@@ -80,6 +90,10 @@ impl Laser4045 {
     }
 
     fn byte(&mut self, b: u8) {
+        self.line.truncate(MAX_LINE_BYTES);
+        if self.lines.len() >= MAX_PAGE_LINES {
+            self.end_page();
+        }
         self.state = match self.state {
             State::Text => {
                 if b == ESC {
@@ -194,6 +208,10 @@ impl Laser4045 {
             bits.resize(bits.len() + stride - l.len(), 0);
         }
         self.pages.push(Page::Raster { width: stride as u32 * 8, height: lines.len() as u32, dpi: DPI, bits });
+        let held: usize = self.pages.iter().map(|p| if let Page::Raster { bits, .. } = p { bits.len() } else { 0 }).sum();
+        if self.pages.len() >= super::MAX_JOB_PAGES || held >= MAX_JOB_BYTES {
+            self.end_job();
+        }
     }
 
     /// The paper the job's pages were laid out for, from their length: the
@@ -301,6 +319,28 @@ mod tests {
         assert_eq!(jobs.len(), 2);
         assert_eq!((jobs[0].pages.len(), jobs[0].paper), (2, Paper::LEGAL));
         assert_eq!(raster(&jobs[1].pages[1]).1, 4200);
+    }
+
+    /// A stream that never ends a line or a page could ask for a page
+    /// image of any size.
+    #[test]
+    fn a_runaway_stream_is_cut_into_bounded_pages() {
+        let mut p = Laser4045::new("t");
+        p.keep_jobs = true;
+        // Bitmap mode, then white runs for ever: one endless scan line.
+        p.write(&[ESC, b'+', 0x01]);
+        p.write(&vec![31 << 3; 100_000]);
+        assert!(p.line.len() <= MAX_LINE_BYTES + 62);
+        // And line after line with no end of page.
+        for _ in 0..MAX_PAGE_LINES + 10 {
+            p.write(&[1 << 3, 6]);
+        }
+        assert!(p.lines.len() < MAX_PAGE_LINES, "the page was ended for it");
+        let jobs = p.take_jobs();
+        let pages: Vec<&Page> = jobs.iter().flat_map(|j| &j.pages).collect();
+        assert_eq!(pages.len(), 1);
+        let Page::Raster { width, height, .. } = pages[0] else { panic!() };
+        assert!(*width as usize <= (MAX_LINE_BYTES + 62) * 8 && *height as usize <= MAX_PAGE_LINES);
     }
 
     #[test]

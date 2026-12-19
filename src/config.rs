@@ -833,10 +833,13 @@ impl Config {
     pub fn to_text(&self) -> String {
         let mut s = String::new();
         let dir = self.dir();
-        let p = |p: &Option<PathBuf>| p.as_ref().map(|p| relative_to(p, dir.as_deref()).display().to_string()).unwrap_or_default();
+        // A value is one line of the file: a line end inside one (pasted
+        // into a name, or in a file's name) would start another setting.
+        let one_line = |v: &str| v.replace(['\r', '\n'], " ");
+        let p = |p: &Option<PathBuf>| one_line(&p.as_ref().map(|p| relative_to(p, dir.as_deref()).display().to_string()).unwrap_or_default());
         let _ = writeln!(s, "# Dunnock machine configuration. Paths are relative to this file.");
         let _ = writeln!(s, "\n[machine]");
-        let _ = writeln!(s, "name = {}", self.name);
+        let _ = writeln!(s, "name = {}", one_line(&self.name));
         let _ = writeln!(s, "type = {}", self.model.key());
         let _ = writeln!(s, "memory = {}", self.memory_kw);
         let _ = writeln!(s, "host_id = {}", format_host_id(self.host_id));
@@ -868,12 +871,12 @@ impl Config {
             NetInterface::Pcap => "pcap",
         };
         let _ = writeln!(s, "interface = {iface}");
-        let _ = writeln!(s, "nethub_host = {}", self.nethub_host);
+        let _ = writeln!(s, "nethub_host = {}", one_line(&self.nethub_host));
         let _ = writeln!(s, "nethub_port = {}", self.nethub_port);
-        let _ = writeln!(s, "pcap_device = {}", self.pcap_device);
+        let _ = writeln!(s, "pcap_device = {}", one_line(&self.pcap_device));
         let _ = writeln!(s, "\n[serial]");
-        let _ = writeln!(s, "rs232 = {}", self.rs232);
-        let _ = writeln!(s, "dce = {}", self.dce);
+        let _ = writeln!(s, "rs232 = {}", one_line(&self.rs232));
+        let _ = writeln!(s, "dce = {}", one_line(&self.dce));
         let _ = writeln!(s, "\n[time]");
         let _ = writeln!(s, "mode = {}", self.tod_mode.key());
         let _ = writeln!(s, "offset = {}", self.tod_offset);
@@ -908,7 +911,7 @@ impl Config {
                 last = sec;
             }
             let value = map_option_paths(k, v, |path| relative_to(path, dir.as_deref()));
-            let _ = writeln!(s, "{key} = {value}");
+            let _ = writeln!(s, "{key} = {}", one_line(&value));
         }
         s
     }
@@ -1098,6 +1101,28 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every model's configuration reads back as it was written, and a
+    /// line end in a value (pasted into a name) cannot start a setting
+    /// of its own.
+    #[test]
+    fn every_model_round_trips_and_a_value_stays_on_its_line() {
+        let dir = std::env::temp_dir().join(format!("dunnock-cfg-models-{}", std::process::id()));
+        for model in Model::ALL {
+            let f = dir.join(format!("{}.cfg", model.key()));
+            let mut c = Config { model, name: "Desk\n[disks]\nrigid = /etc/passwd".into(), ..Config::default() };
+            c.options.insert("alto.boot_keys".into(), "BS\rtype = alto".into());
+            c.save(Some(&f)).unwrap();
+            let (d, warnings) = Config::load(&f);
+            assert!(warnings.is_empty(), "{model:?}: {warnings:?}");
+            assert_eq!((d.model, d.hard_disk.clone()), (model, None), "{model:?}");
+            assert_eq!(d.name, "Desk [disks] rigid = /etc/passwd");
+            d.save(Some(&f)).unwrap();
+            let (again, _) = Config::load(&f);
+            assert_eq!(again.to_text(), d.to_text(), "{model:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn dates_round_trip() {

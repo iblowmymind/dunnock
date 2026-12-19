@@ -42,6 +42,10 @@ enum Esc {
 /// inch in from the top and left edges, outside the laser's unprintable border.
 const PAGE_OFFSET: f32 = 18.0;
 
+/// More characters than any page has room for (overstruck many times
+/// over): a page a guest never ends is ended here.
+const MAX_PAGE_GLYPHS: usize = 100_000;
+
 pub struct DiabloPrinter {
     name: String,
     pub paper: Paper,
@@ -239,6 +243,14 @@ impl DiabloPrinter {
         }
         if !data.is_empty() {
             self.quiet.touch();
+        }
+        if self.glyphs.len() >= MAX_PAGE_GLYPHS {
+            self.end_page();
+        }
+        if self.pages.len() >= super::MAX_JOB_PAGES {
+            if let Some(job) = self.take_job() {
+                super::submit(job);
+            }
         }
     }
 

@@ -302,9 +302,10 @@ fn main() {
             }
             "--headless" => headless = true,
             "--realtime" => realtime = true,
-            "--seconds" => seconds = need(&mut i).parse().unwrap_or_else(|_| die("--seconds S")),
+            "--seconds" => seconds = need(&mut i).parse().ok().filter(|s: &f64| s.is_finite()).unwrap_or_else(|| die("--seconds S")),
             "--screenshot" => shot = Some(need(&mut i).into()),
-            "--shot-every" => shot_every = Some(need(&mut i).parse().unwrap_or_else(|_| die("--shot-every S"))),
+            // (An interval of nothing would write a picture every slice.)
+            "--shot-every" => shot_every = Some(need(&mut i).parse().ok().filter(|s: &f64| s.is_finite() && *s >= 0.01).unwrap_or_else(|| die("--shot-every S (at least 0.01)"))),
             "--print-mp" => print_mp = true,
             "--tty-text" => {
                 let (t, at) = parse_at(&need(&mut i)).unwrap_or_else(|| die("--tty-text TEXT@SECONDS"));

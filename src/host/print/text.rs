@@ -99,7 +99,13 @@ impl TextPrinter {
                 }
                 0x08 => self.col = self.col.saturating_sub(1),
                 b'\t' => {
-                    let next = (self.col / 8 + 1) * 8;
+                    // To the next stop, or the line's end if that is nearer:
+                    // a stop past the last column is never reached, and
+                    // looking for it filled page after page.
+                    if self.col >= self.columns() {
+                        self.newline();
+                    }
+                    let next = ((self.col / 8 + 1) * 8).min(self.columns());
                     while self.col < next {
                         self.put(' ');
                     }
@@ -111,6 +117,11 @@ impl TextPrinter {
         }
         if !data.is_empty() {
             self.quiet.touch();
+        }
+        if self.pages.len() >= super::MAX_JOB_PAGES {
+            if let Some(job) = self.take_job() {
+                super::submit(job);
+            }
         }
     }
 
@@ -167,6 +178,23 @@ mod tests {
             _ => panic!(),
         }
         assert!(p.take_job().is_none());
+    }
+
+    /// A tab on a full line looked for a stop past the last column for
+    /// ever, filling page after page until memory ran out.
+    #[test]
+    fn a_tab_at_the_end_of_a_line_wraps() {
+        let mut p = TextPrinter::new("t", Paper::LETTER);
+        p.write(&[b'x'; 80]);
+        p.write(b"\ty\r\n");
+        p.write(&[b'x'; 78]);
+        p.write(b"\tz");
+        let job = p.take_job().unwrap();
+        let Page::Text { lines, .. } = &job.pages[0] else { panic!() };
+        assert_eq!((job.pages.len(), lines.len()), (1, 4));
+        assert_eq!(lines[1], "        y");
+        // The tab stops at the line's end; what follows starts the next.
+        assert_eq!((lines[2].len(), lines[3].as_str()), (78, "z"));
     }
 
     #[test]
