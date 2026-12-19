@@ -376,6 +376,10 @@ impl crate::machine::Machine for ViewBoard {
         Ok(())
     }
 
+    fn floppy_file(&self) -> Option<std::path::PathBuf> {
+        self.host.floppy.as_ref().map(|f| f.path.clone())
+    }
+
     fn shutdown(&mut self) -> Result<(), String> {
         let saved = self.host.floppy.as_mut().map_or(Ok(()), |f| f.save_if_modified()).map_err(|e| format!("floppy: {e}"));
         // Debugging aids shared with the 6085 (DUNNOCK_OPCOUNT, DUNNOCK_OPHIST).

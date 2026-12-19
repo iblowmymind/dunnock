@@ -212,8 +212,11 @@ impl FloppyImage {
         self.modified = true;
     }
 
-    /// Write back (as IMD) if modified.  Non-IMD sources are written alongside
-    /// with an `.imd` extension so the original is never clobbered.
+    /// Write back if modified.  An image that cannot be written in the
+    /// format it came in (a DMK, or a raw image reformatted into something
+    /// raw cannot hold) is written as IMD in a new file beside it, never
+    /// over the original nor over another image; `path` then names that
+    /// file, and whoever keeps the floppy's name should follow it.
     pub fn save_if_modified(&mut self) -> io::Result<()> {
         if !self.modified || self.write_protected {
             return Ok(());
@@ -229,7 +232,9 @@ impl FloppyImage {
         }
         let is_imd = self.path.extension().map(|e| e.eq_ignore_ascii_case("imd")).unwrap_or(false);
         if !is_imd {
-            self.path.set_extension("imd");
+            let stem = self.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let named = |n: u32| self.path.with_file_name(if n == 1 { format!("{stem}.imd") } else { format!("{stem}-{n}.imd") });
+            self.path = (1..).map(named).find(|p| !p.exists()).expect("a free name");
         }
         super::write_atomic(&self.path, &self.to_imd())?;
         self.modified = false;
@@ -541,6 +546,30 @@ mod raw_tests {
         assert_eq!(back.len(), 368_640);
         assert_eq!(back[0], 0xAA);
         assert_eq!(&back[1..], &data[1..]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A floppy that had to be saved as IMD took the name `NAME.imd`
+    /// whatever was there: another disk, or an earlier session's changes.
+    #[test]
+    fn a_converted_floppy_never_replaces_another_image() {
+        let dir = std::env::temp_dir().join(format!("dunnock-convert-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("d.img");
+        std::fs::write(&p, vec![0u8; 368_640]).unwrap();
+        std::fs::write(dir.join("d.imd"), b"another disk").unwrap();
+        let mut img = FloppyImage::load(&p).unwrap();
+        // Reformatted into a layout a raw image cannot hold.
+        img.set_track(0, 0, Track::formatted(Mode::Fm250, 0, 0, 16, 128, 0xe5));
+        img.save_if_modified().unwrap();
+        assert_eq!(img.path, dir.join("d-2.imd"));
+        assert_eq!(std::fs::read(dir.join("d.imd")).unwrap(), b"another disk");
+        assert_eq!(std::fs::read(&p).unwrap(), vec![0u8; 368_640], "the original is as it was");
+        // Later saves go to the same file.
+        img.set_track(1, 0, Track::formatted(Mode::Fm250, 1, 0, 16, 128, 0xe5));
+        img.save_if_modified().unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+        assert!(FloppyImage::load(&img.path).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

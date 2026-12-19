@@ -1519,6 +1519,10 @@ impl Machine for Daybreak {
         Ok(())
     }
 
+    fn floppy_file(&self) -> Option<std::path::PathBuf> {
+        self.io.fdc.disk().map(|d| d.path.clone())
+    }
+
     fn shutdown(&mut self) -> Result<(), String> {
         if let (Some(f), Ok(p)) = (&self.cp.feat, std::env::var("DUNNOCK_FEAT")) {
             let out: String = f.iter().map(|(k, v)| format!("{k}\t{v:04x}\n")).collect();

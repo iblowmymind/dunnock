@@ -63,6 +63,19 @@ pub fn load(path: &Path) -> Result<ScanPage, String> {
     Ok(threshold(name, gray))
 }
 
+/// The longest side an image may have, in pixels: several times the
+/// glass.  A header that claims more is a damaged or hostile file, and
+/// would otherwise have the loader ask for all the memory there is.
+const MAX_SIDE: u32 = 20_000;
+
+fn sized(width: u32, height: u32) -> Result<(), String> {
+    if (1..=MAX_SIDE).contains(&width) && (1..=MAX_SIDE).contains(&height) {
+        Ok(())
+    } else {
+        Err(format!("an image of {width} x {height} pixels cannot be placed"))
+    }
+}
+
 /// An 8-bit grey image (0 = black).
 struct Gray {
     width: u32,
@@ -152,7 +165,8 @@ fn decode_pnm(d: &[u8]) -> Result<Gray, String> {
     };
     let width = next(&mut pos)?;
     let height = next(&mut pos)?;
-    let max = if matches!(kind, b'2' | b'5') { next(&mut pos)?.max(1) } else { 1 };
+    let max = if matches!(kind, b'2' | b'5') { next(&mut pos)?.clamp(1, 65535) } else { 1 };
+    sized(width, height)?;
     let n = (width as usize) * (height as usize);
     let mut px = Vec::with_capacity(n);
     match kind {
@@ -170,16 +184,16 @@ fn decode_pnm(d: &[u8]) -> Result<Gray, String> {
             pos += 1;
             if max > 255 {
                 let raw = d.get(pos..pos + 2 * n).ok_or("short PGM")?;
-                px.extend(raw.chunks(2).map(|c| ((u16::from_be_bytes([c[0], c[1]]) as u32 * 255) / max) as u8));
+                px.extend(raw.chunks(2).map(|c| (((u16::from_be_bytes([c[0], c[1]]) as u32).min(max) * 255) / max) as u8));
             } else {
                 let raw = d.get(pos..pos + n).ok_or("short PGM")?;
-                px.extend(raw.iter().map(|&v| ((v as u32 * 255) / max) as u8));
+                px.extend(raw.iter().map(|&v| (((v as u32).min(max) * 255) / max) as u8));
             }
         }
         _ => {
             for _ in 0..n {
                 let v = next(&mut pos)?;
-                px.push(if kind == b'1' { if v != 0 { 0 } else { 255 } } else { ((v * 255) / max) as u8 });
+                px.push(if kind == b'1' { if v != 0 { 0 } else { 255 } } else { ((v.min(max) * 255) / max) as u8 });
             }
         }
     }
@@ -200,10 +214,14 @@ fn decode_bmp(d: &[u8]) -> Result<Gray, String> {
         return Err("unsupported BMP".into());
     }
     let (height, top_down) = (h.unsigned_abs(), h < 0);
+    sized(width as u32, height)?;
+    if !matches!(bpp, 1 | 8 | 24 | 32) {
+        return Err(format!("unsupported BMP depth {bpp}"));
+    }
     let palette: Vec<u8> = if bpp <= 8 {
         let n = match u32_at(46)? {
             0 => 1usize << bpp,
-            c => c as usize,
+            c => (c as usize).min(256),
         };
         (0..n).map(|i| {
             let p = 14 + hdr + 4 * i;
@@ -222,11 +240,10 @@ fn decode_bmp(d: &[u8]) -> Result<Gray, String> {
             let v = match bpp {
                 1 => palette.get(((line[x / 8] >> (7 - x % 8)) & 1) as usize).copied().unwrap_or(0),
                 8 => palette.get(line[x] as usize).copied().unwrap_or(0),
-                24 | 32 => {
+                _ => {
                     let b = &line[x * (bpp as usize / 8)..];
                     ((b[0] as u32 + b[1] as u32 + b[2] as u32) / 3) as u8
                 }
-                _ => return Err(format!("unsupported BMP depth {bpp}")),
             };
             px[row * width as usize + x] = v;
         }
@@ -246,6 +263,26 @@ mod tests {
         let g = decode_image(b"P5 2 1 255\n\x00\xff").unwrap();
         let s = threshold("g".into(), g);
         assert!(s.black(0, 0) && !s.black(1, 0));
+    }
+
+    /// A header claiming an enormous image had the loader ask for all the
+    /// memory there is (a panic, in the window, with machines running).
+    #[test]
+    fn damaged_images_are_refused() {
+        let mut bmp = vec![0u8; 54];
+        bmp[..2].copy_from_slice(b"BM");
+        bmp[10] = 54;
+        bmp[14] = 40;
+        bmp[18..22].copy_from_slice(&0x7fff_ffffu32.to_le_bytes());
+        bmp[22..26].copy_from_slice(&0x7fff_ffffu32.to_le_bytes());
+        bmp[28] = 24;
+        let cases: [&[u8]; 9] = [b"P1 4000000000 4000000000 1", b"P5 99999 99999 255\n", b"P4 0 0\n", b"P2 1 1 0 9", b"P2 1 1 1 4000000000", b"P5", b"P5 2 2 255\n\x00", b"BM", &bmp];
+        for case in cases {
+            let _ = decode_image(case);
+        }
+        assert!(decode_image(cases[0]).is_err() && decode_image(&bmp).is_err());
+        // Samples above the stated maximum are white, not a wrapped grey.
+        assert_eq!(decode_image(b"P2 1 1 9 4000000000").unwrap().px, [255]);
     }
 
     #[test]

@@ -80,10 +80,8 @@ impl Boot {
             return;
         }
         let ln = (u16::from_be_bytes([idp[2], idp[3]]) as usize).min(idp.len());
-        let payload = &idp[30..ln];
-        if payload.len() < 8 {
-            return;
-        }
+        // (The length a packet states may be less than its own header.)
+        let Some(payload) = idp.get(30..ln).filter(|payload| payload.len() >= 8) else { return };
         let bfn = payload[2..8].iter().fold(0u64, |a, &b| a << 8 | b as u64);
         let src_mac: [u8; 6] = f[6..12].try_into().unwrap();
         match u16::from_be_bytes([payload[0], payload[1]]) {

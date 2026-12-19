@@ -528,6 +528,10 @@ impl Machine for Dandelion {
         Ok(())
     }
 
+    fn floppy_file(&self) -> Option<std::path::PathBuf> {
+        self.dev.fdc.disk_file()
+    }
+
     fn shutdown(&mut self) -> Result<(), String> {
         let mut unsaved = Unsaved::default();
         unsaved.check("rigid disk", self.dev.disk.drive.save());

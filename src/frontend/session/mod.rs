@@ -178,6 +178,8 @@ pub struct Session {
     mp: Option<u16>,
     /// What the guest said when it stopped itself, for the status bar.
     halted: Option<String>,
+    /// The file the floppy in the drive is saved to, as last seen.
+    floppy_file: Option<PathBuf>,
     pixels: Vec<u32>,
     core: Arc<FairMutex<Core>>,
     /// The machine's hold on its disk images, against other machines.
@@ -245,6 +247,7 @@ impl Session {
             beep,
             mp: None,
             halted: None,
+            floppy_file: None,
             pixels: Vec::new(),
             core,
             locks: ImageLocks::default(),
@@ -328,7 +331,11 @@ impl Session {
         self.packs = self.cfg.packs();
         let created = ImageLocks::acquire(self.cfg.images()).and_then(|locks| {
             self.locks = locks;
-            machine::create(&self.cfg).map_err(|e| e.to_string())
+            // A machine that panics while being put together (a disk image
+            // its loader did not expect) must not take the window, and the
+            // other machines running in it, down with it.
+            let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| machine::create(&self.cfg)));
+            made.map_err(|e| format!("The machine could not be made: {}", panic_text(e.as_ref())))?.map_err(|e| e.to_string())
         });
         let machine = match created {
             // After a failed start or a crash the machine is not paused by
@@ -475,6 +482,22 @@ impl Session {
         loaded
     }
 
+    /// A floppy that could not be written in the format it came in is
+    /// saved in a new file (see `FloppyImage::save_if_modified`): the
+    /// configuration follows it there, or the next start would load the
+    /// original, without what the guest wrote.
+    fn follow_floppy(&mut self) {
+        let Some(file) = self.floppy_file.take() else { return };
+        if self.cfg.floppy.as_ref().is_none_or(|configured| *configured == file) {
+            return;
+        }
+        self.note(format!("The floppy's changes are saved as {}", file_name(&file)));
+        self.cfg.floppy = Some(file);
+        self.locks = ImageLocks::default();
+        self.locks = ImageLocks::acquire(self.packs.iter().chain(&self.cfg.floppy).cloned()).unwrap_or_default();
+        self.save_config();
+    }
+
     pub(crate) fn note(&mut self, msg: impl Into<String>) {
         self.message = Some((msg.into(), Instant::now()));
     }
@@ -524,6 +547,7 @@ impl Session {
         let Some(m) = g.machine.as_mut() else { return };
         self.mp = m.mp_code();
         self.halted = m.halted();
+        self.floppy_file = m.floppy_file();
         if headless {
             // No monitor: nothing to show.
             return;
@@ -584,6 +608,7 @@ impl Session {
 
     /// Draw the machine's window, if it is open, and its console windows.
     pub fn ui(&mut self, ctx: &egui::Context) {
+        self.follow_floppy();
         let name = self.name();
         let mut output = false;
         for c in &mut self.consoles {

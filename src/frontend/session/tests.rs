@@ -46,6 +46,9 @@ impl Machine for Fake {
     fn insert_floppy(&mut self, _: Option<&Path>) -> std::io::Result<()> {
         Ok(())
     }
+    fn floppy_file(&self) -> Option<PathBuf> {
+        Some("games-2.imd".into())
+    }
     fn shutdown(&mut self) -> Result<(), String> {
         if self.unsavable.load(Ordering::Relaxed) {
             return Err("rigid disk: no space left".into());
@@ -74,6 +77,29 @@ fn fake_session_with_disk(name: &str, fail: bool) -> (Session, Arc<parking_lot::
     let fake = Fake { now: 0, fb: crate::video::Framebuffer::new(8, 8), seen: seen.clone(), fail, unsavable: unsavable.clone() };
     session.core.lock().machine = Some(Box::new(fake));
     (session, seen, unsavable)
+}
+
+/// A floppy saved under another name (its format could not be written)
+/// was loaded from the original again at the next start, without what
+/// the guest had written.
+#[test]
+fn the_configuration_follows_a_floppy_saved_under_another_name() {
+    let path = std::env::temp_dir().join(format!("dunnock-follow-{}.cfg", std::process::id()));
+    let (mut session, _) = fake_session("follow-test", false);
+    session.cfg.path = Some(path.clone());
+    let ctx = egui::Context::default();
+    // No floppy configured: nothing to follow.
+    session.begin_frame(&ctx, false);
+    session.follow_floppy();
+    assert_eq!(session.cfg.floppy, None);
+    session.cfg.floppy = Some("games.dmk".into());
+    session.begin_frame(&ctx, false);
+    session.follow_floppy();
+    assert_eq!(session.cfg.floppy, Some("games-2.imd".into()));
+    let (saved, _) = Config::load(&path);
+    assert!(saved.floppy.is_some_and(|f| f.ends_with("games-2.imd")));
+    std::fs::remove_file(path).unwrap();
+    session.power_off().unwrap();
 }
 
 /// A reset or power-off whose save failed went ahead all the same, with

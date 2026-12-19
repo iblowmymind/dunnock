@@ -422,3 +422,59 @@ fn xns_rip_and_time_v1_v2_responses() {
     assert_eq!(reply.len(), 30 + 6 + 16);
     assert_eq!(u16::from_be_bytes([reply[34], reply[35]]), 2);
 }
+
+/// Whatever a guest puts on the wire, the servers stay up: a frame that
+/// made a server panic would end the thread every later frame goes to,
+/// and the machine would be off the network until it was reset.
+#[test]
+fn no_frame_from_the_guest_stops_the_servers() {
+    use crate::host::net::PacketLink;
+    let dir = std::env::temp_dir().join(format!("dunnock-netfuzz-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Notes.txt"), b"hi").unwrap();
+    let share = store::Share { server: "Ivy".into(), volume: "User".into(), dir: dir.clone() };
+    let s = services::Services { grapevine: true, file_server: true, xns_boot: true, pup_boot: true, pup_time: true, xns_time: true, shares: vec![share], client_name: "Workstation".into(), ..Default::default() };
+    let me = [0, 0, 0xaa, 1, 2, 3];
+    let mut l = LocalLink::start(s, 0, me);
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut random = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 32) as u32
+    };
+    let frame = |ether_type: [u8; 2], body: &[u8]| [&[0xff; 6][..], &me, &ether_type, body].concat();
+    for round in 0..20000 {
+        let len = random() as usize % 120;
+        let mut body: Vec<u8> = (0..len).map(|_| random() as u8).collect();
+        match round % 4 {
+            // A well-formed Pup for a socket something listens on, saying anything.
+            0 => {
+                let socket = [2, 3, 4, 0o43, 0o50, 0o52, 0o61, 0o40000 + random() % 8][random() as usize % 8];
+                let ptype = [bsp::RFC, bsp::DATA, bsp::ACK, bsp::MARK, bsp::END, 0o200, 0o220, 0o244, 0o260, random() as u8][random() as usize % 10];
+                let p = Pup { ptype, id: random(), dst: PupAddr { net: 0, host: (random() % 3) as u8, socket }, src: PupAddr { net: 0, host: 0o100, socket: random() % 4 }, data: body };
+                l.send(&frame(ET_PUP, &make_pup(&p)));
+            }
+            // An XNS packet with a plausible header: boot, time, routing, SPP.
+            1 => {
+                body.resize(body.len().max(30), 0);
+                body[5] = [1, 4, 5, 9][random() as usize % 4];
+                let claimed = if random() % 2 == 0 { body.len() } else { random() as usize % 700 };
+                body[2..4].copy_from_slice(&(claimed as u16).to_be_bytes());
+                l.send(&frame(ET_XNS, &body));
+            }
+            2 => l.send(&frame(ET_PUP_TRANS, &body)),
+            _ => l.send(&frame([ET_PUP, ET_XNS][random() as usize % 2], &body)),
+        }
+        while l.poll().is_some() {}
+    }
+    // Still answering: the name lookup of `names_and_time`.
+    let p = Pup { ptype: 0o220, id: 9, dst: PupAddr { net: 0, host: 0, socket: 4 }, src: PupAddr { net: 0, host: 0o100, socket: 0o777 }, data: b"GrapevineRServer".to_vec() };
+    l.send(&frame(ET_PUP, &make_pup(&p)));
+    let answered = (0..500).any(|_| {
+        std::thread::sleep(Duration::from_millis(10));
+        std::iter::from_fn(|| l.poll()).any(|r| parse_pup(&r[14..]).is_some_and(|q| q.ptype == 0o221 && q.id == 9))
+    });
+    assert!(answered, "the servers stopped answering");
+    let _ = std::fs::remove_dir_all(dir);
+}

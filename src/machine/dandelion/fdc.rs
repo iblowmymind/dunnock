@@ -145,6 +145,11 @@ impl Fdc {
         Ok(())
     }
 
+    /// The file the floppy in the drive is saved to.
+    pub fn disk_file(&self) -> Option<std::path::PathBuf> {
+        self.drive.disk.as_ref().map(|d| d.path.clone())
+    }
+
     /// Write a changed floppy back to its file from time to time.
     pub fn flush_due(&mut self) {
         if let Some(d) = self.drive.disk.as_mut() {

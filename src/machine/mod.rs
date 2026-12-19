@@ -213,6 +213,11 @@ pub trait Machine: Send {
     fn mp_code(&self) -> Option<u16>;
     /// Swap the floppy disk (None ejects).
     fn insert_floppy(&mut self, path: Option<&std::path::Path>) -> std::io::Result<()>;
+    /// The file the floppy in the drive is saved to, which is not always
+    /// the one it was loaded from (see `FloppyImage::save_if_modified`).
+    fn floppy_file(&self) -> Option<std::path::PathBuf> {
+        None
+    }
     /// Save disks and other persistent state.  The error says what could
     /// not be saved, for whoever shut the machine down to tell the user.
     fn shutdown(&mut self) -> Result<(), String>;

@@ -326,7 +326,9 @@ impl App {
                             cfg.hard_disk = Some(path);
                             cfg.daybreak.disk_auto = true;
                             cfg.adopt_trident_rigid_disk();
-                            let _ = cfg.save(None);
+                            if let Err(e) = cfg.save(None) {
+                                self.note(format!("Could not save the configuration: {e}"));
+                            }
                             self.library.profiles[i].config = cfg;
                         }
                         Err(e) => self.note(format!("Could not create disk: {e}")),

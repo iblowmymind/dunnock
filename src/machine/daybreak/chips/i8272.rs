@@ -289,6 +289,10 @@ impl I8272 {
         self.disk.as_mut()
     }
 
+    pub fn disk(&self) -> Option<&FloppyImage> {
+        self.disk.as_ref()
+    }
+
     fn has_media(&self, unit: u8) -> bool {
         unit == 0 && self.disk.is_some()
     }
