@@ -6,6 +6,7 @@ pub mod devices;
 pub mod disk;
 pub mod eb;
 pub mod ether;
+pub mod genio;
 pub mod ifu;
 pub mod io;
 pub mod mb;

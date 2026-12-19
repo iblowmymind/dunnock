@@ -174,6 +174,10 @@ pub struct Cpu {
     junk_next: u64,
     junk_req: bool,
     junk_enabled: bool,
+    /// The IFU board's general I/O registers and event counters.
+    pub genio: super::genio::GenIo,
+    /// What the last cycle did, for the event counters.
+    outcome: Outcome,
     dev_wake: u16,
     next_io_event: u64,
     pub instructions: u64,
@@ -185,6 +189,13 @@ pub struct Cpu {
 fn parity_odd17(v: u32) -> u32 {
     // The parity bit that makes the 17 data bits plus parity odd.
     ((v & 0x1FFFF).count_ones() & 1) ^ 1
+}
+
+/// Whether the instruction of a cycle ran or was held.
+#[derive(Clone, Copy, Debug)]
+enum Outcome {
+    Held,
+    Ran { reference: bool },
 }
 
 impl Cpu {
@@ -234,6 +245,8 @@ impl Cpu {
             junk_next: JUNK_CYCLES,
             junk_req: false,
             junk_enabled: false,
+            genio: super::genio::GenIo::default(),
+            outcome: Outcome::Held,
             dev_wake: 0,
             next_io_event: 0,
             instructions: 0,
@@ -327,8 +340,16 @@ impl Cpu {
         self.trace[self.trace_pos] = (t as u8, cia);
         self.trace_pos = (self.trace_pos + 1) & 63;
         let lines = self.wake_lines();
+        self.outcome = Outcome::Held;
         let (next, blocked) = self.execute(t, cia);
         self.instructions += 1;
+        if self.genio.counting() {
+            let (held, processor_reference) = match self.outcome {
+                Outcome::Held => (true, false),
+                Outcome::Ran { reference } => (false, reference),
+            };
+            self.genio.count(&super::genio::Cycle { system_task: t == 0 || t == 15, held, processor_reference });
+        }
         if self.cycle >= self.tasking_on_at && self.tasking_on_at != 0 {
             self.tasking = true;
             self.tasking_on_at = 0;
@@ -378,7 +399,8 @@ impl Cpu {
             0o166 => self.mem.config(),
             0o167 => self.mem.read_pipe(5),
             0o170 => !self.ifu.pcx,
-            0o171 | 0o174 => 0xFFFF,
+            0o171 => !self.genio.a,
+            0o174 => !self.genio.b,
             0o172 => self.ifu.read_rh(),
             0o173 => self.ifu.read_lh(),
             0o175 => self.mem.dbuf,
@@ -466,6 +488,7 @@ impl Cpu {
         }
 
         // ---- Data section ----
+        self.outcome = Outcome::Ran { reference: refkind.is_some() };
         let subtask = self.subtask(t as u8);
         let rb = self.rbase[t] | subtask;
         let rm_addr = ((rb as usize) << 4) | rstk as usize;
@@ -904,8 +927,11 @@ impl Cpu {
             0o130 => {
                 if b & 0x8000 != 0 {
                     self.ifu.insset = (b >> 8) as u8 & 3;
+                } else {
+                    self.genio.set_events(b);
                 }
             }
+            0o131 => self.genio.b = b,
             0o132 => self.ifu.want_resched = true,
             0o133 => {
                 self.ifu.want_resched = false;
@@ -1060,5 +1086,18 @@ mod tests {
         cpu.im[0].right = 0o20;
         cpu.execute(15, 0);
         assert_eq!(cpu.decoded[0].refkind, Some(Ref::DummyRef));
+    }
+
+    /// EventCntA'/B' used to read all ones whatever was counted.
+    #[test]
+    fn the_event_counters_read_back_inverted_after_counting_cycles() {
+        let mut cpu = Cpu::new(1 << 18);
+        cpu.genio.set_events(0x0800 | 1); // A: every cycle, all tasks
+        for _ in 0..5 {
+            cpu.step();
+        }
+        assert_eq!(cpu.ext_b(0o171, 0), !5);
+        cpu.genio.b = 0o1234;
+        assert_eq!(cpu.ext_b(0o174, 0), !0o1234);
     }
 }
