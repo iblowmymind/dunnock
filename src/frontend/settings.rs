@@ -1109,6 +1109,16 @@ impl Settings {
             if ports == SerialPorts::BitLine {
                 widgets::hint(ui, "The program times this line's bits itself: set Baud to the rate it uses (the Alto's EIAStream defaults to 300).");
             }
+            if self.edit.model == Model::Alto {
+                let mut hytype = self.edit.option("alto.hytype") == Some("true");
+                if ui.checkbox(&mut hytype, "Diablo HyType printer on the UTILOUT port").changed() {
+                    if hytype {
+                        self.edit.options.insert("alto.hytype".into(), "true".into());
+                    } else {
+                        self.edit.options.remove("alto.hytype");
+                    }
+                }
+            }
             if d {
                 widgets::hint(ui, "For TTY Services operation (an 8000 server without a monitor), set Printer to console.");
             }

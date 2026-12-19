@@ -6,6 +6,7 @@ pub mod cpu;
 pub mod disk;
 pub mod display;
 pub mod ether;
+pub mod hytype;
 pub mod io;
 pub mod orbit;
 pub mod rom;

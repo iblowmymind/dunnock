@@ -1,7 +1,8 @@
 //! The Alto's devices as the microengine sees them: wakeups, the
 //! task-specific bus sources and functions, and the memory-mapped I/O page
 //! (keyboard 177034-177037B, UTILIN 177030B: mouse buttons and keyset;
-//! the EIA line bit, 177700B out and 177701B in, Alto HM 3.3).
+//! the EIA line bit, 177700B out and 177701B in, Alto HM 3.3; UTILOUT
+//! 177016B and UTILIN bits 0-5, the Diablo HyType printer, HM 5.4.1).
 
 use std::io;
 
@@ -9,6 +10,7 @@ use super::cpu::CYCLE_NS;
 use super::disk::Disk;
 use super::display::Display;
 use super::ether::Ether;
+use super::hytype::{self, HyType};
 use super::orbit::Orbit;
 use super::trident::{Trident, T_TRIDENT_RD, T_TRIDENT_WR};
 use crate::config::Config;
@@ -31,6 +33,8 @@ pub struct Devices {
     /// The EIA line: bit 15 of 177700B is the guest's output, of 177701B
     /// its input (1 = marking).
     pub eia: BitLine,
+    /// The Diablo HyType printer, when one is attached (`alto.hytype`).
+    pub hytype: Option<HyType>,
     /// Keyboard words 177034-177037B, active low.
     pub kb: [u16; 4],
     /// UTILIN: keyset and mouse buttons, active low.
@@ -52,6 +56,7 @@ impl Devices {
                 crate::host::serial::Link::open(&cfg.rs232).map_err(|e| io::Error::other(format!("Serial: {e}")))?,
                 cfg.line_baud,
             ),
+            hytype: (cfg.option("alto.hytype") == Some("true")).then(HyType::default),
             kb: [0xffff; 4],
             utilin: 0o176777,
             mouse_dx: 0,
@@ -70,6 +75,9 @@ impl Devices {
         self.orbit.clock(cycle);
         self.trident.clock(cycle);
         self.eia.poll(cycle * CYCLE_NS);
+        if let Some(p) = self.hytype.as_mut() {
+            p.poll(cycle * CYCLE_NS);
+        }
     }
 
     pub fn wakeups(&self) -> u16 {
@@ -96,7 +104,10 @@ impl Devices {
     pub fn io_read(&mut self, a: u16, cycle: u64) -> u16 {
         self.last_addr = a;
         match a {
-            0o177030..=0o177033 => self.utilin,
+            0o177030..=0o177033 => match self.hytype {
+                Some(_) => (self.utilin & 0o1777) | hytype::STATUS_READY,
+                None => self.utilin,
+            },
             0o177034..=0o177037 => self.kb[(a - 0o177034) as usize],
             0o177024 => self.last_addr,
             0o177025 => 0xffff,
@@ -106,8 +117,14 @@ impl Devices {
     }
 
     pub fn io_write(&mut self, a: u16, v: u16, cycle: u64) {
-        if a == 0o177700 {
-            self.eia.set_tx(v & 1 != 0, cycle * CYCLE_NS);
+        match a {
+            0o177700 => self.eia.set_tx(v & 1 != 0, cycle * CYCLE_NS),
+            0o177016 => {
+                if let Some(p) = self.hytype.as_mut() {
+                    p.write(v, cycle * CYCLE_NS);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -238,6 +255,19 @@ mod tests {
         d.key(Key::F9, false);
         d.mouse_button(MouseButton::Middle, false);
         assert_eq!(d.io_read(0o177033, 0), 0o176777);
+    }
+
+    #[test]
+    fn an_attached_hytype_reads_ready_in_utilin_and_takes_utilout() {
+        let mut cfg = Config::default();
+        assert_eq!(Devices::new(&cfg).unwrap().io_read(0o177030, 0) >> 10, 0o77, "no printer: bits 0-5 float high");
+        cfg.options.insert("alto.hytype".into(), "true".into());
+        let mut d = Devices::new(&cfg).unwrap();
+        assert_eq!(d.io_read(0o177030, 0) >> 10, 0o30, "ready, no check");
+        d.io_write(0o177016, 0x1000 | u16::from(b'x'), 0);
+        d.io_write(0o177016, 0, 0);
+        d.clock(10_000_000_000 / CYCLE_NS, &mut []);
+        assert_eq!(d.hytype.as_mut().unwrap().take_pages_for_test().len(), 1);
     }
 
     #[test]
