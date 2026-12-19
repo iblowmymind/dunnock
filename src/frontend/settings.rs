@@ -579,11 +579,11 @@ impl Settings {
         let me = self.edit.host_mac();
         let hex = |i: [u8; 6]| i.iter().map(|b| format!("{b:02X}")).collect::<String>();
         match machine::viewboard::disk_owner(path) {
-            Ok(None) => widgets::hint(ui, "Not yet bound: the board binds the disk to itself when it starts."),
+            Ok(None) => widgets::hint(ui, "Not yet bound to any machine"),
             Ok(Some(id)) if id == me => widgets::hint(ui, &format!("Bound to this machine (processor {}).", hex(id))),
             Ok(Some(id)) => {
-                widgets::hint(ui, &format!("Bound to another board (processor {}); this machine will refuse it.", hex(id)));
-                if ui.button("Re-bind to This Machine").clicked() {
+                widgets::hint(ui, &format!("Bound to another machine (processor {}), this machine will refuse it unless you rebind.", hex(id)));
+                if ui.button("Rebind to This Machine").clicked() {
                     if let Err(e) = machine::viewboard::rebind_disk(path, me) {
                         self.error = Some(e);
                     }
@@ -924,8 +924,8 @@ impl Settings {
         let model = self.edit.model;
         if model == Model::Dandelion {
             widgets::card(ui, "Disk controller", |ui| {
-                ui.radio_value(&mut self.edit.trident_controller, false, "Rigid disk (one SA1000 or SA4000 drive)");
-                ui.radio_value(&mut self.edit.trident_controller, true, "Trident disks (large-disk controller, up to four drives)");
+                ui.radio_value(&mut self.edit.trident_controller, false, "Rigid disk (10/29/42/80 MB)");
+                ui.radio_value(&mut self.edit.trident_controller, true, "Trident disk(s) (80/300 MB)");
             });
         }
         if self.edit.uses_trident() {
@@ -1094,7 +1094,7 @@ impl Settings {
                     });
                 }
             });
-            widgets::hint(ui, "The 8010 boots from unit 0. The rigid disk is not attached while Trident disks are selected.");
+            widgets::hint(ui, "Unit 0 will be booted.");
         });
     }
 
@@ -1140,7 +1140,7 @@ impl Settings {
         if d {
             widgets::card(ui, "Monitor", |ui| {
                 ui.checkbox(&mut self.edit.headless, "Headless operation");
-                widgets::hint(ui, "No monitor: the screen stays black. Use a serial console on the Printer port.");
+                widgets::hint(ui, "Disables the monitor, useful for Services operation. Use a serial console on the Printer port.");
             });
         }
     }
@@ -1561,7 +1561,6 @@ impl Settings {
                         }
                     });
                 });
-                widgets::hint(ui, "Server name lookups and Pup host number are served automatically when Pup services are active.");
             });
         }
     }

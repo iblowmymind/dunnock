@@ -815,7 +815,7 @@ impl App {
             widgets::dialog("About Dunnock", &mut open).show(ctx, |ui| {
                 ui.heading("Dunnock");
                 widgets::quiet(ui, format!("Version {}", env!("CARGO_PKG_VERSION")));
-                ui.label("Xerox D-machine multisystem emulator");
+                ui.label("Xerox computer multisystem emulator");
             });
             self.about_open = open;
         }

@@ -1,15 +1,15 @@
 # Dunnock
 
-Dunnock is a multisystem emulator for some machines built by Xerox PARC in Rust.
+Dunnock is a multisystem emulator for computers built by Xerox, written in Rust.
 
 ## Status
 
 | Machine | State |
 |---|---|
-| 8010(/1108/1109) (Dandelion) | Working. Serial and LSEP incomplete. Tempest drives pending. |
+| 8010(/1108/1109/8000 Services) (Dandelion) | Working. Serial and LSEP incomplete. |
 | 6085(/1186) (Daybreak) | Working. SPO pending. Tape drive pending. |
 | 6085-2 (Duke) | Working. SPO and PCX pending. Tape drive pending. |
-| XGV-PC ViewBoard I / II / III | Working: the network Installer, floppy installation and XWS 3.2 start. Serial, parallel and the 19-inch display's hardware cursor lightly tested. |
+| XGV-PC ViewBoard (I/II/III) | Working. |
 | 1132 (Dorado) | Working. |
 | 1100 (Dolphin) | Working. RS-232 and printer pending. |
 | Alto (I/II XM) | Working. Tape drive and Spruce printer pending. |
@@ -69,33 +69,24 @@ Dunnock offers some new and exciting features:
 - Machine manager
 - Pre-formatted (NOT PARTITIONED!) disks upon creation, so you no longer need to go through diagnostics
 - 29Mb disk for 8010
-- 80 and 300MB Trident disks (T-80, T-300) on the 8010's large-disk controller, up to four drives, pre-formatted as the diagnostics format them
-- Serial console windows: set any serial or printer port to `console`
-- Headless 8010 servers, run from the TTY console
+- 80 and 300MB Trident disks
+- Serial console windows and headless 8010
 - Fixes for loading the Cedar microcode on the 8010
 - RS-232 serial support
 - 6085 and 6085-2
 - XGV-PC ViewBoard I, II (ISA) and III (Micro Channel), with the PC side (TCALLEE) re-implemented: virtual disk, floppies, Ethernet, keyboard, mouse, display, serial and parallel
 - Dorado and Dolphin
 - LPO printing and SPO scanning for 6085 for local laser printing to a 4045 and scanning from a 7650
-- PC Emulation board for 6085, featuring the 80186. Boots to DOS 3.10 with VP PC Emulation 2.0
-- NetHub network support (Npcap network support WIP) + Built-in XNS and Pup services (boot, file, time, authentication)
+- PC Emulation board for 6085, featuring the 80186, boots to DOS 3.10 with VP PC Emulation 2.0
+- NetHub network support (Npcap network support WIP) + Built-in simple XNS and Pup services (boot, file, time, authentication)
 - Read/write IMD, DMK and raw floppy disk image support
 
 ## Changelog 
 
-**Unreleased**
-- Add the 8010 large-disk (Trident) controller with T-80 and T-300 drives; the Large Capacity Disk Diagnostic's Format Disk, Confidence Test and Physical Volume Scavenger pass on both
-- Add up to four Trident drives on the 8010: choose Rigid disk or Trident disks in Storage settings (`--trident N PATH` on the command line)
-- 8010 Trident timing follows the hardware: the large-disk board's extended 10-click round (three disk clicks in ten) and double-buffered data registers
-- Network Services 11.2 installs on and boots from a Trident disk, run from the TTY console: the large-disk board reports firmware enable in KTest, which the boot PROM waits on
-- Bad Page Utility (log, display, rewrite) verified on the T-300
-- The 8010's printer-port TTY delivers typed input at the line's pace, one character per millisecond
-- Name the 8010's Q2040 the 42MB disk, as Xerox's service manual does
-- Add `console` serial links, shown in terminal windows (ported from VSEmu)
-- Add headless operation for the 8010
-- Add XGV-PC ViewBoard I, II and III, each with its own installation disk's microcode and germ
-- Network-boot the XGV-PC Installer from Dodo or the local network services (SPP boot); Machine ▸ Alternate Boot picks TCALLEE's D, F or E
+**v1.2.0 (12/19/2026)**
+- Add 8010 Trident support (T-80, T-300)
+- Add 8010 Serial console support and emulator built-in console - this coupled with Trident lets the 8000 Services 11.2 software boot and run! (Connectivity currently untested; File, Mail, Print etc. services not included in media)
+- Add XGV-PC hardware (ViewBoard I, II, III) and XGV-PC software + integrations - must be installed over network as Floppy #2 is missing from the set
 
 **v1.1.1 (12/16/2026)**
 - Add Leaf file service for Interpress file access (under Pup)
@@ -128,7 +119,6 @@ Dunnock offers some new and exciting features:
 - Dolphin RS-232 and printer support
 - Dorado diagnostics and Cedar 5.2 boot
 - 8010 finish serial and LSEP
-- 8010 Tempest drive support
 - 6085 Tape drive support
 - 6085 finish SPO: scanning software to test with (none found yet) and the second part of the diagnostics scanner loopback
 
