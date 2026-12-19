@@ -86,6 +86,12 @@ fn parse_at(s: &str) -> Option<(String, u64)> {
     (at.is_finite() && at >= 0.0).then(|| (text.to_string(), (at * 1e9) as u64))
 }
 
+/// Say what went wrong; the exit status to end with.
+fn failed(msg: impl std::fmt::Display, status: i32) -> i32 {
+    eprintln!("dunnock: {msg}");
+    status
+}
+
 fn die(msg: impl std::fmt::Display) -> ! {
     eprintln!("dunnock: {msg}");
     std::process::exit(2)
@@ -357,18 +363,35 @@ fn main() {
     }
 
     if headless || !cfg!(feature = "gui") {
-        // Held to the end of the run: no other machine may write these.
-        let _images = dunnock::host::media::ImageLocks::acquire(cfg.images()).unwrap_or_else(|e| die(e));
-        let mut m = machine::create(&cfg).unwrap_or_else(|e| die(e));
-        // If the emulation panics, what the guest wrote to its disks is
-        // still good: save it before going down.
-        let run = std::panic::AssertUnwindSafe(|| run_headless(m.as_mut(), seconds, shot, shot_every, print_mp, realtime, script));
-        if std::panic::catch_unwind(run).is_err() {
-            eprintln!("dunnock: the emulation failed; saving the disks");
-            if let Err(e) = machine::shutdown_after_panic(m) {
-                eprintln!("dunnock: not saved: {e}");
+        // The run's exit status.  (Worked out in a block of its own, so
+        // that the hold on the disks is let go before the process exits.)
+        let status = (|| {
+            // Held to the end of the run: no other machine may write these.
+            let _images = match dunnock::host::media::ImageLocks::acquire(cfg.images()) {
+                Ok(images) => images,
+                Err(e) => return failed(e, 2),
+            };
+            let mut m = match machine::create(&cfg) {
+                Ok(m) => m,
+                Err(e) => return failed(e, 2),
+            };
+            // If the emulation panics, what the guest wrote to its disks
+            // is still good: save it before going down.
+            let run = std::panic::AssertUnwindSafe(|| run_headless(m.as_mut(), seconds, shot, shot_every, print_mp, realtime, script));
+            match std::panic::catch_unwind(run) {
+                Ok(Ok(())) => 0,
+                Ok(Err(unsaved)) => failed(format!("not saved: {unsaved}"), 1),
+                Err(_) => {
+                    eprintln!("dunnock: the emulation failed; saving the disks");
+                    if let Err(e) = machine::shutdown_after_panic(m) {
+                        eprintln!("dunnock: not saved: {e}");
+                    }
+                    101
+                }
             }
-            std::process::exit(101);
+        })();
+        if status != 0 {
+            std::process::exit(status);
         }
     } else {
         #[cfg(feature = "gui")]
@@ -394,7 +417,7 @@ fn run_headless(
     print_mp: bool,
     realtime: bool,
     mut script: Vec<(u64, Command)>,
-) {
+) -> Result<(), String> {
     // Latest first, so the next one due is popped off the end (reversed
     // first, so that entries for the same time keep their order).
     script.reverse();
@@ -478,13 +501,12 @@ fn run_headless(
     eprintln!("ran {:.1} emulated s in {:.1} s ({:.2}x)  {}", ran, el, ran / el, m.status());
     if let Some(p) = shot {
         m.refresh_display();
-        std::fs::write(&p, m.framebuffer().to_png()).expect("screenshot");
-        eprintln!("screenshot: {}", p.display());
+        match std::fs::write(&p, m.framebuffer().to_png()) {
+            Ok(()) => eprintln!("screenshot: {}", p.display()),
+            Err(e) => eprintln!("screenshot {}: {e}", p.display()),
+        }
     }
-    if let Err(e) = m.shutdown() {
-        eprintln!("dunnock: not saved: {e}");
-        std::process::exit(1);
-    }
+    m.shutdown()
 }
 
 #[cfg(test)]
