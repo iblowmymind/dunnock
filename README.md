@@ -6,7 +6,7 @@ Dunnock is a multisystem emulator for computers built by Xerox, written in Rust.
 
 | Machine | State |
 |---|---|
-| 8010(/1108/1109/8000 Services) (Dandelion) | Working. Serial (RS232C/RS366) and LSEP laser printer modelled from the IOP sources, not yet tried with guest software. |
+| 8010(/1108/1109/8000 Services) (Dandelion) | Working. Serial and LSEP untested. |
 | 6085(/1186) (Daybreak) | Working. SPO pending. Tape drive pending. |
 | 6085-2 (Duke) | Working. SPO and PCX pending. Tape drive pending. |
 | XGV-PC ViewBoard (I/II/III) | Working. |
@@ -67,7 +67,7 @@ You can follow the instructions in a machine's Settings page to get all kinds of
 
 Dunnock offers some new and exciting features:
 - Machine manager
-- Pre-formatted (NOT PARTITIONED!) disks upon creation, so you no longer need to go through diagnostics
+- Pre-formatted (unpartitioned) disks upon creation, so you no longer need to go through diagnostics
 - 29Mb disk for 8010
 - 80 and 300MB Trident disks
 - Serial console windows and headless 8010
