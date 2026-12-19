@@ -4,7 +4,8 @@
 //! * none — transmitted frames are discarded;
 //! * Dodo "NetHub" — a TCP connection carrying length-prefixed frames
 //!   (2-byte big-endian length, then the frame), as used by the Dodo XNS
-//!   services emulator and other Xerox emulators;
+//!   services emulator and other Xerox emulators; connected when the hub
+//!   answers, and again whenever it comes back;
 //! * a host Ethernet adapter through libpcap or Npcap (`pcap`).
 
 use std::io::{Read, Write};

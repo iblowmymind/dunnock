@@ -123,12 +123,13 @@ impl Model {
         }
     }
 
-    /// Whether the machine has a four-digit maintenance panel to show.
     /// Whether the host can attach to its serial ports (the Dolphin, Dorado
     /// and Alto have no host serial connection).
     pub fn has_serial(self) -> bool {
         !matches!(self, Model::Dolphin | Model::Dorado | Model::Alto)
     }
+
+    /// Whether the machine has a four-digit maintenance panel to show.
     pub fn has_mp(self) -> bool {
         matches!(self, Model::Dandelion | Model::Dolphin)
     }
@@ -205,9 +206,8 @@ pub trait Machine: Send {
     fn peek(&mut self, _addr: u32, _len: usize) -> Vec<u8> {
         Vec::new()
     }
+    /// Relative mouse motion, in the guest's units.
     fn mouse_move(&mut self, dx: i32, dy: i32);
-    /// Absolute pointer position in framebuffer coordinates, for machines whose
-    /// guest software can be steered to it; default falls back to relative motion.
     fn mouse_button(&mut self, button: MouseButton, down: bool);
     /// The maintenance-panel (MP) code currently displayed, if lit.
     fn mp_code(&self) -> Option<u16>;

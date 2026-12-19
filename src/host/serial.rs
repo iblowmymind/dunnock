@@ -3,7 +3,7 @@
 //! * `none`               no connection: output is dropped, nothing arrives
 //! * `listen:PORT`        a TCP server on 127.0.0.1:PORT; one client at a time
 //!                        (connect with `nc localhost PORT` or telnet)
-//! * `connect:HOST:PORT`  a TCP client, reconnecting if the peer goes away
+//! * `connect:HOST:PORT`  a TCP client, dialling again if the peer goes away
 //! * `file:PATH`          output appended to a file; nothing arrives
 //! * `printer[:PAPER]`    a character printer: output is laid out on pages
 //!                        (Letter unless PAPER names another size) and printed
@@ -13,8 +13,9 @@
 //! * `console`            a terminal window the GUI opens when the machine
 //!                        starts (a VT100-style console on the port)
 //!
-//! All sockets are non-blocking; the machine polls the link from its
-//! emulation loop.
+//! All sockets are non-blocking and connections are made on a thread of
+//! their own; the machine polls the link from its emulation loop and is
+//! never held up by it.  What a slow TCP peer has not taken yet waits for it.
 
 use std::io::{ErrorKind, Read, Write};
 use std::collections::VecDeque;

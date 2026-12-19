@@ -1008,8 +1008,6 @@ impl Config {
         crate::host::media::write_atomic(&path, text.as_bytes())
     }
 
-    /// Seconds since the Xerox epoch (1901-01-01) for the TOD clock at
-    /// power-up, or None to leave it unset.
     /// Where the guest's clock starts, in Unix seconds of local time.
     pub fn tod_start_unix(&self) -> i64 {
         let now = DateTime::now().unix_seconds();

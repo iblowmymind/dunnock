@@ -11,6 +11,8 @@ pub mod keyboard;
 #[cfg(feature = "gui")]
 mod menu;
 #[cfg(feature = "gui")]
+mod overview;
+#[cfg(feature = "gui")]
 pub mod printdlg;
 #[cfg(feature = "gui")]
 pub mod icons;
