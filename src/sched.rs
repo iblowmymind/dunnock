@@ -45,7 +45,6 @@ pub struct Scheduler<E> {
     now: u64,
     next_id: u64,
     heap: BinaryHeap<Entry<E>>,
-    cancelled: Vec<u64>,
     /// Cached due time of the earliest event (u64::MAX when empty).
     next_due: u64,
 }
@@ -58,7 +57,7 @@ impl<E> Default for Scheduler<E> {
 
 impl<E> Scheduler<E> {
     pub fn new() -> Self {
-        Scheduler { now: 0, next_id: 1, heap: BinaryHeap::new(), cancelled: Vec::new(), next_due: u64::MAX }
+        Scheduler { now: 0, next_id: 1, heap: BinaryHeap::new(), next_due: u64::MAX }
     }
 
     #[inline]
@@ -79,11 +78,10 @@ impl<E> Scheduler<E> {
     }
 
     /// Cancel a previously scheduled event.  Cancelling an event that already
-    /// fired (or `EventId::NONE`) is harmless.
+    /// fired or was cancelled (or `EventId::NONE`) is harmless.
     pub fn cancel(&mut self, id: EventId) {
-        if id.0 != 0 && self.heap.iter().any(|e| e.id == id.0) {
-            self.cancelled.push(id.0);
-        }
+        self.heap.retain(|e| e.id != id.0);
+        self.next_due = self.heap.peek().map_or(u64::MAX, |e| e.due);
     }
 
     /// Advance time by `ns`.
@@ -105,39 +103,23 @@ impl<E> Scheduler<E> {
 
     /// Pop the next due event, if any, along with its lateness (skew) in ns.
     pub fn pop_due(&mut self) -> Option<(E, u64)> {
-        loop {
-            match self.heap.peek() {
-                Some(top) if top.due <= self.now => {}
-                _ => {
-                    self.next_due = self.heap.peek().map(|e| e.due).unwrap_or(u64::MAX);
-                    return None;
-                }
-            }
-            let e = self.heap.pop().unwrap();
-            if !self.cancelled.is_empty() {
-                if let Some(p) = self.cancelled.iter().position(|&c| c == e.id) {
-                    self.cancelled.swap_remove(p);
-                    continue;
-                }
-            }
-            self.next_due = self.heap.peek().map(|e| e.due).unwrap_or(u64::MAX);
-            return Some((e.ev, self.now - e.due));
-        }
+        let e = if self.due() { self.heap.pop() } else { None };
+        self.next_due = self.heap.peek().map_or(u64::MAX, |e| e.due);
+        e.map(|e| (e.ev, self.now - e.due))
     }
 
-    /// Number of pending (non-cancelled) events.
+    /// Number of pending events.
     pub fn len(&self) -> usize {
-        self.heap.len() - self.cancelled.len()
+        self.heap.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.heap.is_empty()
     }
 
     /// Remove every pending event.
     pub fn clear(&mut self) {
         self.heap.clear();
-        self.cancelled.clear();
         self.next_due = u64::MAX;
     }
 }
@@ -161,5 +143,27 @@ mod tests {
         s.advance(10);
         assert_eq!(s.pop_due(), Some((3, 5)));
         assert!(s.is_empty());
+    }
+
+    /// The 8010 Ethernet cancels one handle again and again; each repeat
+    /// used to stay behind as a cancellation nothing would ever match.
+    #[test]
+    fn cancelling_twice_or_after_firing_leaves_nothing_behind() {
+        let mut s: Scheduler<u32> = Scheduler::new();
+        let a = s.schedule(10, 1);
+        s.cancel(a);
+        s.cancel(a);
+        s.cancel(EventId::NONE);
+        assert!(s.is_empty() && !s.due_within(u64::MAX - 1));
+        let b = s.schedule(5, 2);
+        assert_eq!(s.len(), 1);
+        s.advance(5);
+        assert_eq!(s.pop_due(), Some((2, 0)));
+        s.cancel(b);
+        s.schedule(1, 3);
+        assert_eq!(s.len(), 1);
+        s.advance(1);
+        assert_eq!(s.pop_due(), Some((3, 0)));
+        assert_eq!(s.pop_due(), None);
     }
 }
