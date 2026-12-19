@@ -11,6 +11,7 @@
 pub mod diablo;
 pub mod laser4045;
 pub mod pdf;
+pub mod raster;
 pub mod text;
 
 use std::path::{Path, PathBuf};

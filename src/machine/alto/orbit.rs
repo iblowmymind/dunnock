@@ -31,12 +31,19 @@
 use super::cpu::CYCLE_NS;
 use super::io::T_ORBIT;
 use crate::config::Config;
+use crate::host::print::raster::{bottom_up_page, PageRun};
 
 /// Refresh timer period: ~2 ms (`orbitguide-2.bravo`, `orbittest.bravo` Test 1).
 const REFRESH_CYCLES: u64 = 2_000_000 / CYCLE_NS;
 
 /// Dover scan-line period: ~285 us (~3500 scan-lines/sec at 384 spi / 9.1 ips).
 const SCAN_LINE_CYCLES: u64 = 285_000 / CYCLE_NS;
+
+/// A print job ends when no sheet has come for this long (machine time).
+const JOB_IDLE_NS: u64 = 5_000_000_000;
+
+/// The most scan lines kept for one page: a VideoGate of 0 gives 16384.
+const MAX_PAGE_LINES: usize = 4 * 4096;
 
 /// Default Dover II serial number (>= #400 indicates the scan-line mod).
 const DOVER_SERIAL: u16 = 0o401;
@@ -205,8 +212,9 @@ impl RosAdapter {
                         self.phase = PagePhase::Idle;
                         false
                     } else {
+                        // This scan-line is the window's first.
                         self.send_video = true;
-                        self.phase = PagePhase::Video { done: 0, total };
+                        self.phase = PagePhase::Video { done: 1, total };
                         true
                     }
                 } else {
@@ -364,6 +372,12 @@ pub struct Orbit {
     // Attached ROS adapter / Dover engine
     ros: RosAdapter,
 
+    /// The scan lines of the Dover sheet being imaged (words FA..255 of
+    /// each, the first at the bottom of the sheet), and the sheets printed.
+    page_lines: Vec<Vec<u16>>,
+    pages_seen: u64,
+    job: PageRun,
+
     // Observability counters
     pub buffer_switches: u64,
     pub log: bool,
@@ -404,6 +418,9 @@ impl Orbit {
             scan_due: SCAN_LINE_CYCLES,
             next_event: SCAN_LINE_CYCLES,
             ros: RosAdapter::new(loopback),
+            page_lines: Vec::new(),
+            pages_seen: 0,
+            job: PageRun::new("Alto Dover printer", JOB_IDLE_NS),
             buffer_switches: 0,
             log: std::env::var_os("ALORBITLOG").is_some(),
         }
@@ -482,18 +499,49 @@ impl Orbit {
         }
         if cycle >= self.scan_due {
             self.scan_due = cycle.saturating_add(SCAN_LINE_CYCLES);
-            if self.ros.tick_scan_line() && self.slot_take {
+            let video = self.ros.tick_scan_line();
+            let mut line = Vec::new();
+            if video && self.slot_take {
                 // Consume one scan-line (`out_yw..=255`) from the output buffer.
                 loop {
                     let end_of_line = self.out_yw == 255;
+                    line.push(self.next_output_word());
                     self.take_output_word();
                     if end_of_line {
                         break;
                     }
                 }
             }
+            if video && !self.ros.test_mode && self.page_lines.len() < MAX_PAGE_LINES {
+                self.page_lines.push(line);
+            }
+            if self.ros.pages_completed != self.pages_seen {
+                self.pages_seen = self.ros.pages_completed;
+                self.finish_page(cycle * CYCLE_NS);
+            }
+            self.job.poll(cycle * CYCLE_NS, self.ros.phase != PagePhase::Idle || self.ros.sheets_queued > 0);
         }
         self.update_next_event();
+    }
+
+    /// The word the next output read takes from the output buffer.
+    fn next_output_word(&self) -> u16 {
+        self.buf[if self.incon { 0 } else { 1 }][self.out_x as usize][self.out_yw as usize]
+    }
+
+    /// The Dover sheet's last scan line has gone: it becomes a page of
+    /// the job.  The VideoGate window spans the sheet's 8.5-inch width,
+    /// which gives the resolution (350 lines per inch with the Orbit
+    /// guide's VideoGate of 3352, section 3.1); scan lines run up the
+    /// sheet's 11 inches from the bottom edge (section 1.1).
+    fn finish_page(&mut self, now: u64) {
+        let lines = std::mem::take(&mut self.page_lines);
+        if lines.is_empty() {
+            return;
+        }
+        let dpi = (lines.len() as f32 / 8.5).clamp(72.0, 1200.0);
+        let height = (11.0 * dpi).round() as usize;
+        self.job.add(bottom_up_page(&lines, lines.len(), height, dpi), now);
     }
 
     /// Read current ROB, reload ROB from output band buffer (clearing that
@@ -953,6 +1001,36 @@ mod tests {
         assert!(saw_count_h, "COUNT-H must assert during Dover page cycle");
         assert_eq!(o.buffer_switches, 4);
         assert_eq!(o.pages_completed(), 1);
+        // Take the page rather than hand it to the shared print queue.
+        assert_eq!(o.job.take().len(), 1);
+    }
+
+    /// Orbit used to rasterise every band and drop it: no Spruce page
+    /// ever reached the host.
+    #[test]
+    fn a_dover_sheets_scan_lines_become_a_printed_page() {
+        let mut o = make_orbit();
+        o.f2(0o16, 0x5000 | 4090, 10); // PageSyncDelay
+        o.f2(0o16, 0x7000 | 3352, 10); // VideoGate (Orbit guide 3.1): 2976 scan-lines, 8.5 in at 350 per inch
+        o.f2(0o15, 0o300, 10); // ESS=1, SLOTTAKE=1
+        // A dot at the bottom of the first scan-line: buffer B (output) x=0, word 0.
+        o.buf[1][0][0] = 0x8000;
+        let mut cyc = 10;
+        o.f2(0o16, 0x6001, cyc); // PrintRequest
+        o.f2(0o16, 0x6000, cyc);
+        for _ in 0..3200 {
+            cyc += SCAN_LINE_CYCLES;
+            o.clock(cyc);
+        }
+        assert_eq!(o.pages_completed(), 1);
+        let pages = o.job.take();
+        assert_eq!(pages.len(), 1);
+        let crate::host::print::Page::Raster { width, height, bits, .. } = &pages[0] else { panic!("a raster page") };
+        assert_eq!(*width, 2976, "one dot column per scan-line");
+        assert_eq!(*height, 3851, "11 in at 2976 lines per 8.5 in");
+        let row = (*width as usize).div_ceil(8);
+        assert_eq!(bits.iter().map(|b| b.count_ones()).sum::<u32>(), 1, "one dot");
+        assert_eq!(bits[(*height as usize - 1) * row], 0x80, "bottom left");
     }
 
     #[test]

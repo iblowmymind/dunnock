@@ -36,7 +36,7 @@
 //! page" (RavenFace.mesa).
 
 use super::iopdev::Usart;
-use crate::host::print::{Job, Page, Paper, MAX_JOB_PAGES};
+use crate::host::print::raster::{bottom_up_page, PageRun};
 use std::collections::VecDeque;
 
 /// One scan line of the printer's polygon mirror.
@@ -121,8 +121,7 @@ pub struct Raven {
     exits: VecDeque<u64>,
     /// Scan lines of the page under way.
     page: Vec<Vec<u16>>,
-    job: Vec<Page>,
-    last_page_ns: u64,
+    job: PageRun,
 }
 
 impl Raven {
@@ -135,8 +134,7 @@ impl Raven {
             next_line_ns: now + LINE_NS,
             exits: VecDeque::new(),
             page: Vec::new(),
-            job: Vec::new(),
-            last_page_ns: 0,
+            job: PageRun::new("8010 laser printer", JOB_IDLE_NS),
         }
     }
 
@@ -200,34 +198,8 @@ impl Raven {
     /// The page has passed the drum: it becomes a page of the job.
     fn finish_page(&mut self, now: u64) {
         let lines = std::mem::take(&mut self.page);
-        let row_bytes = PAGE_LINES.div_ceil(8);
-        let mut bits = vec![0u8; row_bytes * LINE_DOTS];
-        for (x, line) in lines.iter().enumerate().take(PAGE_LINES) {
-            for (w, &word) in line.iter().enumerate() {
-                for b in 0..16 {
-                    let dot = w * 16 + b;
-                    if dot >= LINE_DOTS {
-                        break;
-                    }
-                    if word & (0x8000 >> b) != 0 {
-                        let y = LINE_DOTS - 1 - dot;
-                        bits[y * row_bytes + x / 8] |= 0x80 >> (x % 8);
-                    }
-                }
-            }
-        }
-        self.job.push(Page::Raster { width: PAGE_LINES as u32, height: LINE_DOTS as u32, dpi: 300.0, bits });
-        self.last_page_ns = now;
-        if self.job.len() >= MAX_JOB_PAGES {
-            self.submit();
-        }
+        self.job.add(bottom_up_page(&lines, PAGE_LINES, LINE_DOTS, 300.0), now);
         self.exits.push_back(now + EXIT_NS);
-    }
-
-    /// Hand the pages printed so far to the host as one job.
-    fn submit(&mut self) {
-        let pages = std::mem::take(&mut self.job);
-        crate::host::print::submit(Job { title: "8010 laser printer".into(), paper: Paper::LETTER, pages });
     }
 
     /// A line sync: the video's line ends and the next begins.
@@ -284,9 +256,7 @@ impl Raven {
                 self.next_reply_ns = now + STATUS_GAP_NS;
             }
         }
-        if !self.job.is_empty() && self.exits.is_empty() && now >= self.last_page_ns + JOB_IDLE_NS {
-            self.submit();
-        }
+        self.job.poll(now, !self.exits.is_empty());
     }
 
     fn describe(&self) -> String {
@@ -300,15 +270,6 @@ impl Raven {
             state.to_string()
         } else {
             format!("{state}, panel {}", self.panel)
-        }
-    }
-}
-
-impl Drop for Raven {
-    /// Pages printed and not yet handed over go out as the machine goes.
-    fn drop(&mut self) {
-        if !self.job.is_empty() {
-            self.submit();
         }
     }
 }
@@ -402,6 +363,7 @@ impl Lsep {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::print::Page;
 
     /// Run the printer for `ns`, a millisecond at a time.
     fn run(l: &mut Lsep, now: &mut u64, ns: u64) {
@@ -502,13 +464,13 @@ mod tests {
         assert_eq!(next_status(&mut l, &mut now), status::READY_TO_FEED);
         assert_eq!(next_status(&mut l, &mut now), status::PAGE_AT_OUTPUT_TRAY);
         let raven = l.raven.as_mut().unwrap();
-        let Page::Raster { width, height, bits, .. } = raven.job[0].clone() else { panic!("a raster page") };
+        let Page::Raster { width, height, bits, .. } = raven.job.pages()[0].clone() else { panic!("a raster page") };
         assert_eq!((width, height), (PAGE_LINES as u32, LINE_DOTS as u32));
         let row = PAGE_LINES.div_ceil(8);
         assert_eq!(bits.iter().filter(|&&b| b != 0).count(), 1, "one dot");
         assert!(bits[(LINE_DOTS - 1) * row..].iter().any(|&b| b != 0), "on the bottom row");
         // Take the job rather than let it go to the Desktop.
-        raven.job.clear();
+        raven.job.take();
     }
 
     #[test]

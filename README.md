@@ -12,7 +12,7 @@ Dunnock is a multisystem emulator for computers built by Xerox, written in Rust.
 | XGV-PC ViewBoard (I/II/III) | Working. |
 | 1132 (Dorado) | Working. |
 | 1100 (Dolphin) | Working. RS-232 and printer pending. |
-| Alto (I/II XM) | Working. Tape drive and Spruce printer pending. |
+| Alto (I/II XM) | Working. Tape drive pending. Dover printing and EIA serial untested. |
 
 ### Screenshots
 
@@ -119,7 +119,8 @@ Dunnock offers some new and exciting features:
 
 - NS file, auth (maybe mail and print?) for local services
 - Pup (Grapevine) mail for local services
-- Alto tape controller and Spruce page output
+- Alto tape controller
+- Alto Dover printing and EIA serial: try them with Spruce and a serial program
 - Dolphin RS-232 and printer support
 - Dorado diagnostics and Cedar 5.2 boot
 - 8010 serial and LSEP: try them with RS232C software and a Services print server
