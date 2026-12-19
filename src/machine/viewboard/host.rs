@@ -2259,10 +2259,7 @@ mod tests {
     /// A serial host with a TCP peer attached.
     fn serial() -> (Board, Host, TcpStream) {
         let l = Link::open("listen:0").unwrap();
-        let port = match &l {
-            Link::Listen { listener, .. } => listener.local_addr().unwrap().port(),
-            _ => unreachable!(),
-        };
+        let port = l.listening_port().unwrap();
         let (b, h) = host(Some(l), Link::None);
         let peer = TcpStream::connect(("127.0.0.1", port)).unwrap();
         peer.set_read_timeout(Some(std::time::Duration::from_millis(500))).unwrap();

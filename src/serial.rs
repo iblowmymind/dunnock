@@ -18,18 +18,119 @@
 
 use std::io::{ErrorKind, Read, Write};
 use std::collections::VecDeque;
+use crate::net::Dialer;
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 pub enum Link {
     None,
-    Listen { listener: TcpListener, client: Option<TcpStream> },
-    Connect { addr: String, stream: Option<TcpStream>, retry_at: Instant },
+    Tcp(Socket),
     File(std::fs::File),
     Printer(crate::print::text::TextPrinter),
     Laser(crate::print::diablo::DiabloPrinter),
     Console(Arc<ConsolePipe>),
+}
+
+/// How a TCP link gets its peer.
+enum Source {
+    Listen(TcpListener),
+    Dial(Dialer),
+}
+
+/// A connected peer, and what it has not taken yet.
+struct Peer {
+    stream: TcpStream,
+    unsent: VecDeque<u8>,
+}
+
+/// The TCP side of a `listen:` or `connect:` link: one peer at a time,
+/// taken on again after it goes away.
+pub struct Socket {
+    source: Source,
+    peer: Option<Peer>,
+}
+
+impl Peer {
+    /// What a peer that is not reading may leave waiting; the guest's
+    /// output beyond it is dropped, as on a line with no flow control.
+    const MAX_UNSENT: usize = 1 << 20;
+
+    fn new(stream: TcpStream) -> Peer {
+        let _ = stream.set_nonblocking(true);
+        let _ = stream.set_nodelay(true);
+        Peer { stream, unsent: VecDeque::new() }
+    }
+
+    /// Send as much of what is waiting as the peer takes now.  A peer
+    /// that is slow keeps its connection: the rest goes later.
+    fn flush(&mut self) -> std::io::Result<()> {
+        while !self.unsent.is_empty() {
+            match self.stream.write(self.unsent.as_slices().0) {
+                Ok(0) => return Err(ErrorKind::WriteZero.into()),
+                Ok(n) => drop(self.unsent.drain(..n)),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    fn read(&mut self, max: usize) -> std::io::Result<Vec<u8>> {
+        let mut buf = vec![0u8; max];
+        match self.stream.read(&mut buf) {
+            Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
+            Ok(n) => buf.truncate(n),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => buf.clear(),
+            Err(e) => return Err(e),
+        }
+        Ok(buf)
+    }
+}
+
+impl Socket {
+    fn new(source: Source) -> Socket {
+        Socket { source, peer: None }
+    }
+
+    /// The peer, taking one on if none is connected and one is there.
+    fn peer(&mut self) -> Option<&mut Peer> {
+        if self.peer.is_none() {
+            let stream = match &mut self.source {
+                Source::Listen(listener) => listener.accept().ok().map(|(stream, _)| stream),
+                Source::Dial(dialer) => dialer.poll(),
+            };
+            self.peer = stream.map(Peer::new);
+        }
+        self.peer.as_mut()
+    }
+
+    /// Do `io` with the peer; one that has gone away is let go of.
+    fn with_peer<T: Default>(&mut self, io: impl FnOnce(&mut Peer) -> std::io::Result<T>) -> T {
+        match self.peer().map(io) {
+            Some(Ok(done)) => done,
+            Some(Err(_)) => {
+                self.peer = None;
+                T::default()
+            }
+            None => T::default(),
+        }
+    }
+
+    fn send(&mut self, data: &[u8]) {
+        self.with_peer(|peer| {
+            let room = Peer::MAX_UNSENT.saturating_sub(peer.unsent.len());
+            peer.unsent.extend(&data[..data.len().min(room)]);
+            peer.flush()
+        })
+    }
+
+    fn receive(&mut self, max: usize) -> Vec<u8> {
+        self.with_peer(|peer| {
+            peer.flush()?;
+            peer.read(max)
+        })
+    }
 }
 
 /// The two directions of a `console` link, shared between the machine and
@@ -113,11 +214,19 @@ impl Link {
             Spec::Listen(port) => {
                 let listener = TcpListener::bind(("127.0.0.1", port)).map_err(failed)?;
                 listener.set_nonblocking(true).map_err(failed)?;
-                Link::Listen { listener, client: None }
+                Link::Tcp(Socket::new(Source::Listen(listener)))
             }
-            Spec::Connect(addr) => Link::Connect { addr: addr.to_string(), stream: None, retry_at: Instant::now() },
+            Spec::Connect(addr) => Link::Tcp(Socket::new(Source::Dial(Dialer::new(addr)))),
             Spec::File(path) => Link::File(std::fs::OpenOptions::new().create(true).append(true).open(path).map_err(failed)?),
         })
+    }
+
+    /// The TCP port a `listen:` link is listening on.
+    pub fn listening_port(&self) -> Option<u16> {
+        match self {
+            Link::Tcp(Socket { source: Source::Listen(listener), .. }) => listener.local_addr().ok().map(|a| a.port()),
+            _ => None,
+        }
     }
 
     /// The pipe of a console link.
@@ -125,41 +234,6 @@ impl Link {
         match self {
             Link::Console(p) => Some(p.clone()),
             _ => None,
-        }
-    }
-
-    fn stream(&mut self) -> Option<&mut TcpStream> {
-        match self {
-            Link::Listen { listener, client } => {
-                if client.is_none() {
-                    if let Ok((c, _)) = listener.accept() {
-                        let _ = c.set_nonblocking(true);
-                        let _ = c.set_nodelay(true);
-                        *client = Some(c);
-                    }
-                }
-                client.as_mut()
-            }
-            Link::Connect { addr, stream, retry_at } => {
-                if stream.is_none() && Instant::now() >= *retry_at {
-                    *retry_at = Instant::now() + Duration::from_secs(2);
-                    if let Ok(c) = TcpStream::connect(addr.as_str()) {
-                        let _ = c.set_nonblocking(true);
-                        let _ = c.set_nodelay(true);
-                        *stream = Some(c);
-                    }
-                }
-                stream.as_mut()
-            }
-            _ => None,
-        }
-    }
-
-    fn drop_stream(&mut self) {
-        match self {
-            Link::Listen { client, .. } => *client = None,
-            Link::Connect { stream, .. } => *stream = None,
-            _ => {}
         }
     }
 
@@ -179,11 +253,7 @@ impl Link {
                     out.extend_from_slice(data);
                 }
             }
-            Link::Listen { .. } | Link::Connect { .. } => {
-                if self.stream().is_some_and(|s| s.write_all(data).is_err()) {
-                    self.drop_stream();
-                }
-            }
+            Link::Tcp(socket) => socket.send(data),
         }
     }
 
@@ -192,7 +262,7 @@ impl Link {
     pub fn connected(&mut self) -> bool {
         match self {
             Link::None => false,
-            Link::Listen { .. } | Link::Connect { .. } => self.stream().is_some(),
+            Link::Tcp(socket) => socket.peer().is_some(),
             _ => true,
         }
     }
@@ -225,20 +295,7 @@ impl Link {
                 let n = q.len().min(max);
                 q.drain(..n).collect()
             }
-            Link::Listen { .. } | Link::Connect { .. } => {
-                let mut buf = vec![0u8; max];
-                match self.stream().map(|s| s.read(&mut buf)) {
-                    Some(Ok(n)) if n > 0 => buf.truncate(n),
-                    Some(Err(e)) if e.kind() == ErrorKind::WouldBlock => buf.clear(),
-                    // The peer hung up, or the connection failed.
-                    Some(_) => {
-                        self.drop_stream();
-                        buf.clear();
-                    }
-                    None => buf.clear(),
-                }
-                buf
-            }
+            Link::Tcp(socket) => socket.receive(max),
         }
     }
 }
@@ -246,6 +303,7 @@ impl Link {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn specs() {
@@ -276,13 +334,43 @@ mod tests {
         assert_eq!(l.receive(8), b"b");
     }
 
+    /// A peer that stops reading used to be disconnected at the first
+    /// write its socket would not take whole.
+    #[test]
+    fn a_slow_peer_keeps_its_connection_and_gets_everything() {
+        let mut l = Link::open("listen:0").unwrap();
+        let mut c = TcpStream::connect(("127.0.0.1", l.listening_port().unwrap())).unwrap();
+        let chunk: Vec<u8> = (0..=255).collect();
+        let total = 600_000;
+        for _ in 0..200 {
+            if l.connected() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // More than the socket buffers hold, with nobody reading.
+        (0..total / chunk.len()).for_each(|_| l.send(&chunk));
+        assert!(l.connected());
+        c.set_read_timeout(Some(Duration::from_millis(5))).unwrap();
+        let mut got = Vec::new();
+        let mut buf = [0u8; 65536];
+        for _ in 0..2000 {
+            if got.len() >= total / chunk.len() * chunk.len() {
+                break;
+            }
+            l.receive(1);
+            if let Ok(n) = c.read(&mut buf) {
+                got.extend_from_slice(&buf[..n]);
+            }
+        }
+        assert_eq!(got.len(), total / chunk.len() * chunk.len());
+        assert!(got.chunks(256).all(|part| part == chunk));
+    }
+
     #[test]
     fn listen_round_trip() {
         let mut l = Link::open("listen:0").unwrap();
-        let port = match &l {
-            Link::Listen { listener, .. } => listener.local_addr().unwrap().port(),
-            _ => unreachable!(),
-        };
+        let port = l.listening_port().unwrap();
         let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
         c.write_all(b"hi").unwrap();
         let mut got = Vec::new();
