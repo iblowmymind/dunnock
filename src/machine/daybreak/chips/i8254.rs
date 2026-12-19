@@ -285,15 +285,21 @@ impl I8254 {
         edges
     }
 
-    /// Current OUT pin of counter `n`.
     /// The GATE input of counter `n` (high unless wired otherwise); low
     /// stops a mode 0 count.
     pub fn set_gate(&mut self, n: usize, high: bool) {
         self.c[n].gate = high;
     }
 
+    /// Current OUT pin of counter `n`.
     pub fn output(&self, n: usize) -> bool {
         self.c[n].output
+    }
+
+    /// The count loaded into counter `n` (65536 for 0), once one has been.
+    pub fn reload(&self, n: usize) -> Option<u32> {
+        let c = &self.c[n];
+        c.running.then(|| c.period())
     }
 
     /// Live count of counter `n` (no latch side effects).

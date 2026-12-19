@@ -30,6 +30,29 @@ fn dandelion_reaches_boot_device_probe() {
     assert!(seen.contains(&135) && seen.contains(&149), "boot sequence: {seen:?}");
 }
 
+/// With the Options card's devices fitted (the RS232C port, and a laser
+/// printer on the LSEP) the PROMs still reach the boot-device probe, and
+/// the printer warms up.
+#[test]
+fn dandelion_with_the_options_card_reaches_boot_device_probe() {
+    let mut c = cfg(Model::Dandelion);
+    c.rs232 = "console".into();
+    c.print_server = true;
+    let mut m = machine::create(&c).expect("8010");
+    let mut seen = Vec::new();
+    while m.now_ns() < 8_000_000_000 {
+        m.run_for(10_000_000);
+        if let Some(mp) = m.mp_code() {
+            if seen.last() != Some(&mp) {
+                seen.push(mp);
+            }
+        }
+    }
+    assert!(seen.contains(&149), "boot sequence: {seen:?}");
+    let status = m.status();
+    assert!(status.contains("laser printer ready"), "{status}");
+}
+
 /// The 6085 boot ROM passes its PIC/PIT/USART/timer self-tests and puts up
 /// the boot-icon screen (video on, with the gate-array mix it programs).
 #[test]

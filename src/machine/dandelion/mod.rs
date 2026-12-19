@@ -1,7 +1,9 @@
 //! The Xerox 8010 "Dandelion": an AM2901-based microcoded central processor
 //! (CP) with 4K words of writable control store, an Intel 8085 I/O processor
 //! (IOP), SA1000-interface rigid disk, 8" floppy, 10 Mb Ethernet and a
-//! 1024x808 bitmapped display refreshed by CP microcode.
+//! 1024x808 bitmapped display refreshed by CP microcode.  The Options card
+//! adds the RS232C/RS366 port (`rs232`) and the laser printer controller
+//! (`lsep`).
 
 pub mod cp;
 pub mod devices;
@@ -11,7 +13,9 @@ pub mod ethernet;
 pub mod fdc;
 pub mod format;
 pub mod iopdev;
+pub mod lsep;
 pub mod memory;
+pub mod rs232;
 pub mod trident;
 
 use crate::config::Config;
@@ -50,7 +54,6 @@ pub enum Ev {
     EtherTx,
     EtherRx,
     EtherPoll,
-    PrinterWake,
     TodTick,
 }
 
@@ -86,10 +89,11 @@ impl IopBus<'_> {
             0x84..=0x87 => d.fdc.read_port(port, d.dma.tc()),
             0xe8 => d.fdc.read_port(port, d.dma.tc()),
             0x88 | 0x89 => d.tty.read(port),
-            0x90..=0x92 => d.lsep_read(port),
-            0x98..=0x9b => d.sio_read(port),
+            0x90..=0x92 => d.lsep.read(port),
+            0x94..=0x96 => d.opt_timer_read(port),
+            0x98..=0x9c => d.rs232_read(port),
             0xa8 => d.dma.read_status(),
-            0xd0 | 0xe9 | 0xea | 0xed | 0xee | 0xef => d.misc_read(port),
+            0x8c..=0x8e | 0xd0 | 0xe9 | 0xea | 0xed | 0xee | 0xef => d.misc_read(port),
             0xeb | 0xec | 0xf8..=0xff => self.cp.iop_port_read(port, &mut d.wake),
             _ => 0,
         }
@@ -103,10 +107,14 @@ impl IopBus<'_> {
         match port {
             0x84..=0x87 | 0xe8 => d.fdc.write_port(port, v, &mut d.sched),
             0x88 | 0x89 => d.tty.write(port, v),
-            0x90..=0x97 => d.lsep_write(port, v),
-            0x98..=0x9b => d.sio_write(port, v),
+            0x90 | 0x91 => d.lsep.write(port, v),
+            0x94..=0x97 => {
+                let now = d.sched.now();
+                d.opt_timer.write(port - 0x94, v, now);
+            }
+            0x98..=0x9c => d.rs232_write(port, v),
             0xa0..=0xa8 => d.dma.write_port(port, v),
-            0x8d | 0x8f | 0xd0 | 0xe9 | 0xea | 0xed | 0xef => d.misc_write(port, v),
+            0x8c..=0x8f | 0xd0 | 0xe9 | 0xea | 0xed | 0xef => d.misc_write(port, v),
             0xeb | 0xec | 0xee | 0xf8..=0xfd | 0xfe | 0xff => self.cp.iop_port_write(port, v, &mut d.wake),
             _ => {}
         }
@@ -168,11 +176,16 @@ impl Dandelion {
             ethernet::Ethernet::new(link),
             iopdev::TodClock::new(cfg.tod_seconds()),
         );
-        dev.rs232 = crate::host::serial::Link::open(&cfg.rs232).unwrap_or_else(|e| {
+        let rs232 = crate::host::serial::Link::open(&cfg.rs232).unwrap_or_else(|e| {
             eprintln!("dunnock: {e}; RS232C not connected");
             crate::host::serial::Link::None
         });
-        dev.sio_fitted = !matches!(dev.rs232, crate::host::serial::Link::None);
+        if !matches!(rs232, crate::host::serial::Link::None) {
+            dev.rs232 = Some(rs232::Rs232Option::new(rs232));
+        }
+        if cfg.print_server {
+            dev.lsep = lsep::Lsep::with_printer(0);
+        }
         dev.printer = crate::host::serial::Link::open(&cfg.dce).unwrap_or_else(|e| {
             eprintln!("dunnock: serial.dce: {e}");
             crate::host::serial::Link::None
@@ -207,7 +220,6 @@ impl Dandelion {
             dev.fdc.insert(img)?;
         }
         let mut m = Dandelion { iop: I8085::new(), cp: DlionCp::new(), dev, iop_debt: 0, floppy_wp: cfg.floppy_write_protect, cp_cycle_rem: 0, trace_from: std::env::var("DUNNOCK_TRACE_PORTS").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| (s * 1e9) as u64) };
-        m.cp.print_server = cfg.print_server;
         m.cp.extended_round = m.dev.trident.is_some();
         m.cp.banks = (cfg.control_store_kw / 4).clamp(1, 4);
         m.cp.rh_mask = if kw > 1024 { 0x8f } else { 0xf };
@@ -260,7 +272,6 @@ impl Dandelion {
             Ev::EtherTx => d.eth.tx_tick(&mut d.sched, &mut d.wake),
             Ev::EtherRx => d.eth.rx_tick(&mut d.sched, &mut d.wake),
             Ev::EtherPoll => d.eth.rx_poll(&mut d.sched),
-            Ev::PrinterWake => self.cp.printer_wake(&mut self.dev),
             Ev::TodTick => {
                 d.tod.tick();
                 d.sched.schedule(1_000_000_000, Ev::TodTick);
@@ -338,7 +349,7 @@ impl Dandelion {
         // RST5.5 is wired to CPAttn (OR the mouse-halt switch, not modelled);
         // RST6.5 to the RS232C option's SIO.
         self.iop.set_rst55(self.cp.chan.cp_attn);
-        self.dev.poll_rs232();
+        self.dev.poll_serial();
         self.iop.set_rst65(self.dev.sio_interrupt());
         cycles as u64 * CP_CYCLE_NS
     }
@@ -542,8 +553,9 @@ impl Machine for Dandelion {
     }
 
     fn status(&self) -> String {
+        let printer = self.dev.lsep.describe().map(|s| format!("  laser printer {s}")).unwrap_or_default();
         format!(
-            "8010  MP {}  CP {}M uinstr  IOP pc {:04x}",
+            "8010  MP {}  CP {}M uinstr  IOP pc {:04x}{printer}",
             self.mp_code().map(|v| format!("{v:04}")).unwrap_or_else(|| "----".into()),
             self.cp.instructions / 1_000_000,
             self.iop.pc()
@@ -551,11 +563,7 @@ impl Machine for Dandelion {
     }
 
     fn beeper(&self) -> Option<f64> {
-        if self.dev.beeper.enabled && self.dev.beeper.frequency > 20.0 {
-            Some(self.dev.beeper.frequency)
-        } else {
-            None
-        }
+        self.dev.tone()
     }
 
     fn take_tty_output(&mut self) -> Vec<u8> {
@@ -567,8 +575,9 @@ impl Machine for Dandelion {
     }
 
     fn consoles(&self) -> Vec<(&'static str, std::sync::Arc<crate::host::serial::ConsolePipe>)> {
-        let ports = [("Printer port (TTY)", &self.dev.printer), ("RS232C port", &self.dev.rs232)];
-        ports.into_iter().filter_map(|(name, l)| l.console().map(|p| (name, p))).collect()
+        let rs232 = self.dev.rs232.as_ref().map(|o| &o.link);
+        let ports = [("Printer port (TTY)", Some(&self.dev.printer)), ("RS232C port", rs232)];
+        ports.into_iter().filter_map(|(name, l)| l.and_then(|l| l.console()).map(|p| (name, p))).collect()
     }
 
     fn reset(&mut self) {

@@ -2,7 +2,6 @@
 //! instruction buffer, stack, error traps, and the CP side of the IOP channel.
 
 use super::devices::Devices;
-use super::Ev;
 use crate::cp::micro::{fsy, fsz, fx, fyd, fyn, fzn, StackTest};
 use crate::cp::{Alu, IbState, MicroOp};
 
@@ -123,15 +122,11 @@ pub struct DlionCp {
     err_trap: bool,
     err_trap_clicks: u8,
     exit_kernel: bool,
-    pub printer_active: bool,
     pub refresh_enabled: bool,
-    /// Allow the LSEP print-server wakeup emulation.
-    pub print_server: bool,
     /// The HSIO-LD (Trident) board's extended 10-click round: an even
     /// 5-click round, then an odd one whose click 3 goes to the disk task
     /// instead of the Ethernet (Hardware Reference 2.5.6.2).
     pub extended_round: bool,
-    printer_event: crate::machine::sched::EventId,
     pub chan: IopChannel,
     /// Set whenever an IBDisp dispatches (for macro-level stepping/tracing).
     pub ib_dispatched: bool,
@@ -185,11 +180,8 @@ impl DlionCp {
             err_trap: false,
             err_trap_clicks: 0,
             exit_kernel: false,
-            printer_active: false,
             refresh_enabled: false,
-            print_server: false,
             extended_round: false,
-            printer_event: crate::machine::sched::EventId::NONE,
             chan: IopChannel::default(),
             ib_dispatched: false,
             instructions: 0,
@@ -233,7 +225,6 @@ impl DlionCp {
         self.alt_uaddr = false;
         self.exit_kernel = false;
         self.chan = IopChannel::default();
-        self.printer_active = false;
         self.refresh_enabled = false;
     }
 
@@ -581,7 +572,8 @@ impl DlionCp {
                         t.set_kcmd(self.xbus, &mut dev.wake, &dev.sched);
                     }
                 }
-                _ => {}   // POData / invalid
+                0xf => dev.lsep.podata(self.xbus),
+                _ => {}
             },
             _ => {}
         }
@@ -653,7 +645,7 @@ impl DlionCp {
         }
         if self.eb_count >= self.trace_after_eb && self.trace_left > 0 {
             self.trace_left -= 1;
-            eprintln!("{} {:03x} c{} x={:04x} y={:04x} w={:02x} d={} p={}", task, self.tpc[task], cycle, self.xbus, self.ybus, dev.wake, dev.display.on as u8, self.printer_active as u8);
+            eprintln!("{} {:03x} c{} x={:04x} y={:04x} w={:02x} d={} p={}", task, self.tpc[task], cycle, self.xbus, self.ybus, dev.wake, dev.display.on as u8, dev.lsep.request() as u8);
         }
         let mut nia = m.inia;
         match nia_type {
@@ -694,7 +686,13 @@ impl DlionCp {
                 1 => T_DISK,
                 2 => T_IOP,
                 _ => {
-                    if dev.display.on || (self.printer_active && dev.wake & (1 << T_DISPLAY) != 0) {
+                    // The LSEP's request is OR'd with the display's; the
+                    // display owns task 1 while it is on.
+                    let lsep = !dev.display.on && dev.lsep.request();
+                    if lsep {
+                        dev.wake |= 1 << T_DISPLAY;
+                    }
+                    if dev.display.on || lsep {
                         T_DISPLAY
                     } else {
                         T_REFRESH
@@ -728,42 +726,16 @@ impl DlionCp {
         self.task = next;
     }
 
+    /// PCtl: bit 1 enables memory refresh (and the printer); the rest is
+    /// the LSEP's.
     fn pctl(&mut self, v: u16, dev: &mut Devices) {
         self.refresh_enabled = v & 1 != 0;
-        if v & 1 != 0 {
+        if self.refresh_enabled {
             dev.wake |= 1 << T_REFRESH;
-            if self.printer_active {
-                if v & 4 != 0 {
-                    dev.wake |= 1 << T_DISPLAY;
-                } else {
-                    dev.wake &= !(1 << T_DISPLAY);
-                }
-            } else if self.print_server && !dev.display.on {
-                // Print-server microcode enabling the LSEP wakeup chain; stand in for
-                // the line-sync timing that drives the printer and refresh tasks.
-                self.printer_active = true;
-                self.printer_event = dev.sched.schedule(PRINTER_WAKE_NS, Ev::PrinterWake);
-            }
         } else {
             dev.wake &= !(1 << T_REFRESH);
-            if self.printer_active {
-                self.printer_active = false;
-                dev.sched.cancel(self.printer_event);
-                dev.wake &= !(1 << T_DISPLAY);
-            }
         }
-    }
-
-    pub fn printer_wake(&mut self, dev: &mut Devices) {
-        if !self.printer_active {
-            return;
-        }
-        if dev.display.on {
-            self.printer_active = false;
-            return;
-        }
-        dev.wake |= (1 << T_DISPLAY) | (1 << T_REFRESH);
-        self.printer_event = dev.sched.schedule(PRINTER_WAKE_NS, Ev::PrinterWake);
+        dev.lsep.set_pctl(v);
     }
 
     // ---------------------------------------------------------------------
@@ -932,8 +904,6 @@ impl DlionCp {
         }
     }
 }
-
-pub const PRINTER_WAKE_NS: u64 = 28_800;
 
 #[inline]
 fn lrot(v: u16, fz: u8) -> u16 {

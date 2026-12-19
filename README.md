@@ -6,7 +6,7 @@ Dunnock is a multisystem emulator for computers built by Xerox, written in Rust.
 
 | Machine | State |
 |---|---|
-| 8010(/1108/1109/8000 Services) (Dandelion) | Working. Serial and LSEP incomplete. |
+| 8010(/1108/1109/8000 Services) (Dandelion) | Working. Serial (RS232C/RS366) and LSEP laser printer modelled from the IOP sources, not yet tried with guest software. |
 | 6085(/1186) (Daybreak) | Working. SPO pending. Tape drive pending. |
 | 6085-2 (Duke) | Working. SPO and PCX pending. Tape drive pending. |
 | XGV-PC ViewBoard (I/II/III) | Working. |
@@ -131,7 +131,7 @@ Dunnock offers some new and exciting features:
 - Alto tape controller and Spruce page output
 - Dolphin RS-232 and printer support
 - Dorado diagnostics and Cedar 5.2 boot
-- 8010 finish serial and LSEP
+- 8010 serial and LSEP: try them with RS232C software and a Services print server
 - 6085 Tape drive support
 - 6085 finish SPO: scanning software to test with (none found yet) and the second part of the diagnostics scanner loopback
 

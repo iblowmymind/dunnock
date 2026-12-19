@@ -1,7 +1,7 @@
 //! Small IOP-side devices of the 8010: the i8257 DMA controller, the
 //! miscellaneous I/O block (maintenance panel, TOD clock, keyboard and mouse
-//! latches, alternate-boot switch, beeper timer), and the printer-port USART
-//! used as the maintenance TTY.
+//! latches, alternate-boot switch), the 8253 interval timers, and the 8251
+//! USARTs (the printer port, used as the maintenance TTY, and the LSEP's).
 
 use std::collections::VecDeque;
 
@@ -216,31 +216,67 @@ impl TodClock {
 }
 
 // ---------------------------------------------------------------------------
-// Beeper: the 8253 channel 1 period plus the KBTone gate.
+// 8253 interval timers, clocked at 1.8432 MHz.  The IOP board's (8C-8F):
+// counter 0 the TTY USART's baud clock, 1 the keyboard tone, 2 the
+// "misc timer" read at E9 bit 3 (Domino SIOSubs.asm times async RS232C
+// frames with it, 18430 counts = 10 ms).  The Options card's (94-97):
+// counter 0 the LSEP UART's baud clock, 1 the SIO's, 2 the RS366 register's
+// TimeUp bit (Domino SysDefs.asm, LSEPTask.asm).
+
+/// The timers' input clock.
+pub const PIT_HZ: u64 = 1_843_200;
 
 #[derive(Default)]
-pub struct Beeper {
-    lsb: u8,
-    load_msb: bool,
-    /// Tone frequency in Hz (0 = none programmed).
-    pub frequency: f64,
-    pub enabled: bool,
+pub struct Pit {
+    pub chip: crate::machine::daybreak::chips::i8254::I8254,
+    /// Emulated time the counters have been advanced to, and the part of an
+    /// input clock left over (in ns x PIT_HZ).
+    at_ns: u64,
+    rem: u64,
 }
 
-impl Beeper {
-    pub fn load(&mut self, v: u8) {
-        if !self.load_msb {
-            self.lsb = v;
-        } else {
-            let period = (((v as u32) << 8) | self.lsb as u32) as f64 / 1.8432; // microseconds
-            self.frequency = if period > 0.0 { 1e6 / period } else { 0.0 };
+impl Pit {
+    /// Advance the counters to `now` (ns).
+    pub fn sync(&mut self, now: u64) {
+        if now <= self.at_ns {
+            return;
         }
-        self.load_msb = !self.load_msb;
+        let scaled = (now - self.at_ns) * PIT_HZ + self.rem;
+        self.at_ns = now;
+        self.rem = scaled % 1_000_000_000;
+        self.chip.tick(u32::try_from(scaled / 1_000_000_000).unwrap_or(u32::MAX));
+    }
+
+    /// Port access: `reg` 0-2 a counter, 3 the mode register.
+    pub fn read(&mut self, reg: u8, now: u64) -> u8 {
+        self.sync(now);
+        self.chip.read(reg as usize & 3)
+    }
+    pub fn write(&mut self, reg: u8, v: u8, now: u64) {
+        self.sync(now);
+        self.chip.write(reg as usize & 3, v)
+    }
+
+    /// Counter `n` as a 16x baud clock: one asynchronous character (ten
+    /// bits) in ns, once the counter has been loaded.
+    pub fn char_ns(&self, n: usize) -> Option<u64> {
+        self.chip.reload(n).map(|d| d as u64 * 16 * 10 * 1_000_000_000 / PIT_HZ)
+    }
+
+    /// Counter `n`'s square wave in Hz, once loaded.
+    pub fn frequency(&self, n: usize) -> Option<f64> {
+        self.chip.reload(n).map(|d| PIT_HZ as f64 / d as f64)
+    }
+
+    /// Counter `n` has reached terminal count (mode 0: OUT high).
+    pub fn out(&self, n: usize) -> bool {
+        self.chip.output(n)
     }
 }
 
 // ---------------------------------------------------------------------------
-// i8251 USART on the printer port, used as the maintenance TTY.
+// i8251 USART: the printer port (88/89), used as the maintenance TTY, and the
+// LSEP's command/status UART (90/91).
 
 pub struct Usart {
     mode_expected: bool,

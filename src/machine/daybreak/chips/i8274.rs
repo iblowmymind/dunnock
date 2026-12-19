@@ -6,9 +6,14 @@
 //!
 //! Modelled at the register level for asynchronous use: write registers
 //! WR0-WR7 through the WR0 pointer, read registers RR0-RR2, transmission that
-//! completes at once (the bytes go to a host sink), and received characters
-//! supplied by the host.  Interrupts (master 8259 IR4) are raised for
-//! receive-character-available and transmit-buffer-empty when enabled in WR1.
+//! takes one character time (the bytes go to a host sink), and received
+//! characters supplied by the host.  Interrupts (master 8259 IR4) are raised
+//! for receive-character-available and transmit-buffer-empty when enabled in
+//! WR1.
+//!
+//! The 8010's RS232C option has a Zilog Z80-SIO/2 instead, which differs only
+//! where software can see it here: how "status affects vector" encodes the
+//! cause ([`Part`]).
 
 use std::collections::VecDeque;
 
@@ -16,7 +21,20 @@ use std::collections::VecDeque;
 /// count on it: the 6085's PC-emulation UART handler checks RR0 right after
 /// its end-of-interrupt and, if the next character's interrupt is already
 /// pending there, leaves the 8259's in-service bit set.
-const TX_CHAR_NS: u64 = 1_041_667;
+pub const TX_CHAR_NS: u64 = 1_041_667;
+
+/// Which chip this is: the Intel 8274 or the Zilog Z80-SIO it copies.  With
+/// "status affects vector" set the 8274 puts the cause in V2-V0 (8086 mode)
+/// or V4-V2 (8085 modes, WR2A); the Z80-SIO always puts it in V3-V1, and
+/// reads "channel B special receive condition" (011) when nothing is
+/// pending.  The 8010's IOP handler masks the vector with 0EH and jumps
+/// through an eight-entry table on that basis (Domino RS232CInterrupts.asm).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Part {
+    #[default]
+    I8274,
+    Z80Sio,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Channel {
@@ -28,6 +46,8 @@ pub struct Channel {
     tx_busy_until: Option<u64>,
     /// Bytes the guest transmitted, for the host to collect.
     pub output: Vec<u8>,
+    /// Time to send one character (ns); 0 means [`TX_CHAR_NS`].
+    char_ns: u64,
 }
 
 impl Channel {
@@ -61,7 +81,7 @@ impl Channel {
                 3 => {
                     // Channel reset.
                     let out = std::mem::take(&mut self.output);
-                    *self = Channel { output: out, ..Channel::default() };
+                    *self = Channel { output: out, char_ns: self.char_ns, ..Channel::default() };
                 }
                 5 => self.tx_int_pending = false, // reset Tx interrupt pending
                 _ => {}
@@ -93,7 +113,7 @@ impl Channel {
             self.output.drain(..1 << 15);
         }
         self.tx_int_pending = false;
-        self.tx_busy_until = Some(now + TX_CHAR_NS);
+        self.tx_busy_until = Some(now + if self.char_ns == 0 { TX_CHAR_NS } else { self.char_ns });
     }
 
     fn tick(&mut self, now: u64) {
@@ -120,6 +140,7 @@ impl Channel {
 
 #[derive(Clone, Debug, Default)]
 pub struct I8274 {
+    pub part: Part,
     pub a: Channel,
     pub b: Channel,
     /// DUNNOCK_8274_LOG: log register accesses.
@@ -134,9 +155,20 @@ impl I8274 {
 
     pub fn reset(&mut self) {
         let (oa, ob) = (std::mem::take(&mut self.a.output), std::mem::take(&mut self.b.output));
-        *self = I8274 { log: self.log, ..I8274::default() };
+        *self = I8274 { log: self.log, part: self.part, ..I8274::default() };
         self.a.output = oa;
         self.b.output = ob;
+    }
+
+    /// A Z80-SIO, as on the 8010's RS232C option.
+    pub fn z80_sio() -> I8274 {
+        I8274 { part: Part::Z80Sio, ..I8274::new() }
+    }
+
+    /// The line's character time, from the baud-rate generator (ns).
+    pub fn set_char_time(&mut self, ns: u64) {
+        self.a.char_ns = ns;
+        self.b.char_ns = ns;
     }
 
     pub fn handles(port: u16) -> bool {
@@ -155,6 +187,12 @@ impl I8274 {
             return vector;
         }
         let (a, b) = (&self.a, &self.b);
+        if self.part == Part::Z80Sio {
+            // Channel A before B; receive before transmit.
+            let order = [(a.rx_interrupt(), 6u8), (a.tx_int_pending, 4), (b.rx_interrupt(), 2), (b.tx_int_pending, 0)];
+            let code = order.iter().find(|(p, _)| *p).map_or(3, |&(_, c)| c);
+            return (vector & !0x0e) | (code << 1);
+        }
         // WR2A bit 2: 0 = RxA > TxA > RxB > TxB, 1 = RxA > RxB > TxA > TxB.
         let order: [(bool, u8); 4] = if self.a.wr[2] & 0x04 == 0 {
             [(a.rx_interrupt(), 6), (a.tx_int_pending, 4), (b.rx_interrupt(), 2), (b.tx_int_pending, 0)]
@@ -240,6 +278,49 @@ mod tests {
         m.receive(true, 0x55);
         assert_eq!(m.read(0x46) & 1, 1);
         assert_eq!(m.read(0x42), 0x55);
+    }
+
+    /// The 8010's handler masks the vector with 0EH and jumps on it:
+    /// 0 B transmit, 4 B receive, 6 nothing, 8 A transmit, C A receive.
+    /// Read as an 8274's, a received character dispatched to "B transmit".
+    #[test]
+    fn a_z80_sio_puts_the_cause_in_vector_bits_three_to_one() {
+        let mut m = I8274::z80_sio();
+        m.write(0x46, 0x02);
+        m.write(0x46, 0x00); // vector 0
+        m.write(0x46, 0x01);
+        m.write(0x46, 0x04 | 0x02); // status affects vector, Tx int enable
+        m.write(0x44, 0x03);
+        m.write(0x44, 0x01); // channel A Rx enable
+        m.write(0x44, 0x01);
+        m.write(0x44, 0x10); // channel A interrupt on all Rx characters
+        m.write(0x46, 0x02);
+        assert_eq!(m.read(0x46) & 0x0e, 0x06, "nothing pending");
+        m.receive(false, b'x');
+        m.write(0x46, 0x02);
+        assert_eq!(m.read(0x46) & 0x0e, 0x0c, "channel A receive");
+        assert_eq!(m.read(0x40), b'x');
+        m.write(0x46, 0x05);
+        m.write(0x46, 0x08); // channel B Tx enable
+        m.write(0x42, b'y');
+        m.tick(TX_CHAR_NS);
+        m.write(0x46, 0x02);
+        assert_eq!(m.read(0x46) & 0x0e, 0x00, "channel B transmit buffer empty");
+    }
+
+    #[test]
+    fn the_character_time_follows_the_baud_rate() {
+        let mut m = I8274::new();
+        m.set_char_time(10 * TX_CHAR_NS);
+        m.write(0x46, 0x01);
+        m.write(0x46, 0x02);
+        m.write(0x46, 0x05);
+        m.write(0x46, 0x08);
+        m.write(0x42, b'A');
+        m.tick(TX_CHAR_NS);
+        assert!(!m.interrupt(), "still sending at a tenth of the speed");
+        m.tick(10 * TX_CHAR_NS);
+        assert!(m.interrupt());
     }
 
     #[test]

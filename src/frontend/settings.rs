@@ -603,7 +603,8 @@ impl Settings {
                             });
                         });
                     });
-                    ui.checkbox(&mut self.edit.print_server, "Print-server (LSEP) wakeups");
+                    ui.checkbox(&mut self.edit.print_server, "Laser printer (Raven, on the LSEP)")
+                        .on_hover_text("For print servers: the pages it prints open in the print dialog.");
                 });
                 self.alternate_boot_card(ui, |_, _| {}, "Takes effect at the next reset.");
             }

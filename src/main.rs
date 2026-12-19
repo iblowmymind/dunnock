@@ -44,7 +44,7 @@ machine specific:
    trident1..3-diagnostics | head-cleaning
   --trident N PATH     (8010) Trident pack in unit N (0..3) of the large-disk
                        controller, which replaces the rigid disk (repeatable)
-  --print-server       (8010) emulate the LSEP print-server wakeups
+  --print-server       (8010) attach a Raven laser printer to the LSEP
   --eeprom PATH        (6085) use this EEPROM image instead of the configuration
   --boot-rom PATH      (6085) boot ROM image
   --disk-type T        (6085) rigid disk type (see --list-disk-types)

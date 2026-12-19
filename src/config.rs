@@ -424,7 +424,9 @@ pub struct Config {
     pub throttle: bool,
     /// Start running as soon as the window opens.
     pub start: bool,
-    /// 8010: emulate the LSEP print-server wakeup chain (Services print servers).
+    /// 8010: a Raven laser printer on the LSEP (what an 8010 print server
+    /// prints on); its pages go to the host's print dialog.  The key keeps
+    /// its old name so existing configurations still load.
     pub print_server: bool,
     /// 8010: no monitor attached (a server run from its TTY console); the
     /// window shows no picture.

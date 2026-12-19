@@ -4,7 +4,9 @@ use super::disk::ShugartController;
 use super::display::Display;
 use super::ethernet::Ethernet;
 use super::fdc::Fdc;
-use super::iopdev::{Beeper, Dma8257, Keyboard, Mouse, TodClock, Usart};
+use super::iopdev::{Dma8257, Keyboard, Mouse, Pit, TodClock, Usart};
+use super::lsep::Lsep;
+use super::rs232::Rs232Option;
 use super::memory::Memory;
 use super::Ev;
 use crate::machine::sched::Scheduler;
@@ -33,12 +35,16 @@ pub struct Devices {
     pub kbd: Keyboard,
     pub mouse: Mouse,
     pub tod: TodClock,
-    pub beeper: Beeper,
+    /// The IOP board's 8253 (8C-8F): TTY baud clock, keyboard tone, misc timer.
+    pub timer: Pit,
+    /// The keyboard tone's gate (EF bit 5).
+    pub tone_on: bool,
     pub tty: Usart,
-    /// The RS232C/RS366 communications option: a Z80A-SIO/2 (the 8274
-    /// model is register-compatible) at IOP ports 98-9B, and its host link.
-    pub sio: crate::machine::daybreak::chips::i8274::I8274,
-    pub rs232: crate::host::serial::Link,
+    /// The Options card's 8253 (94-97): LSEP and SIO baud clocks, RS366 timer.
+    pub opt_timer: Pit,
+    /// The RS232C/RS366 communications option; `None` when not fitted
+    /// (no host link configured), and its ports read 0.
+    pub rs232: Option<Rs232Option>,
     /// Host end of the IOP's printer port (the 8251 at 88h/89h), where the
     /// 8010's draft printer attaches.
     pub printer: crate::host::serial::Link,
@@ -49,15 +55,8 @@ pub struct Devices {
     /// one per character time (9600 baud), and only once it has been read.
     pub tty_in: VecDeque<u8>,
     tty_rx_next: u64,
-    pub rs232_next: u64,
-    /// The option is fitted (only when a host link is configured; without
-    /// it the ports read 0, as on an 8010 without the option).
-    pub sio_fitted: bool,
-    /// The LSEP's command/status UART (ports 90-92).  No printer engine is
-    /// attached: DSR stays low and nothing answers; what the software sends
-    /// is logged with DUNNOCK_LSEP_LOG.
-    pub lsep: Usart,
-    pub lsep_log: bool,
+    /// The laser printer controller (ports 90-92, PCtl and POData).
+    pub lsep: Lsep,
     pub mp: u16,
     pub mp_blank: bool,
     pub alt_boot: i32,
@@ -88,19 +87,17 @@ impl Devices {
             kbd: Keyboard::new(),
             mouse: Mouse::default(),
             tod,
-            beeper: Beeper::default(),
+            timer: Pit::default(),
+            tone_on: false,
             tty: Usart::default(),
-            sio: Default::default(),
-            rs232: crate::host::serial::Link::None,
+            opt_timer: Pit::default(),
+            rs232: None,
             printer: crate::host::serial::Link::None,
             tty_echo: Vec::new(),
             printer_next: 0,
             tty_in: VecDeque::new(),
             tty_rx_next: 0,
-            rs232_next: 0,
-            sio_fitted: false,
-            lsep: Usart::unconnected(),
-            lsep_log: std::env::var_os("DUNNOCK_LSEP_LOG").is_some(),
+            lsep: Lsep::unconnected(),
             mp: 0,
             mp_blank: true,
             alt_boot: -1,
@@ -141,10 +138,21 @@ impl Devices {
         self.last_clock = 0;
         self.dma_test = 0;
         self.alt_boot_counter = self.alt_boot;
+        self.timer.chip.reset();
+        self.opt_timer.chip.reset();
+        self.tone_on = false;
+        if let Some(o) = self.rs232.as_mut() {
+            o.sio.reset();
+        }
+        self.lsep.reset();
     }
 
     pub fn misc_read(&mut self, port: u8) -> u8 {
         match port {
+            0x8c..=0x8e => {
+                let now = self.sched.now();
+                self.timer.read(port - 0x8c, now)
+            }
             0xd0 => self.dma_test,
             0xef => {
                 let mut v = 0;
@@ -159,13 +167,16 @@ impl Devices {
                     | 0x08 // no CS parity error (active low)
             }
             0xe9 => {
+                let now = self.sched.now();
+                self.timer.sync(now);
                 !((self.fdc.interrupt as u8) << 7
                     | (self.kbd.ready() as u8) << 6
                     | (self.tty.tx_request() as u8) << 5
                     | (self.tty.rx_request() as u8) << 4
+                    | (self.timer.out(2) as u8) << 3
                     | (self.sio_interrupt() as u8) << 2
-                    | (self.lsep.rx_request() as u8) << 1
-                    | self.lsep.tx_request() as u8)
+                    | (self.lsep.uart.rx_request() as u8) << 1
+                    | self.lsep.uart.tx_request() as u8)
             }
             0xea => !self.kbd.data(),
             0xed => self.mouse.x as u8,
@@ -174,54 +185,42 @@ impl Devices {
         }
     }
 
-    pub fn lsep_read(&mut self, port: u8) -> u8 {
-        // 92 repeats the status register.
-        self.lsep.read(if port == 0x92 { 0x91 } else { port })
+    /// The Options card's 8253 (94-97).
+    pub fn opt_timer_read(&mut self, port: u8) -> u8 {
+        let now = self.sched.now();
+        self.opt_timer.read(port - 0x94, now)
     }
 
-    pub fn lsep_write(&mut self, port: u8, v: u8) {
-        if port > 0x91 {
-            return; // 94-97: the LSEP baud/timer counters
-        }
-        self.lsep.write(port, v);
-        if port == 0x90 {
-            if self.lsep_log {
-                eprintln!("LSEP UART <- {v:02x}");
-            }
-            self.lsep.tx.clear();
-        }
+    /// Ports 98-9C: the RS232C option, or 0 without it.
+    pub fn rs232_read(&mut self, port: u8) -> u8 {
+        let now = self.sched.now();
+        self.opt_timer.sync(now);
+        let time_up = self.opt_timer.out(2);
+        self.rs232.as_mut().map_or(0, |o| o.read(port, time_up))
     }
 
-    /// SIO port: 98/99 channel A/B data, 9A/9B channel A/B control.
-    fn sio_port(port: u8) -> u16 {
-        [0x40, 0x42, 0x44, 0x46][(port - 0x98) as usize]
-    }
-
-    pub fn sio_read(&mut self, port: u8) -> u8 {
-        if !self.sio_fitted {
-            return 0;
-        }
-        self.sio.read(Self::sio_port(port))
-    }
-
-    pub fn sio_write(&mut self, port: u8, v: u8) {
-        if self.sio_fitted {
-            self.sio.write(Self::sio_port(port), v)
+    pub fn rs232_write(&mut self, port: u8, v: u8) {
+        if let Some(o) = self.rs232.as_mut() {
+            o.write(port, v);
         }
     }
 
     /// The SIO's interrupt line (RST6.5, E9 bit 2).
     pub fn sio_interrupt(&self) -> bool {
-        self.sio_fitted && self.sio.interrupt()
+        self.rs232.as_ref().is_some_and(Rs232Option::interrupt)
     }
 
-    /// Exchange characters with the host link, about one per millisecond
-    /// (a 9600-baud line); RS232C is the SIO's channel A.
-    pub fn poll_rs232(&mut self) {
-        // The printer port: its output goes to the printer and to the console.
+    /// Move characters between the serial devices and their host ends,
+    /// one per character time at the baud rate the guest set, and let the
+    /// timers and the printer catch up with emulated time.
+    pub fn poll_serial(&mut self) {
         let now = self.sched.now();
+        self.timer.sync(now);
+        self.opt_timer.sync(now);
+        // The printer port: its output goes to the printer and to the console.
+        let tty_char_ns = self.timer.char_ns(0).unwrap_or(1_000_000).max(1);
         if !self.tty.tx.is_empty() || now >= self.printer_next {
-            self.printer_next = now + 1_000_000;
+            self.printer_next = now + tty_char_ns;
             let out = std::mem::take(&mut self.tty.tx);
             self.printer.send(&out);
             if self.tty_echo.len() < 1 << 16 {
@@ -233,32 +232,27 @@ impl Devices {
         if self.tty.rx.is_empty() && now >= self.tty_rx_next {
             if let Some(b) = self.tty_in.pop_front() {
                 self.tty.rx.push_back(b);
-                self.tty_rx_next = now + 1_000_000;
+                self.tty_rx_next = now + tty_char_ns;
             }
         }
-        if !self.sio_fitted {
-            return;
+        let sio_char_ns = self.opt_timer.char_ns(1);
+        if let Some(o) = self.rs232.as_mut() {
+            o.poll(now, sio_char_ns);
         }
-        if now < self.rs232_next {
-            return;
-        }
-        self.rs232_next = now + 1_000_000;
-        let out = std::mem::take(&mut self.sio.a.output);
-        if matches!(self.rs232, crate::host::serial::Link::None) {
-            return;
-        }
-        self.rs232.send(&out);
-        if self.sio.rx_pending(false) == 0 {
-            if let Some(&b) = self.rs232.receive(1).first() {
-                self.sio.receive(false, b);
-            }
-        }
+        self.lsep.poll(now);
+    }
+
+    /// The keyboard tone sounding, in Hz.
+    pub fn tone(&self) -> Option<f64> {
+        self.timer.frequency(1).filter(|&f| self.tone_on && f > 20.0)
     }
 
     pub fn misc_write(&mut self, port: u8, v: u8) {
         match port {
-            0x8d => self.beeper.load(v),
-            0x8f => {}
+            0x8c..=0x8f => {
+                let now = self.sched.now();
+                self.timer.write(port - 0x8c, v, now);
+            }
             0xd0 => self.dma_test = v,
             0xe9 => self.misc_clock(v),
             0xea => self.tod.interrupt = false,
@@ -271,7 +265,7 @@ impl Devices {
                 if v & 0x40 != 0 {
                     self.kbd.next();
                 }
-                self.beeper.enabled = v & 0x20 != 0;
+                self.tone_on = v & 0x20 != 0;
                 if v & 0x10 != 0 {
                     self.kbd.diag_mode();
                 }
@@ -310,7 +304,7 @@ impl Devices {
 }
 
 #[cfg(test)]
-mod sio_tests {
+mod tests {
     use super::*;
 
     fn devices() -> Devices {
@@ -320,16 +314,61 @@ mod sio_tests {
     #[test]
     fn rs232_option_is_fitted_only_with_a_link() {
         let mut d = devices();
-        d.sio_write(0x9a, 0x18);
-        assert_eq!(d.sio_read(0x9a), 0, "no option: the ports read 0");
-        d.sio_fitted = true;
-        d.sio_write(0x9a, 0x18); // channel A reset
-        d.sio_write(0x9a, 0x05);
-        d.sio_write(0x9a, 0x68); // Tx enable, 8 bits
-        d.sio_write(0x98, b'X');
-        assert_eq!(d.sio.a.output, b"X");
-        d.sio.receive(false, 0x41);
-        assert_eq!(d.sio_read(0x9a) & 1, 1, "Rx character available");
-        assert_eq!(d.sio_read(0x98), 0x41);
+        d.rs232_write(0x9a, 0x18);
+        assert_eq!(d.rs232_read(0x9a), 0, "no option: the ports read 0");
+        d.rs232 = Some(Rs232Option::new(crate::host::serial::Link::None));
+        d.rs232_write(0x9a, 0x18); // channel A reset
+        d.rs232.as_mut().unwrap().sio.receive(false, 0x41);
+        assert_eq!(d.rs232_read(0x9a) & 1, 1, "Rx character available");
+        assert_eq!(d.rs232_read(0x98), 0x41);
+    }
+
+    /// Domino times async RS232C frames with the misc timer: counter 2 in
+    /// mode 0 loaded with 47FEh (its comment says 1840, 1 ms; the value is
+    /// 18430, 10 ms at 1.8432 MHz), polled at E9 bit 3, active low.  It was
+    /// never modelled, so the bit always read "not yet" and a frame of
+    /// received characters was only passed on once it filled.
+    #[test]
+    fn the_misc_timer_reaches_terminal_count() {
+        let mut d = devices();
+        d.misc_write(0x8f, 0xb0);
+        d.misc_write(0x8e, 0xfe);
+        d.misc_write(0x8e, 0x47);
+        assert_ne!(d.misc_read(0xe9) & 0x08, 0, "counting");
+        d.sched.advance(9_990_000);
+        assert_ne!(d.misc_read(0xe9) & 0x08, 0, "not yet");
+        d.sched.advance(20_000);
+        assert_eq!(d.misc_read(0xe9) & 0x08, 0, "timed out");
+    }
+
+    /// The TTY's baud rate comes from counter 0 (16x clock); TTYTask sets
+    /// 1200 baud with a divisor of 96.
+    #[test]
+    fn the_tty_runs_at_the_baud_rate_the_guest_set() {
+        let mut d = devices();
+        d.misc_write(0x8f, 0x36);
+        d.misc_write(0x8c, 96);
+        d.misc_write(0x8c, 0);
+        assert_eq!(d.timer.char_ns(0), Some(8_333_333), "ten bits at 1200 baud");
+        d.tty_in.extend(b"ab");
+        d.poll_serial();
+        assert_eq!(d.tty.rx.pop_front(), Some(b'a'));
+        d.sched.advance(8_000_000);
+        d.poll_serial();
+        assert!(d.tty.rx.is_empty(), "the next character is still on the line");
+        d.sched.advance(400_000);
+        d.poll_serial();
+        assert_eq!(d.tty.rx.pop_front(), Some(b'b'));
+    }
+
+    #[test]
+    fn the_keyboard_tone_is_counter_one_while_gated_on() {
+        let mut d = devices();
+        d.misc_write(0x8f, 0x76);
+        d.misc_write(0x8d, 0x00);
+        d.misc_write(0x8d, 0x04); // 1024: 1800 Hz
+        assert_eq!(d.tone(), None, "gated off");
+        d.misc_write(0xef, 0x20);
+        assert_eq!(d.tone(), Some(1800.0));
     }
 }
