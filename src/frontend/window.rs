@@ -928,8 +928,8 @@ impl eframe::App for App {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root.ctx().clone();
         // Finished print jobs: the system print dialog (or the Desktop).
-        crate::print::set_interactive(true);
-        for job in crate::print::take_jobs() {
+        crate::host::print::set_interactive(true);
+        for job in crate::host::print::take_jobs() {
             let msg = super::printdlg::present(&job);
             self.note(msg);
         }
@@ -1000,7 +1000,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // Printers finish their last job as their machine shuts down.
-        crate::print::close_interactive();
+        crate::host::print::close_interactive();
         // A conversion under way finishes its disk rather than leave part of one.
         if let Some(Convert::Running(_, job)) = self.convert.take() {
             let _ = job.join();

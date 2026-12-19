@@ -22,7 +22,7 @@
 
 use super::cp::T_DISK;
 use super::Ev;
-use crate::sched::Scheduler;
+use crate::machine::sched::Scheduler;
 use std::fs;
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -251,7 +251,7 @@ impl Sa1000Drive {
             out.extend_from_slice(&[w as u8, (w >> 8) as u8, (w >> 16) as u8]);
         }
         self.file = None;
-        crate::media::write_atomic(&path, &out)?;
+        crate::host::media::write_atomic(&path, &out)?;
         self.dirty = false;
         for t in self.dirty_list.drain(..) {
             self.track_dirty[t] = false;

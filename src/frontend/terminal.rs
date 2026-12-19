@@ -1,6 +1,6 @@
 //! A serial console window's terminal: a VT100-style screen with history,
 //! selection, find and copy and paste, fed by a `console` serial link
-//! (`crate::serial::ConsolePipe`). Ported from VSEmu's consoles.
+//! (`crate::host::serial::ConsolePipe`). Ported from VSEmu's consoles.
 
 use eframe::egui::{self, Color32, FontId, Key, Pos2, Rect, Sense, Vec2};
 use std::num::NonZeroU16;

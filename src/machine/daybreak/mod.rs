@@ -20,7 +20,7 @@ use crate::cpu::i80186::{I80186, Pcb186};
 use crate::cpu::Bus186;
 use crate::input::{Key, MouseButton};
 use crate::machine::Machine;
-use crate::media::floppy::FloppyImage;
+use crate::host::media::floppy::FloppyImage;
 use crate::video::Framebuffer;
 use chips::i8251::I8251;
 use chips::i8254::I8254;
@@ -688,9 +688,9 @@ pub struct Daybreak {
     debt: i64,
     now_ns: u64,
     /// Host end of RS232C port A (8274 channel A) and its next poll time.
-    rs232: crate::serial::Link,
+    rs232: crate::host::serial::Link,
     /// Host end of the DCE port (8274 channel B): the local printer.
-    dce: crate::serial::Link,
+    dce: crate::host::serial::Link,
     rs232_next: u64,
     keys: VecDeque<(u64, u8)>,
     mouse_dx: i32,
@@ -750,7 +750,7 @@ impl Daybreak {
         }
         host_prom[6] = ck;
         host_prom[7] = !ck;
-        let link = crate::net::link_for(cfg, mac);
+        let link = crate::host::net::link_for(cfg, mac);
         let mut io = Io {
             mem,
             pce: pce::PceBoard::new(false),
@@ -907,13 +907,13 @@ impl Daybreak {
             pending_floppy: None,
             last_cursor: [0; 16],
             dumped: false,
-            rs232: crate::serial::Link::open(&cfg.rs232).unwrap_or_else(|e| {
+            rs232: crate::host::serial::Link::open(&cfg.rs232).unwrap_or_else(|e| {
                 eprintln!("dunnock: {e}");
-                crate::serial::Link::None
+                crate::host::serial::Link::None
             }),
-            dce: crate::serial::Link::open(&cfg.dce).unwrap_or_else(|e| {
+            dce: crate::host::serial::Link::open(&cfg.dce).unwrap_or_else(|e| {
                 eprintln!("dunnock: serial.dce: {e}");
-                crate::serial::Link::None
+                crate::host::serial::Link::None
             }),
             rs232_next: 0,
             perf: std::env::var_os("DUNNOCK_PERF").map(|_| (1_000_000_000, 0, 0, 0, 0)),
@@ -1160,7 +1160,7 @@ impl Daybreak {
     /// paced like a real line and never overruns the 8274.
     fn poll_rs232(&mut self) {
         self.rs232_next = self.now_ns + 1_000_000;
-        if matches!(self.rs232, crate::serial::Link::None) {
+        if matches!(self.rs232, crate::host::serial::Link::None) {
             self.io.mpsc.a.output.clear();
             self.poll_dce();
             return;
@@ -1178,7 +1178,7 @@ impl Daybreak {
     /// The DCE port (channel B): the local printer.
     fn poll_dce(&mut self) {
         let out = std::mem::take(&mut self.io.mpsc.b.output);
-        if matches!(self.dce, crate::serial::Link::None) {
+        if matches!(self.dce, crate::host::serial::Link::None) {
             return;
         }
         self.dce.send(&out);
@@ -1339,11 +1339,11 @@ impl Daybreak {
 }
 
 impl Machine for Daybreak {
-    fn scanner(&self) -> Option<std::sync::Arc<crate::scan::Glass>> {
+    fn scanner(&self) -> Option<std::sync::Arc<crate::host::scan::Glass>> {
         self.io.lpo.scanner.as_ref().map(|s| s.glass.clone())
     }
 
-    fn consoles(&self) -> Vec<(&'static str, std::sync::Arc<crate::serial::ConsolePipe>)> {
+    fn consoles(&self) -> Vec<(&'static str, std::sync::Arc<crate::host::serial::ConsolePipe>)> {
         let ports = [("RS232C port A", &self.rs232), ("DCE port", &self.dce)];
         ports.into_iter().filter_map(|(name, l)| l.console().map(|p| (name, p))).collect()
     }

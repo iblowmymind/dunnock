@@ -151,7 +151,7 @@ fn main() {
                 return;
             }
             "--list-adapters" => {
-                match dunnock::net::pcap::devices() {
+                match dunnock::host::net::pcap::devices() {
                     Ok(list) if list.is_empty() => println!("No Ethernet adapters found (capture may need administrator rights)."),
                     Ok(list) => {
                         for d in list {
@@ -357,7 +357,7 @@ fn main() {
 
     if headless || !cfg!(feature = "gui") {
         // Held to the end of the run: no other machine may write these.
-        let _images = dunnock::media::ImageLocks::acquire(cfg.images()).unwrap_or_else(|e| die(e));
+        let _images = dunnock::host::media::ImageLocks::acquire(cfg.images()).unwrap_or_else(|e| die(e));
         let mut m = machine::create(&cfg).unwrap_or_else(|e| die(e));
         // If the emulation panics, what the guest wrote to its disks is
         // still good: save it before going down.

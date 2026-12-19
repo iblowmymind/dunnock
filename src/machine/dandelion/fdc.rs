@@ -3,8 +3,8 @@
 //! drive.  Works at the sector level against `media::floppy::FloppyImage`.
 
 use super::Ev;
-use crate::media::floppy::{FloppyImage, Mode, Track};
-use crate::sched::Scheduler;
+use crate::host::media::floppy::{FloppyImage, Mode, Track};
+use crate::machine::sched::Scheduler;
 
 const CMD_BEGIN_NS: u64 = 12_000;
 const STEP_NS: u64 = 6_000_000;

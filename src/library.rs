@@ -157,7 +157,7 @@ impl Library {
         for (id, [width, height]) in &self.window_sizes {
             text.push_str(&format!("size.{id} = {width},{height}\n"));
         }
-        crate::media::write_atomic(&self.prefs_path(), text.as_bytes())
+        crate::host::media::write_atomic(&self.prefs_path(), text.as_bytes())
     }
 
     fn unique_id(&self, name: &str) -> String {

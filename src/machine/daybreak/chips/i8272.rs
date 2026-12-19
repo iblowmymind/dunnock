@@ -39,7 +39,7 @@
 //! programmed I/O through ports 0x52/0x54 and ended by the last byte or
 //! [`I8272::terminal_count`].
 
-use crate::media::floppy::{FloppyImage, Mode, Sector, Track};
+use crate::host::media::floppy::{FloppyImage, Mode, Sector, Track};
 
 /// The machine side of the FDC's DMA channel.
 ///

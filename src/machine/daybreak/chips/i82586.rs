@@ -41,7 +41,7 @@
 //!   scheduled.  Frames arriving while the RU is not ready are dropped.
 //! * The link is polled every [`I82586::poll_interval_clocks`].
 
-use crate::net::PacketLink;
+use crate::host::net::PacketLink;
 
 /// The chip's view of memory: the IOP's physical address space.  Addresses
 /// passed in are already masked with [`I82586::address_mask`].

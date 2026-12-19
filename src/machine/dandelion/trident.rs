@@ -50,7 +50,7 @@
 
 use super::cp::T_DISK;
 use super::Ev;
-use crate::sched::Scheduler;
+use crate::machine::sched::Scheduler;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};

@@ -25,7 +25,7 @@ mod tests;
 
 use crate::config::{BootDevice, Config, NetInterface};
 use crate::input::{Key, MouseButton};
-use crate::media::floppy::FloppyImage;
+use crate::host::media::floppy::FloppyImage;
 use crate::video::Framebuffer;
 use board::{Board, Bus};
 use host::{Boot, DiskFile, Display, Host, HostConfig, State};
@@ -202,9 +202,9 @@ impl ViewBoard {
             fifo_depth: 0x14,
             pc_drives: t.pc_drives.clone(),
         };
-        let link = crate::net::link_for(&t.net.0, t.net.1);
-        let printer = crate::serial::Link::open(&t.dce).unwrap_or(crate::serial::Link::None);
-        let serial = t.rs232.as_deref().map(|s| crate::serial::Link::open(s).unwrap_or(crate::serial::Link::None));
+        let link = crate::host::net::link_for(&t.net.0, t.net.1);
+        let printer = crate::host::serial::Link::open(&t.dce).unwrap_or(crate::host::serial::Link::None);
+        let serial = t.rs232.as_deref().map(|s| crate::host::serial::Link::open(s).unwrap_or(crate::host::serial::Link::None));
         Host::new(cfg, now, t.tod + (now / 1_000_000_000) as i64, link, printer, serial)
     }
 

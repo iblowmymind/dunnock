@@ -7,7 +7,7 @@ use super::fdc::Fdc;
 use super::iopdev::{Beeper, Dma8257, Keyboard, Mouse, TodClock, Usart};
 use super::memory::Memory;
 use super::Ev;
-use crate::sched::Scheduler;
+use crate::machine::sched::Scheduler;
 use crate::video::Framebuffer;
 use std::collections::VecDeque;
 
@@ -38,10 +38,10 @@ pub struct Devices {
     /// The RS232C/RS366 communications option: a Z80A-SIO/2 (the 8274
     /// model is register-compatible) at IOP ports 98-9B, and its host link.
     pub sio: crate::machine::daybreak::chips::i8274::I8274,
-    pub rs232: crate::serial::Link,
+    pub rs232: crate::host::serial::Link,
     /// Host end of the IOP's printer port (the 8251 at 88h/89h), where the
     /// 8010's draft printer attaches.
-    pub printer: crate::serial::Link,
+    pub printer: crate::host::serial::Link,
     /// Printer-port output not yet shown on the console (headless runs).
     pub tty_echo: Vec<u8>,
     printer_next: u64,
@@ -91,8 +91,8 @@ impl Devices {
             beeper: Beeper::default(),
             tty: Usart::default(),
             sio: Default::default(),
-            rs232: crate::serial::Link::None,
-            printer: crate::serial::Link::None,
+            rs232: crate::host::serial::Link::None,
+            printer: crate::host::serial::Link::None,
             tty_echo: Vec::new(),
             printer_next: 0,
             tty_in: VecDeque::new(),
@@ -244,7 +244,7 @@ impl Devices {
         }
         self.rs232_next = now + 1_000_000;
         let out = std::mem::take(&mut self.sio.a.output);
-        if matches!(self.rs232, crate::serial::Link::None) {
+        if matches!(self.rs232, crate::host::serial::Link::None) {
             return;
         }
         self.rs232.send(&out);
@@ -314,7 +314,7 @@ mod sio_tests {
     use super::*;
 
     fn devices() -> Devices {
-        Devices::new(Memory::new(128), vec![0; 0x2000], 0, Ethernet::new(crate::net::open_link("none", [0; 6])), TodClock::new(None))
+        Devices::new(Memory::new(128), vec![0; 0x2000], 0, Ethernet::new(crate::host::net::open_link("none", [0; 6])), TodClock::new(None))
     }
 
     #[test]

@@ -103,7 +103,7 @@ impl Sa4000 {
 
     pub fn save_as(&self, path: &Path) -> io::Result<()> {
         let out: Vec<u8> = self.sectors.iter().flat_map(|sec| sec.iter().flat_map(|w| w.to_be_bytes())).collect();
-        crate::media::write_atomic(path, &out)
+        crate::host::media::write_atomic(path, &out)
     }
 
     /// A new pack holding Alto pack `pack` as Alto partition 1, with the

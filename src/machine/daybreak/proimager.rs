@@ -50,7 +50,7 @@ const DOWNLOAD_RECORDS: [u8; 3] = [0x02, 0x04, 0x06];
 
 pub struct ProImager {
     /// The glass, and whatever page the user has put on it.
-    pub glass: std::sync::Arc<crate::scan::Glass>,
+    pub glass: std::sync::Arc<crate::host::scan::Glass>,
     /// The packet being received from the host.
     packet: Vec<u8>,
     /// Bytes for the host, sent once `answer_in` has run out.
@@ -371,7 +371,7 @@ impl ProImager {
     /// the inch (the glass keeps it at 300), white where there is none.
     fn scan(&self) -> VecDeque<Vec<u8>> {
         let page = self.glass.page();
-        let dpi = crate::scan::DPI;
+        let dpi = crate::host::scan::DPI;
         (0..self.scan_lines)
             .map(|y| {
                 let row = self.origin.1 / 3 + y * 100 / self.scale.1.max(1) as u32;

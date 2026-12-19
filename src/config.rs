@@ -775,11 +775,11 @@ impl Config {
             ("network", "nethub_port") => self.nethub_port = v.parse().map_err(|_| bad())?,
             ("network", "pcap_device") => self.pcap_device = v.to_string(),
             ("serial", "rs232") => {
-                crate::serial::Link::check(v).map_err(|e| format!("{section}.{key}: {e}"))?;
+                crate::host::serial::Link::check(v).map_err(|e| format!("{section}.{key}: {e}"))?;
                 self.rs232 = v.to_string();
             }
             ("serial", "dce") => {
-                crate::serial::Link::check(v).map_err(|e| format!("{section}.{key}: {e}"))?;
+                crate::host::serial::Link::check(v).map_err(|e| format!("{section}.{key}: {e}"))?;
                 self.dce = v.to_string();
             }
             ("time", "mode") => {
@@ -1005,7 +1005,7 @@ impl Config {
         }
         // Paths are written relative to the file being written.
         let text = Config { path: Some(path.clone()), ..self.clone() }.to_text();
-        crate::media::write_atomic(&path, text.as_bytes())
+        crate::host::media::write_atomic(&path, text.as_bytes())
     }
 
     /// Seconds since the Xerox epoch (1901-01-01) for the TOD clock at
@@ -1080,7 +1080,7 @@ impl Config {
         boots.iter().find(|b| b.key == key).or(boots.first()).map(|b| b.label)
     }
 
-    /// The network attachment as `crate::net::open_link` takes it.
+    /// The network attachment as `crate::host::net::open_link` takes it.
     pub fn network_spec(&self) -> String {
         match self.net_interface {
             NetInterface::None => "none".into(),

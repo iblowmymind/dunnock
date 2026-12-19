@@ -131,7 +131,7 @@ pub struct DlionCp {
     /// 5-click round, then an odd one whose click 3 goes to the disk task
     /// instead of the Ethernet (Hardware Reference 2.5.6.2).
     pub extended_round: bool,
-    printer_event: crate::sched::EventId,
+    printer_event: crate::machine::sched::EventId,
     pub chan: IopChannel,
     /// Set whenever an IBDisp dispatches (for macro-level stepping/tracing).
     pub ib_dispatched: bool,
@@ -189,7 +189,7 @@ impl DlionCp {
             refresh_enabled: false,
             print_server: false,
             extended_round: false,
-            printer_event: crate::sched::EventId::NONE,
+            printer_event: crate::machine::sched::EventId::NONE,
             chan: IopChannel::default(),
             ib_dispatched: false,
             instructions: 0,
@@ -951,7 +951,7 @@ mod tests {
     use crate::machine::dandelion::{ethernet::Ethernet, iopdev::TodClock, memory::Memory};
 
     fn devices() -> Devices {
-        Devices::new(Memory::new(128), vec![0; 0x2000], 0, Ethernet::new(crate::net::open_link("none", [0; 6])), TodClock::new(None))
+        Devices::new(Memory::new(128), vec![0; 0x2000], 0, Ethernet::new(crate::host::net::open_link("none", [0; 6])), TodClock::new(None))
     }
 
     /// `Bank _ Ybus _ R0` (R0 through the ALU, fY-Norm 0D = Bank_), next

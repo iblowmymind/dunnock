@@ -2,7 +2,7 @@
 //! and report its size: `cargo run --example scanpage FILE`.
 fn main() {
     let path = std::env::args().nth(1).expect("usage: scanpage FILE");
-    match dunnock::scan::load(std::path::Path::new(&path)) {
+    match dunnock::host::scan::load(std::path::Path::new(&path)) {
         Ok(p) => {
             let (w, h) = p.inches();
             let black = (0..p.height).flat_map(|y| (0..p.width).map(move |x| (x, y))).filter(|&(x, y)| p.black(x, y)).count();

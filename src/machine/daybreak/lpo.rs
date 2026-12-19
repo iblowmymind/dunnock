@@ -21,7 +21,7 @@
 //! interrupts, which the IOP handler takes as the end of the scan line.
 
 use super::proimager::ProImager;
-use crate::print::laser4045::Laser4045;
+use crate::host::print::laser4045::Laser4045;
 use std::collections::VecDeque;
 use std::io::Write;
 
@@ -413,7 +413,7 @@ mod tests {
         }
         let job = l.printer[0].as_mut().unwrap().take_jobs().pop().unwrap();
         match &job.pages[0] {
-            crate::print::Page::Raster { width, height, bits, .. } => assert_eq!((*width, *height, bits.as_slice()), (16, 1, [0xaa, 0xbb].as_slice())),
+            crate::host::print::Page::Raster { width, height, bits, .. } => assert_eq!((*width, *height, bits.as_slice()), (16, 1, [0xaa, 0xbb].as_slice())),
             _ => panic!(),
         }
     }

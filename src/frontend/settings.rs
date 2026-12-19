@@ -245,7 +245,7 @@ pub struct Settings {
     account_sel: Option<usize>,
     trident_unit: usize,
     /// The host's Ethernet adapters, listed when the pcap attachment is first shown.
-    adapters: Option<Result<Vec<crate::net::pcap::Device>, String>>,
+    adapters: Option<Result<Vec<crate::host::net::pcap::Device>, String>>,
 }
 
 impl Settings {
@@ -397,7 +397,7 @@ impl Settings {
             return Err("Enter a machine name".into());
         }
         for (what, v) in [("Serial", &e.rs232), ("Printer", &e.dce)] {
-            crate::serial::Link::check(v).map_err(|err| format!("{what}: {err}"))?;
+            crate::host::serial::Link::check(v).map_err(|err| format!("{what}: {err}"))?;
         }
         Ok(e)
     }
@@ -1011,7 +1011,7 @@ impl Settings {
 
     /// The adapter choice for the pcap attachment.
     fn pcap_adapter(&mut self, ui: &mut egui::Ui) {
-        let adapters = self.adapters.get_or_insert_with(crate::net::pcap::devices);
+        let adapters = self.adapters.get_or_insert_with(crate::host::net::pcap::devices);
         let mut refresh = false;
         widgets::form(ui, "pcap", |ui| {
             widgets::row(ui, "Adapter", |ui| match adapters {
@@ -1084,7 +1084,7 @@ impl Settings {
                 for (label, v) in [("Serial", &mut self.edit.rs232), ("Printer", &mut self.edit.dce)] {
                     widgets::row(ui, label, |ui| {
                         ui.add(widgets::text_edit(v));
-                        if crate::serial::Link::check(v).is_err() {
+                        if crate::host::serial::Link::check(v).is_err() {
                             ui.colored_label(ui.visuals().error_fg_color, "Invalid");
                         }
                     });

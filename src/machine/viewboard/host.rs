@@ -16,7 +16,7 @@
 //! differ only in how they reach the board's registers).
 
 use super::board::{Board, Bus, MEMORY_PAGES};
-use crate::media::floppy::{FloppyImage, Mode, Track};
+use crate::host::media::floppy::{FloppyImage, Mode, Track};
 use crate::video::Framebuffer;
 use std::collections::VecDeque;
 use std::fs::File;
@@ -334,7 +334,7 @@ fn advance(va: Va, words: u32) -> Va {
 
 /// Serial (RS-232C) agent state, COM-port semantics.
 struct Serial {
-    link: crate::serial::Link,
+    link: crate::host::serial::Link,
     /// Command 0200h (start) given, and not stopped since: both threads
     /// process their lists only while started.
     started: bool,
@@ -383,7 +383,7 @@ pub struct Host {
     pub floppy: Option<FloppyImage>,
     pub disk: Option<DiskFile>,
     // ether
-    link: Box<dyn crate::net::PacketLink>,
+    link: Box<dyn crate::host::net::PacketLink>,
     pub station: [u8; 6],
     rx_ring: VecDeque<Vec<u8>>,
     rx_posted: bool,
@@ -407,7 +407,7 @@ pub struct Host {
     /// The end of the current DosBeep slice.
     beep_until: u64,
     // parallel
-    printer: crate::serial::Link,
+    printer: crate::host::serial::Link,
     printer_open: bool,
     // serial
     serial: Option<Serial>,
@@ -433,7 +433,7 @@ pub struct Host {
 }
 
 impl Host {
-    pub fn new(cfg: HostConfig, now: u64, tod: i64, link: Box<dyn crate::net::PacketLink>, printer: crate::serial::Link, serial: Option<crate::serial::Link>) -> Host {
+    pub fn new(cfg: HostConfig, now: u64, tod: i64, link: Box<dyn crate::host::net::PacketLink>, printer: crate::host::serial::Link, serial: Option<crate::host::serial::Link>) -> Host {
         let (w, h) = cfg.display.size();
         let station = cfg.id;
         Host {
@@ -2220,7 +2220,7 @@ enum Xfer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::serial::Link;
+    use crate::host::serial::Link;
     use std::net::TcpStream;
 
     const ID: [u8; 6] = [0, 0, 0xaa, 0x0f, 0x34, 0x12];
@@ -2241,7 +2241,7 @@ mod tests {
             fifo_depth: 0x14,
             pc_drives: Default::default(),
         };
-        let mut h = Host::new(cfg, 0, 0, Box::new(crate::net::NullLink), printer, serial);
+        let mut h = Host::new(cfg, 0, 0, Box::new(crate::host::net::NullLink), printer, serial);
         let mut b = Board::new(Bus::Isa, ID);
         h.build_map(&mut b);
         h.build_ioregion(&mut b);

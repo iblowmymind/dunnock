@@ -59,7 +59,7 @@ impl Paper {
 /// printed the job in two).
 pub struct Quiet {
     pub idle: std::time::Duration,
-    clock: crate::clock::RunClock,
+    clock: crate::host::clock::RunClock,
     /// When the last of the job arrived, while one is under way.
     last: Option<std::time::Duration>,
 }

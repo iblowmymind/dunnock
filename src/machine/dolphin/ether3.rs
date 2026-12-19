@@ -485,7 +485,7 @@ pub fn machine_host(cfg: &crate::config::Config) -> u8 {
 /// services are chosen).  `dir` is the boot server's folder.
 pub fn node_for(cfg: &crate::config::Config, dir: PathBuf) -> Box<dyn Ether3Node> {
     if cfg.net_interface == crate::config::NetInterface::Pcap {
-        match crate::net::ether3::HostEther3::open(&cfg.pcap_device, machine_host(cfg)) {
+        match crate::host::net::ether3::HostEther3::open(&cfg.pcap_device, machine_host(cfg)) {
             Ok(n) => return Box::new(n),
             Err(e) => eprintln!("dunnock: cannot open network adapter {}: {e}; network disabled", cfg.pcap_device),
         }

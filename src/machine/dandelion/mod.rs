@@ -19,7 +19,7 @@ use crate::cpu::i8085::I8085;
 use crate::cpu::Bus8085;
 use crate::input::{Key, MouseButton};
 use crate::machine::Machine;
-use crate::media::floppy::FloppyImage;
+use crate::host::media::floppy::FloppyImage;
 use crate::video::Framebuffer;
 use cp::DlionCp;
 use devices::Devices;
@@ -160,7 +160,7 @@ impl Dandelion {
         let rom_root = crate::config::rom_dir();
         let rom = load_proms(&rom_root.join("8010")).or_else(|_| load_proms(&rom_root))?;
         let kw = cfg.memory_kw.clamp(128, crate::config::MAX_MEMORY_KW);
-        let link = crate::net::link_for(cfg, cfg.host_mac());
+        let link = crate::host::net::link_for(cfg, cfg.host_mac());
         let mut dev = Devices::new(
             memory::Memory::new(kw),
             rom,
@@ -168,14 +168,14 @@ impl Dandelion {
             ethernet::Ethernet::new(link),
             iopdev::TodClock::new(cfg.tod_seconds()),
         );
-        dev.rs232 = crate::serial::Link::open(&cfg.rs232).unwrap_or_else(|e| {
+        dev.rs232 = crate::host::serial::Link::open(&cfg.rs232).unwrap_or_else(|e| {
             eprintln!("dunnock: {e}; RS232C not connected");
-            crate::serial::Link::None
+            crate::host::serial::Link::None
         });
-        dev.sio_fitted = !matches!(dev.rs232, crate::serial::Link::None);
-        dev.printer = crate::serial::Link::open(&cfg.dce).unwrap_or_else(|e| {
+        dev.sio_fitted = !matches!(dev.rs232, crate::host::serial::Link::None);
+        dev.printer = crate::host::serial::Link::open(&cfg.dce).unwrap_or_else(|e| {
             eprintln!("dunnock: serial.dce: {e}");
-            crate::serial::Link::None
+            crate::host::serial::Link::None
         });
         dev.alt_boot = cfg.boot.alt_boot_count();
         dev.alt_boot_counter = dev.alt_boot;
@@ -563,7 +563,7 @@ impl Machine for Dandelion {
         self.dev.tty_in.extend(bytes.iter().copied());
     }
 
-    fn consoles(&self) -> Vec<(&'static str, std::sync::Arc<crate::serial::ConsolePipe>)> {
+    fn consoles(&self) -> Vec<(&'static str, std::sync::Arc<crate::host::serial::ConsolePipe>)> {
         let ports = [("Printer port (TTY)", &self.dev.printer), ("RS232C port", &self.dev.rs232)];
         ports.into_iter().filter_map(|(name, l)| l.console().map(|p| (name, p))).collect()
     }

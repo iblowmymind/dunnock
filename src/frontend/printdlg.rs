@@ -1,4 +1,4 @@
-//! The print dialog for finished print jobs (see `crate::print`).
+//! The print dialog for finished print jobs (see `crate::host::print`).
 //!
 //! * macOS: the job is written to a temporary PDF and printed through PDFKit's
 //!   print operation, which shows the system print panel (with its PDF menu
@@ -10,7 +10,7 @@
 //!
 //! Returns a line for the status bar.
 
-use crate::print::Job;
+use crate::host::print::Job;
 
 pub fn present(job: &Job) -> String {
     platform::present(job)
@@ -18,7 +18,7 @@ pub fn present(job: &Job) -> String {
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use crate::print::Job;
+    use crate::host::print::Job;
     use objc2::rc::Retained;
     use objc2::AnyThread;
     use objc2::MainThreadMarker;
@@ -27,7 +27,7 @@ mod platform {
     use objc2_pdf_kit::{PDFDocument, PDFPrintScalingMode};
 
     pub fn present(job: &Job) -> String {
-        let path = match crate::print::temp_pdf(job) {
+        let path = match crate::host::print::temp_pdf(job) {
             Ok(p) => p,
             Err(e) => return format!("Printing failed: {e}"),
         };
@@ -67,7 +67,7 @@ mod platform {
 
 #[cfg(windows)]
 mod platform {
-    use crate::print::{Job, Page, Paper};
+    use crate::host::print::{Job, Page, Paper};
     use std::mem::{size_of, zeroed};
     use windows_sys::Win32::Foundation::*;
     use windows_sys::Win32::Graphics::Gdi::*;
@@ -228,10 +228,10 @@ mod platform {
 
 #[cfg(not(any(target_os = "macos", windows)))]
 mod platform {
-    use crate::print::Job;
+    use crate::host::print::Job;
 
     pub fn present(job: &Job) -> String {
-        match crate::print::save_to_desktop(job) {
+        match crate::host::print::save_to_desktop(job) {
             Ok(p) => format!("Printed \"{}\" to {}", job.title, p.display()),
             Err(e) => format!("Printing \"{}\" failed: {e}", job.title),
         }

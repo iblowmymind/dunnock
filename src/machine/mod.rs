@@ -3,6 +3,7 @@
 pub mod alto;
 pub mod altoconv;
 pub mod ctl;
+pub mod sched;
 mod typist;
 pub use typist::{Input, Typist};
 pub mod dandelion;
@@ -229,7 +230,7 @@ pub trait Machine: Send {
     }
     /// The machine's serial ports set to `console`: each port's name and
     /// the pipe a terminal window exchanges its characters through.
-    fn consoles(&self) -> Vec<(&'static str, std::sync::Arc<crate::serial::ConsolePipe>)> {
+    fn consoles(&self) -> Vec<(&'static str, std::sync::Arc<crate::host::serial::ConsolePipe>)> {
         Vec::new()
     }
     /// What the guest said when it stopped itself (it powered off, or its
@@ -239,7 +240,7 @@ pub trait Machine: Send {
     }
     /// The glass of the machine's scanner, if it has one, for the window
     /// to put pages on.
-    fn scanner(&self) -> Option<std::sync::Arc<crate::scan::Glass>> {
+    fn scanner(&self) -> Option<std::sync::Arc<crate::host::scan::Glass>> {
         None
     }
     /// Hard reset (power cycle) preserving loaded media.

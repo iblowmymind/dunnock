@@ -1,0 +1,337 @@
+use super::*;
+
+/// What a stand-in machine was asked to do, in order.
+#[derive(Clone, Debug, PartialEq)]
+enum Seen {
+    Key(Key, bool),
+    Button(MouseButton, bool),
+    Shutdown,
+}
+
+/// A machine that only keeps time and a record; `fail` makes its
+/// emulation panic.
+struct Fake {
+    now: u64,
+    fb: crate::video::Framebuffer,
+    seen: Arc<parking_lot::Mutex<Vec<Seen>>>,
+    fail: bool,
+}
+
+impl Machine for Fake {
+    fn name(&self) -> &'static str {
+        "fake"
+    }
+    fn run_for(&mut self, ns: u64) {
+        assert!(!self.fail, "emulation failed");
+        self.now += ns;
+    }
+    fn now_ns(&self) -> u64 {
+        self.now
+    }
+    fn framebuffer(&self) -> &crate::video::Framebuffer {
+        &self.fb
+    }
+    fn key(&mut self, key: Key, down: bool) {
+        self.seen.lock().push(Seen::Key(key, down));
+    }
+    fn mouse_move(&mut self, _: i32, _: i32) {}
+    fn mouse_button(&mut self, button: MouseButton, down: bool) {
+        self.seen.lock().push(Seen::Button(button, down));
+    }
+    fn mp_code(&self) -> Option<u16> {
+        None
+    }
+    fn insert_floppy(&mut self, _: Option<&Path>) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn shutdown(&mut self) {
+        self.seen.lock().push(Seen::Shutdown);
+    }
+    fn status(&self) -> String {
+        String::new()
+    }
+    fn reset(&mut self) {}
+}
+
+/// A paused session whose machine is a `Fake`, and the fake's record.
+fn fake_session(name: &str, fail: bool) -> (Session, Arc<parking_lot::Mutex<Vec<Seen>>>) {
+    let mut session = Session::start(name.into(), Config { throttle: false, ..Config::default() });
+    session.set_running(false);
+    let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let fake = Fake { now: 0, fb: crate::video::Framebuffer::new(8, 8), seen: seen.clone(), fail };
+    session.core.lock().machine = Some(Box::new(fake));
+    (session, seen)
+}
+
+fn wait_for(what: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !what() {
+        assert!(Instant::now() < deadline, "timed out");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn a_crashed_machine_saves_its_disks_and_reset_brings_it_back_running() {
+    let (mut session, seen) = fake_session("crash-test", true);
+    session.set_running(true);
+    wait_for(|| session.core.lock().crashed.is_some());
+    wait_for(|| *seen.lock() == [Seen::Shutdown]);
+    session.begin_frame(&egui::Context::default(), false);
+    assert!(session.error().is_some_and(|e| e.contains("emulation failed")));
+    session.reset();
+    assert!(session.power == Power::Running && session.core.lock().running);
+    session.power_off();
+}
+
+/// Two library entries naming one disk could both be started, each
+/// saving over the other.
+#[test]
+fn a_second_machine_cannot_start_on_a_disk_in_use() {
+    let dir = std::env::temp_dir().join(format!("dunnock-shared-disk-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let disk = dir.join("shared.dsk");
+    machine::new_disk(Model::Daybreak, "st4026", &disk, 0xaa01_2345).unwrap();
+    let cfg = || Config { model: Model::Daybreak, hard_disk: Some(disk.clone()), throttle: false, ..Config::default() };
+    let mut first = Session::start("lock-first".into(), cfg());
+    assert_eq!(first.power, Power::Running);
+    let mut second = Session::start("lock-second".into(), cfg());
+    assert_eq!(second.error(), Some("shared.dsk is in use by another running machine"));
+    // A floppy in the other machine's drive is refused the same way.
+    let floppy = dir.join("f.img");
+    std::fs::write(&floppy, vec![0u8; 368_640]).unwrap();
+    let mut third = Session::start("lock-third".into(), Config { model: Model::Daybreak, throttle: false, ..Config::default() });
+    first.set_floppy(Some(floppy.clone())).unwrap();
+    assert!(third.set_floppy(Some(floppy.clone())).is_err() && third.cfg.floppy.is_none());
+    first.set_floppy(None).unwrap();
+    third.set_floppy(Some(floppy)).unwrap();
+    // Power off frees the disk: the second machine starts on a reset.
+    first.power_off();
+    second.reset();
+    assert_eq!(second.power, Power::Running);
+    second.power_off();
+    third.power_off();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The glass was one for the whole application: a page placed from
+/// one machine's window lay on every machine's scanner.
+#[test]
+fn each_machine_has_its_own_scanner_glass() {
+    use crate::machine::daybreak::sysconfig::LaserOption;
+    let scanner = |name: &str| {
+        let mut cfg = Config { model: Model::Daybreak, throttle: false, ..Config::default() };
+        cfg.daybreak.set_laser_option(LaserOption::Spo);
+        let mut session = Session::start(name.into(), cfg);
+        session.set_running(false);
+        session
+    };
+    let (mut a, mut b) = (scanner("glass-a"), scanner("glass-b"));
+    let page = crate::host::scan::ScanPage { name: "memo.pbm".into(), width: 8, height: 1, bits: vec![0xff] };
+    a.scanner.as_ref().unwrap().place(Some(page));
+    assert_eq!(a.menu_state().scanner, Some(Some("memo.pbm".into())));
+    assert_eq!(b.menu_state().scanner, Some(None));
+    a.reset();
+    assert_eq!(a.menu_state().scanner, Some(Some("memo.pbm".into())), "the page stays through a power cycle");
+    let mut plain = Session::start("glass-none".into(), Config { model: Model::Daybreak, ..Config::default() });
+    assert_eq!(plain.menu_state().scanner, None);
+    for s in [&mut a, &mut b, &mut plain] {
+        s.power_off();
+    }
+}
+
+#[test]
+fn console_input_waits_while_the_machine_is_paused() {
+    let (mut session, seen) = fake_session("typist-test", false);
+    session.console(console::Command::Type("aB".into()));
+    session.console(console::Command::Click(MouseButton::Left));
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(session.with_machine(|m| m.now_ns()), Some(0), "a paused machine does not run");
+    assert!(seen.lock().is_empty());
+    session.set_running(true);
+    wait_for(|| seen.lock().len() == 8);
+    let (k, b) = (Seen::Key, Seen::Button);
+    let typed = [k(Key::A, true), k(Key::A, false), k(Key::LShift, true), k(Key::B, true), k(Key::B, false), k(Key::LShift, false)];
+    assert_eq!(seen.lock()[..6], typed);
+    assert_eq!(seen.lock()[6..], [b(MouseButton::Left, true), b(MouseButton::Left, false)]);
+    session.power_off();
+}
+
+#[test]
+fn keys_held_are_released_when_the_window_stops_listening() {
+    let ctx = egui::Context::default();
+    style::install(&ctx);
+    let (mut session, seen) = fake_session("held-test", false);
+    let press = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    let frame = |session: &mut Session, focused, events| {
+        let input = egui::RawInput { focused, events, ..Default::default() };
+        ctx.run_ui(input, |ui| session.window(ui)).textures_delta.clear();
+    };
+    // The focus goes elsewhere with keys down: no release will come.
+    frame(&mut session, true, vec![press(egui::Key::AltLeft), press(egui::Key::A)]);
+    assert_eq!(*seen.lock(), [Seen::Key(Key::LAlt, true), Seen::Key(Key::A, true)]);
+    frame(&mut session, false, vec![]);
+    assert_eq!(seen.lock()[2..], [Seen::Key(Key::LAlt, false), Seen::Key(Key::A, false)]);
+    // A question in front of the machine takes the keyboard the same way.
+    frame(&mut session, true, vec![press(egui::Key::B)]);
+    session.confirm = Some(("Sure?".into(), Box::new(|_| {})));
+    frame(&mut session, true, vec![]);
+    assert_eq!(seen.lock()[4..], [Seen::Key(Key::B, true), Seen::Key(Key::B, false)]);
+    frame(&mut session, true, vec![]);
+    assert_eq!(seen.lock().len(), 6, "released once");
+    session.power_off();
+}
+
+#[test]
+fn pack_drive_rows_follow_their_configuration() {
+    let row = |drive, image: Option<&str>, kind| PackRow { drive, image: image.map(String::from), kind };
+    let mut cfg = Config { model: Model::Alto, ..Default::default() };
+    assert_eq!(PackDrive::configured(&cfg), vec![PackDrive::Diablo1]);
+    cfg.options.insert("alto.trident2".into(), "packs/ifs.dk".into());
+    cfg.options.insert("alto.trident0".into(), String::new());
+    assert_eq!(PackDrive::configured(&cfg), vec![PackDrive::Diablo1, PackDrive::Trident(0), PackDrive::Trident(2)]);
+    assert_eq!(
+        PackDrive::menu_rows(&cfg),
+        vec![row(PackDrive::Diablo1, None, "Diablo"), row(PackDrive::Trident(0), None, "Trident"), row(PackDrive::Trident(2), Some("ifs.dk"), "Trident")]
+    );
+    assert_eq!(row(PackDrive::Trident(2), Some("ifs.dk"), "Trident").text(), "    2: ifs.dk (Trident)");
+    cfg.model = Model::Dandelion;
+    assert!(PackDrive::configured(&cfg).is_empty());
+}
+
+#[test]
+fn dandelion_trident_units_are_menu_rows_in_trident_mode() {
+    let dir = std::env::temp_dir().join(format!("dunnock-packrows-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let t300 = dir.join("big.dsk");
+    // Only the header is looked at.
+    std::fs::write(&t300, b"DUNTRID1\x02").unwrap();
+    let mut cfg = Config { model: Model::Dandelion, ..Default::default() };
+    cfg.trident_disks[1] = Some(t300.clone());
+    assert!(PackDrive::configured(&cfg).is_empty(), "rigid mode lists no Trident units");
+    cfg.trident_controller = true;
+    let rows = PackDrive::menu_rows(&cfg);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0].text(), "    0: No pack (Trident)");
+    assert_eq!(rows[1].text(), "    1: big.dsk (T-300)");
+    assert_eq!(PackDrive::DlionTrident(1).image(&cfg), Some(t300.clone()));
+    assert!(PackDrive::DlionTrident(0).refuse(&t300).is_none());
+    let rigid = dir.join("rigid.rd");
+    std::fs::write(&rigid, [0u8; 64]).unwrap();
+    assert!(PackDrive::DlionTrident(0).refuse(&rigid).unwrap().contains("not a Trident pack"));
+    PackDrive::DlionTrident(1).set(&mut cfg, None);
+    assert_eq!(cfg.trident_disks[1], None);
+    let st = MenuState::idle(Some(&cfg));
+    assert!(!st.rigid_disk);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn view_menu_and_display_settings_share_a_saved_profile() {
+    let ctx = egui::Context::default();
+    let path = std::env::temp_dir().join(format!("dunnock-display-{}.cfg", std::process::id()));
+    let cfg = Config { path: Some(path.clone()), ..Default::default() };
+    let mut session = Session::start("menu-test".into(), cfg);
+    session.set_running(false);
+    session.act(&ctx, MenuAction::Scale(3));
+    session.act(&ctx, MenuAction::Linear(true));
+    session.act(&ctx, MenuAction::FreeStretch);
+    session.act(&ctx, MenuAction::StatusBar);
+    let (mut saved, warnings) = Config::load(&path);
+    std::fs::remove_file(path).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(saved.display.scale, 3.);
+    assert!(saved.display.linear && saved.display.free_stretch && !saved.display.status_bar);
+    assert_eq!(session.menu_state().display, saved.display);
+    saved.display.linear = false;
+    saved.display.free_stretch = false;
+    saved.display.scale = 1.25;
+    let options = saved.display;
+    assert!(!session.apply_settings(saved));
+    assert_eq!(session.menu_state().display, options);
+}
+
+#[test]
+fn window_paints_the_guest_at_physical_scale_and_tracks_native_fullscreen() {
+    use egui::{pos2, vec2, Rect, TextureOptions, ViewportCommand};
+    let ctx = egui::Context::default();
+    style::install(&ctx);
+    let mut session = Session::start("display-test".into(), Config::default());
+    session.set_running(false);
+    session.begin_frame(&ctx, false);
+    let texture = session.texture.as_ref().unwrap();
+    let id = texture.id();
+    let raster = texture.size_vec2();
+    session.cfg.display.linear = true;
+    let draw = |session: &mut Session, dpi, size, fullscreen| {
+        let mut input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0., 0.), size)),
+            ..Default::default()
+        };
+        let viewport = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+        viewport.native_pixels_per_point = Some(dpi);
+        viewport.fullscreen = Some(fullscreen);
+        let mut output = ctx.run_ui(input, |ui| session.window(ui));
+        let image = output.shapes.iter().find(|s| s.shape.texture_id() == id).unwrap();
+        let rect = image.shape.visual_bounding_rect();
+        let clip = image.clip_rect;
+        let commands = output.viewport_output[&egui::ViewportId::ROOT].commands.clone();
+        output.textures_delta.clear();
+        assert_eq!(session.fullscreen, fullscreen);
+        (rect, clip, commands)
+    };
+    let menu = menu_bar_height(&ctx);
+    for dpi in [1., 1.25, 2.] {
+        for scale in [0.5, 1., 1.25, 1.5, 2., 3., 4., 5.] {
+            session.cfg.display.scale = scale;
+            let size = session.cfg.display.window_size(raster, dpi, menu);
+            let (picture, clip, _) = draw(&mut session, dpi, size, false);
+            assert!((picture.size() * dpi - (raster * scale).round()).abs().max_elem() < 0.1);
+            assert!(clip.expand(1.0 / dpi).contains_rect(picture), "{clip:?} clips {picture:?}");
+            assert_eq!(session.sampling == TextureOptions::NEAREST, scale.fract() == 0.);
+        }
+    }
+    session.cfg.display.scale = 2.;
+    session.cfg.display.status_bar = false;
+    session.cfg.display.preserve_aspect_ratio = false;
+    let size = vec2(983., 721.);
+    let (picture, _, commands) = draw(&mut session, 1., size, true);
+    assert_eq!(picture.size(), size - vec2(0., menu));
+    assert!(commands.iter().all(|c| !matches!(c, ViewportCommand::InnerSize(_))));
+    let fixed = session.cfg.display.window_size(raster, 1., menu);
+    let (_, _, commands) = draw(&mut session, 1., fixed, false);
+    assert!(commands.contains(&ViewportCommand::InnerSize(fixed)));
+    session.cfg.display.free_stretch = true;
+    let (picture, _, commands) = draw(&mut session, 1., size, false);
+    assert_eq!(picture.size(), size - vec2(0., menu));
+    assert!(commands.contains(&ViewportCommand::Resizable(true)));
+    session.cfg.display.preserve_aspect_ratio = true;
+    let (picture, _, _) = draw(&mut session, 1., size, false);
+    assert!((picture.aspect_ratio() - raster.x / raster.y).abs() < 0.003);
+    assert!((picture.center().x - size.x / 2.).abs() <= 0.5);
+}
+
+#[test]
+fn runner_progresses_during_a_frame_and_parks_on_pause() {
+    let cfg = Config { throttle: false, ..Config::default() };
+    let mut session = Session::start("runner-test".into(), cfg);
+    let ctx = egui::Context::default();
+    session.begin_frame(&ctx, false);
+    let time = |s: &mut Session| s.with_machine(|m| m.now_ns()).unwrap();
+    let start = time(&mut session);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while time(&mut session) == start {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    session.set_running(false);
+    let paused = time(&mut session);
+    session.begin_frame(&ctx, false);
+    assert_eq!(time(&mut session), paused);
+    session.set_running(true);
+    while time(&mut session) == paused {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    session.power_off();
+}

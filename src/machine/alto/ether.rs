@@ -17,7 +17,7 @@
 //! built-in Pup host (boot server and FTP server) of the shared local
 //! network services, when the machine's Ethernet is set to them; a host
 //! Ethernet adapter, carrying the 3 Mb packets as ContrAlto does
-//! (`crate::net::ether3`), when it is set to one; otherwise the wire is
+//! (`crate::host::net::ether3`), when it is set to one; otherwise the wire is
 //! silent.
 
 use std::collections::VecDeque;

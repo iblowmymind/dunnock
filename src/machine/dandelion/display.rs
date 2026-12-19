@@ -4,7 +4,7 @@
 use super::cp::T_DISPLAY;
 use super::memory::Memory;
 use super::Ev;
-use crate::sched::{EventId, Scheduler};
+use crate::machine::sched::{EventId, Scheduler};
 use crate::video::Framebuffer;
 use std::collections::VecDeque;
 

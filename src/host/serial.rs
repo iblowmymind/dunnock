@@ -18,7 +18,7 @@
 
 use std::io::{ErrorKind, Read, Write};
 use std::collections::VecDeque;
-use crate::net::Dialer;
+use crate::host::net::Dialer;
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
@@ -26,8 +26,8 @@ pub enum Link {
     None,
     Tcp(Socket),
     File(std::fs::File),
-    Printer(crate::print::text::TextPrinter),
-    Laser(crate::print::diablo::DiabloPrinter),
+    Printer(crate::host::print::text::TextPrinter),
+    Laser(crate::host::print::diablo::DiabloPrinter),
     Console(Arc<ConsolePipe>),
 }
 
@@ -170,8 +170,8 @@ enum Spec<'a> {
     Listen(u16),
     Connect(&'a str),
     File(&'a str),
-    Printer(crate::print::Paper),
-    Laser(crate::print::Paper),
+    Printer(crate::host::print::Paper),
+    Laser(crate::host::print::Paper),
 }
 
 impl Spec<'_> {
@@ -179,8 +179,8 @@ impl Spec<'_> {
         let s = spec.trim();
         let (kind, rest) = s.split_once(':').unwrap_or((s, ""));
         let paper = || match rest {
-            "" => Ok(crate::print::Paper::LETTER),
-            name => crate::print::Paper::by_name(name).ok_or_else(|| format!("unknown paper size in '{s}'")),
+            "" => Ok(crate::host::print::Paper::LETTER),
+            name => crate::host::print::Paper::by_name(name).ok_or_else(|| format!("unknown paper size in '{s}'")),
         };
         match kind.to_ascii_lowercase().as_str() {
             "" | "none" if rest.is_empty() => Ok(Spec::None),
@@ -209,8 +209,8 @@ impl Link {
         Ok(match Spec::parse(spec)? {
             Spec::None => Link::None,
             Spec::Console => Link::Console(Arc::new(ConsolePipe::default())),
-            Spec::Laser(paper) => Link::Laser(crate::print::diablo::DiabloPrinter::new("4045 Laser CP", paper)),
-            Spec::Printer(paper) => Link::Printer(crate::print::text::TextPrinter::new("Serial printer", paper)),
+            Spec::Laser(paper) => Link::Laser(crate::host::print::diablo::DiabloPrinter::new("4045 Laser CP", paper)),
+            Spec::Printer(paper) => Link::Printer(crate::host::print::text::TextPrinter::new("Serial printer", paper)),
             Spec::Listen(port) => {
                 let listener = TcpListener::bind(("127.0.0.1", port)).map_err(failed)?;
                 listener.set_nonblocking(true).map_err(failed)?;

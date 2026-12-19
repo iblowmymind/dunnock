@@ -3,8 +3,8 @@
 
 use super::cp::T_ETHER;
 use super::Ev;
-use crate::net::{Crc32, PacketLink};
-use crate::sched::{EventId, Scheduler};
+use crate::host::net::{Crc32, PacketLink};
+use crate::machine::sched::{EventId, Scheduler};
 use std::collections::VecDeque;
 
 const DEFER_NS: u64 = 51_200;

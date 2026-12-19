@@ -281,7 +281,7 @@ impl RigidDrive {
             out.extend_from_slice(&bits);
         }
         self.writer = None;
-        crate::media::write_atomic(&path, &out)?;
+        crate::host::media::write_atomic(&path, &out)?;
         self.dirty = false;
         self.in_place = true;
         Ok(())
