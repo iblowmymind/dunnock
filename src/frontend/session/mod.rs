@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod colour_monitor;
-mod console_window;
+pub(super) mod console_window;
 mod pack_drive;
 
 use colour_monitor::ColourMonitor;

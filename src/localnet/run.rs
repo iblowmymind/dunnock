@@ -10,6 +10,7 @@
 
 use crate::config::Config;
 use crate::host::net::PacketLink;
+use crate::host::serial::ConsolePipe;
 use drongo::server::Server;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -64,21 +65,6 @@ pub fn server(prefix: &Path) -> Result<Arc<Server>, String> {
 /// The state of the server on `prefix`, if a machine has asked for it.
 pub fn status(prefix: &Path) -> Option<Started> {
     SERVERS.lock().unwrap_or_else(|p| p.into_inner()).get(prefix).cloned()
-}
-
-/// One line on the server for `cfg`'s machine, for the Network settings.
-pub fn describe(cfg: &Config) -> String {
-    let prefix = prefix_for(cfg);
-    match status(&prefix) {
-        Some(Started::Running(s)) => format!(
-            "Drongo is serving from {} ({}). Set its services up in the Services Executive at {}.",
-            prefix.display(),
-            s.attachment(),
-            s.profile(drongo::prefix::profile::SERVER, "Executive Address"),
-        ),
-        Some(Started::Failed(e)) => format!("Drongo could not start: {e}"),
-        None => format!("Drongo starts from {} when the machine starts.", prefix.display()),
-    }
 }
 
 /// Something made on a thread of its own and taken when it is ready.
@@ -180,6 +166,48 @@ pub fn pup3_for(cfg: &Config) -> Pending<drongo::Pup3> {
     Pending::spawn(move || Ok(server(&prefix)?.attach3()))
 }
 
+/// The Services Executive of the server on `prefix`, run in this process
+/// on a console window's pipe: what it prints goes to the window, what is
+/// typed there comes to it.  It ends when the window lets go of the pipe.
+pub fn open_executive(prefix: PathBuf) -> Arc<ConsolePipe> {
+    let pipe = Arc::new(ConsolePipe::default());
+    let mut term = PipeTerm(pipe.clone());
+    let started = std::thread::Builder::new().name("services executive".into()).spawn(move || match server(&prefix) {
+        Ok(s) => {
+            let _ = drongo::exec::term::Term::put(&mut term, &s.herald());
+            drongo::exec::Session::new(s, &mut term, drongo::server::LOCAL.into(), false).run();
+        }
+        Err(e) => term.0.show(format!("{e}\r\n").as_bytes()),
+    });
+    if let Err(e) = started {
+        pipe.show(format!("The Services Executive could not start: {e}\r\n").as_bytes());
+    }
+    pipe
+}
+
+/// An Executive's terminal on a console window's pipe.
+struct PipeTerm(Arc<ConsolePipe>);
+
+impl drongo::exec::term::Term for PipeTerm {
+    fn put(&mut self, s: &str) -> std::io::Result<()> {
+        self.0.show(s.replace('\n', "\r\n").as_bytes());
+        Ok(())
+    }
+
+    fn key(&mut self) -> std::io::Result<u8> {
+        loop {
+            // The window is the pipe's only other holder.
+            if Arc::strong_count(&self.0) == 1 {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            if let Some(&b) = self.0.take_typed(1).first() {
+                return Ok(b);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+    }
+}
+
 /// A new prefix in a folder of its own whose NetHub and Executive listen
 /// on ports the system picks, so tests run side by side and beside a
 /// running Dunnock or Drongo.
@@ -229,5 +257,18 @@ mod tests {
         assert_eq!(&reply[0..6], &me);
         assert_eq!(parse_pup(&reply[14..]).unwrap().ptype, 0o221);
         assert!(matches!(status(&prefix), Some(Started::Running(_))));
+    }
+
+    #[test]
+    fn the_services_executive_runs_on_a_console_windows_pipe() {
+        let pipe = open_executive(test_prefix("exec"));
+        let mut shown = Vec::new();
+        let text = until(|| {
+            shown.extend(pipe.take_output());
+            let text = String::from_utf8_lossy(&shown).into_owned();
+            text.contains("Server Name:").then_some(text)
+        })
+        .expect("the Executive's herald");
+        assert!(text.contains("\r\n"), "lines end as a terminal expects: {text:?}");
     }
 }

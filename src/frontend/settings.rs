@@ -68,31 +68,27 @@ fn weekday(unix: i64) -> &'static str {
 mod layout_tests {
     use super::*;
 
+    /// Local network services are Drongo's, set up in its Services
+    /// Executive: the page holds the button that opens it and nothing of
+    /// the old per-machine tables.
     #[test]
-    fn populated_network_tables_fit_the_narrow_settings_page() {
-        use crate::localnet::{presets, services};
+    fn local_network_services_are_one_button_to_the_services_executive() {
         let ctx = egui::Context::default();
         style::install(&ctx);
         ctx.memory_mut(|m| m.set_everything_is_visible(true));
         for model in Model::ALL {
-            let mut cfg = Config { model, ..Default::default() };
-            let mut shares = Vec::new();
-            let mut boot = Vec::new();
-            for preset in presets::for_model(model) {
-                preset.add_volume_rows(&mut shares);
-                preset.add_to(model, &mut boot);
-            }
-            services::set_share_rows(&mut cfg.options, &shares);
-            services::set_boot_rows(&mut cfg.options, &boot);
-            services::set_accounts(&mut cfg.options, &[services::Account::default()]);
+            let cfg = Config { model, net_interface: NetInterface::Local, ..Default::default() };
             let mut settings = Settings::new("test".into(), &cfg, Page::Network, true, PathBuf::new());
-            let mut width = 0.;
-            ctx.run_ui(Default::default(), |ui| {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
                 ui.set_width(440.);
                 settings.local_services(ui);
-                width = ui.min_size().x;
-            }).textures_delta.clear();
-            assert!(width <= 441., "{model:?}: {width}");
+            });
+            output.textures_delta.clear();
+            let texts: Vec<String> = output.shapes.iter().filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            }).collect();
+            assert_eq!(texts, ["Drongo Services Executive", "Open Services Executive"], "{model:?}");
         }
     }
 
@@ -241,14 +237,8 @@ enum Pick {
     Trident(usize, Option<&'static str>),
     /// An 8010 Trident unit: choose a pack, or make one of the given type.
     DlionTrident(usize, Option<&'static str>),
-    BootFolder(&'static str),
-    PupFile(usize),
     Floppy,
     Eeprom,
-    /// A folder for a machine's Pup File server (the machine's option
-    /// prefix, e.g. "dorado"): for the share in that row of its table, or
-    /// a new share at the end (usize::MAX).
-    FtpDir(usize),
 }
 
 /// How the window was left this frame.
@@ -273,11 +263,9 @@ pub struct Settings {
     /// Where new disks are made (the machine's own `disks` folder).
     disk_dir: PathBuf,
     error: Option<String>,
-    /// The selected row of the Pup File server's table.
-    share_sel: Option<usize>,
-    /// The selected row of the boot file table.
-    boot_sel: Option<usize>,
-    account_sel: Option<usize>,
+    /// The Services Executive the user asked for (its prefix), for the
+    /// app to open in a console window.
+    pub open_executive: Option<PathBuf>,
     trident_unit: usize,
     /// The host's Ethernet adapters, listed when the pcap attachment is first shown.
     adapters: Option<Result<Vec<crate::host::net::pcap::Device>, String>>,
@@ -332,9 +320,7 @@ impl Settings {
             pick: None,
             disk_dir,
             error: None,
-            share_sel: None,
-            boot_sel: None,
-            account_sel: None,
+            open_executive: None,
             trident_unit: 0,
             adapters: None,
         }
@@ -476,19 +462,6 @@ impl Settings {
             Pick::Diablo1 => {
                 self.edit.options.insert("alto.disk1".into(), path.display().to_string());
             }
-            Pick::BootFolder(key) => {
-                self.edit.options.insert(key.into(), path.display().to_string());
-            }
-            Pick::PupFile(index) => {
-                let mut rows = crate::localnet::presets::boot_rows(&self.edit);
-                if let Some(row) = rows.get_mut(index) {
-                    let mut fields = row.split_whitespace();
-                    let kind = fields.next().unwrap_or("pup");
-                    let number = fields.next().unwrap_or("0");
-                    *row = format!("{kind} {number} {}", path.display());
-                    crate::localnet::services::set_boot_rows(&mut self.edit.options, &rows);
-                }
-            }
             Pick::RigidNew(kind) => match machine::new_disk(self.edit.model, kind, &path, self.edit.host_id) {
                 Ok(_) if machine::is_trident_disk_type(self.edit.model, kind) => {
                     // A Trident pack goes on the large-disk controller.
@@ -504,24 +477,6 @@ impl Settings {
             },
             Pick::Floppy => self.edit.floppy = Some(path),
             Pick::Eeprom => self.edit.eeprom = Some(path),
-            Pick::FtpDir(row) => {
-                use crate::localnet::{services, store::Share};
-                let mut rows = services::share_rows(&self.edit.options);
-                let dir = path.display().to_string();
-                match rows.get_mut(row) {
-                    Some(r) => {
-                        if r.name.trim().is_empty() {
-                            r.name = Share::default_name(&path);
-                        }
-                        r.dir = dir;
-                    }
-                    None => {
-                        rows.push(services::ShareRow { on: true, server: String::new(), name: Share::default_name(&path), dir });
-                        self.share_sel = Some(rows.len() - 1);
-                    }
-                }
-                services::set_share_rows(&mut self.edit.options, &rows);
-            }
         }
     }
 
@@ -536,20 +491,6 @@ impl Settings {
                 let name = new_disk_name(&self.disk_dir);
                 self.dialog = FileDialog::new().initial_directory(self.disk_dir.clone()).default_file_name(&name);
                 self.dialog.save_file();
-            }
-            Pick::BootFolder(_) => {
-                self.dialog = FileDialog::new().title("Pup boot files");
-                self.dialog.pick_directory();
-            }
-            Pick::FtpDir(row) => {
-                let rows = crate::localnet::services::share_rows(&self.edit.options);
-                let cur = rows.get(row).or(rows.last()).map(|r| PathBuf::from(&r.dir)).filter(|p| p.is_dir());
-                let mut d = FileDialog::new().title("Folder to Share");
-                if let Some(c) = cur {
-                    d = d.initial_directory(c);
-                }
-                self.dialog = d;
-                self.dialog.pick_directory();
             }
             _ => {
                 self.dialog = FileDialog::new();
@@ -1171,7 +1112,6 @@ impl Settings {
             }
         });
         if self.edit.net_interface == NetInterface::Local {
-            widgets::quiet(ui, crate::localnet::run::describe(&self.edit));
             self.local_services(ui);
         }
         if self.edit.model == Model::Alto {
@@ -1254,424 +1194,14 @@ impl Settings {
         }
     }
 
-    fn download_instructions(ui: &mut egui::Ui, model: Model, rows: &mut Vec<crate::localnet::services::ShareRow>) {
-        widgets::divider(ui, 6.);
-        ui.label("Downloads and volumes");
-        for preset in crate::localnet::presets::for_model(model) {
-            egui::CollapsingHeader::new(preset.label).id_salt(preset.id).show(ui, |ui| {
-                if let Some(command) = preset.mirror_command() {
-                    widgets::hint(ui, "Run in the folder containing parc-mirror.py and boot-presets.txt.");
-                    widgets::command(ui, &command);
-                } else {
-                    widgets::hint(ui, "Supply boot files from your own media.");
-                }
-                let folders = preset.volume_folders();
-                let media = preset.own_media().collect::<Vec<_>>();
-                egui::Grid::new(("volumes", preset.id)).spacing([12., 3.]).show(ui, |ui| {
-                    for title in ["Server", "Volume", "Folder"] {
-                        widgets::quiet(ui, title);
-                    }
-                    ui.end_row();
-                    for (server, volume, folder) in &folders {
-                        ui.label(*server);
-                        ui.label(*volume);
-                        ui.label(folder);
-                        ui.end_row();
-                    }
-                });
-                if ui.button("Add missing rows").clicked() {
-                    preset.add_volume_rows(rows);
-                }
-                widgets::hint(ui, "Then choose the folder for each row.");
-                if !media.is_empty() {
-                    widgets::hint(ui, &format!("Put {} in Boot, or select each <Boot> row under Boot server and click Choose file.", media.join(", ")));
-                }
-                if preset.cedar_install() {
-                    widgets::hint(ui, "Requires Pup FTP");
-                } else if preset.id == "1100-klamath" {
-                    widgets::hint(ui, "Requires Pup boot and Pup FTP");
-                }
-            });
-        }
-    }
-
-    /// The machine's local network services, shown when its Ethernet is
-    /// set to Local network services.  A real machine boots
-    /// the same way with or without them; they stand in for the boot, file
-    /// and name servers that were on the PARC and Xerox networks.
+    /// Local network services: the Drongo server on the machine's prefix,
+    /// set up in its Services Executive.
     fn local_services(&mut self, ui: &mut egui::Ui) {
-        use crate::localnet::services;
-        let caps = crate::localnet::capabilities(self.edit.model);
-        let ten = !matches!(self.edit.model, Model::Dolphin | Model::Dorado | Model::Alto);
-        let key = |k: &str| format!("localnet.{k}");
-        let flag = |o: &mut services::Options, ui: &mut egui::Ui, k: &str, label: &str| {
-            let mut v = services::flag(o, k);
-            if ui.checkbox(&mut v, label).changed() {
-                o.insert(key(k), v.to_string());
+        widgets::card(ui, "Drongo Services Executive", |ui| {
+            if ui.button("Open Services Executive").clicked() {
+                self.open_executive = Some(crate::localnet::run::prefix_for(&self.edit));
             }
-        };
-        let flag_default = |o: &mut services::Options, ui: &mut egui::Ui, k: &str, default: bool, label: &str| {
-            let mut v = services::flag_default(o, k, default);
-            if ui.checkbox(&mut v, label).changed() {
-                o.insert(key(k), v.to_string());
-            }
-        };
-
-        if caps.has_boot() {
-            widgets::card(ui, "Boot", |ui| {
-                let mut boot_on = services::boot_enabled(&self.edit.options);
-                if ui.checkbox(&mut boot_on, "Enable").changed() {
-                    self.edit.options.insert(key("boot_enabled"), boot_on.to_string());
-                    if boot_on && !services::flag(&self.edit.options, "pup_boot") && !services::flag(&self.edit.options, "xns_boot") {
-                        if caps.pup_boot && !caps.xns_boot {
-                            self.edit.options.insert(key("pup_boot"), "true".into());
-                        } else if caps.xns_boot && !caps.pup_boot {
-                            self.edit.options.insert(key("xns_boot"), "true".into());
-                        }
-                    }
-                }
-                if boot_on {
-                    ui.indent("boot_protocols", |ui| {
-                        if caps.pup_boot {
-                            flag(&mut self.edit.options, ui, "pup_boot", "Pup boot");
-                        }
-                        if caps.xns_boot {
-                            flag(&mut self.edit.options, ui, "xns_boot", "XNS boot");
-                        }
-                    });
-                    if !ten && services::flag(&self.edit.options, "pup_boot") {
-                        let key = match self.edit.model {
-                            Model::Dorado => "dorado.boot_dir",
-                            Model::Dolphin => "dolphin.boot_dir",
-                            _ => "alto.boot_dir",
-                        };
-                        match self.edit.option(key) {
-                            Some(dir) => {
-                                ui.add(egui::Label::new(dir).wrap());
-                            }
-                            None => {
-                                widgets::quiet(ui, "Boot folder: None (optional)");
-                            }
-                        }
-                        ui.horizontal(|ui| {
-                            if ui.button("Choose folder…").clicked() {
-                                self.open(Pick::BootFolder(key));
-                            }
-                            if ui.add_enabled(self.edit.option(key).is_some(), egui::Button::new("Clear folder")).clicked() {
-                                self.edit.options.remove(key);
-                            }
-                        });
-                    }
-                    let mut rows = crate::localnet::presets::boot_rows(&self.edit);
-                    let before = rows.clone();
-                    egui::ComboBox::from_id_salt("network_boot_presets")
-                        .selected_text("Network boot presets…")
-                        .show_ui(ui, |ui| {
-                            for preset in crate::localnet::presets::for_model(self.edit.model) {
-                                let help = match preset.mirror_command() {
-                                    Some(command) => format!("Add boot files and keep custom rows. See File service for volumes.\n{command}"),
-                                    None => "Supply your own files. See File service for the list.".to_owned(),
-                                };
-                                if ui.selectable_label(false, preset.label).on_hover_text(help).clicked() {
-                                    preset.add_to(self.edit.model, &mut rows);
-                                    self.edit.options.insert("localnet.boot_preset".into(), preset.id.into());
-                                    self.boot_sel = None;
-                                    ui.close();
-                                }
-                            }
-                        });
-                    let mut sel = self.boot_sel.filter(|&k| k < rows.len());
-                    widgets::list_well(ui, |ui| {
-                        if rows.is_empty() {
-                            widgets::quiet(ui, "No boot files.");
-                            return;
-                        }
-                        let field_width = (ui.available_width() - 95.).clamp(180., 460.);
-                        egui::Grid::new("bootfiles").min_col_width(0.).num_columns(3).spacing([6., 4.]).show(ui, |ui| {
-                            for (k, r) in rows.iter_mut().enumerate() {
-                                if ui.selectable_label(sel == Some(k), format!("{}", k + 1)).clicked() {
-                                    sel = Some(k);
-                                }
-                                let t = ui.add_sized([field_width, style::CONTROL], widgets::text_edit(r));
-                                if t.gained_focus() {
-                                    sel = Some(k);
-                                }
-                                let valid = crate::localnet::BootFile::parse(r).is_some_and(|b| {
-                                    if b.xns {
-                                        caps.xns_boot
-                                    } else {
-                                        caps.pup_boot && b.number <= u16::MAX as u64
-                                    }
-                                });
-                                if !valid {
-                                    ui.colored_label(ui.visuals().error_fg_color, "Invalid");
-                                } else {
-                                    ui.label("");
-                                }
-                                ui.end_row();
-                            }
-                        });
-                    });
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.;
-                        if ui.button(" + ").on_hover_text("Add a boot file").clicked() {
-                            rows.push(if caps.xns_boot { "xns 0 " } else { "pup 0 " }.into());
-                            sel = Some(rows.len() - 1);
-                        }
-                        if ui.add_enabled(sel.is_some(), egui::Button::new(" − ")).on_hover_text("Remove the selected boot file").clicked() {
-                            if let Some(k) = sel.take() {
-                                rows.remove(k);
-                            }
-                        }
-                        if ui.add_enabled(sel.is_some(), egui::Button::new("Choose file…")).clicked() {
-                            if let Some(index) = sel {
-                                self.open(Pick::PupFile(index));
-                            }
-                        }
-                    });
-                    if rows != before {
-                        services::set_boot_rows(&mut self.edit.options, &rows);
-                    }
-                    self.boot_sel = sel;
-                    if caps.xns_boot && caps.pup_boot {
-                        widgets::hint(
-                            ui,
-                            "Use xns HEX48 FILE (48-bit hex) or pup OCTAL FILE with a shared File server path or local file.",
-                        );
-                    } else if caps.xns_boot {
-                        widgets::hint(
-                            ui,
-                            "Use xns HEX48 FILE (48-bit hex) with a shared File server path or local file.",
-                        );
-                    } else {
-                        widgets::hint(ui, "Use pup OCTAL FILE with a shared File server path or local file.");
-                    }
-                }
-            });
-        }
-
-        if caps.has_file() {
-            let mut rows = services::share_rows(&self.edit.options);
-            let before = rows.clone();
-            let mut sel = self.share_sel.filter(|&k| k < rows.len());
-            let mut pick: Option<usize> = None;
-            widgets::card(ui, "File", |ui| {
-                let mut file_on = services::file_enabled(&self.edit.options);
-                if ui.checkbox(&mut file_on, "Enable").changed() {
-                    self.edit.options.insert(key("file_enabled"), file_on.to_string());
-                    if file_on && caps.pup_ftp && !services::flag(&self.edit.options, "file_server") {
-                        self.edit.options.insert(key("file_server"), "true".into());
-                    }
-                }
-                if file_on {
-                    ui.indent("file_protocols", |ui| {
-                        if caps.pup_ftp {
-                            flag(&mut self.edit.options, ui, "file_server", "Pup FTP");
-                        }
-                        if caps.xns_file {
-                            let mut off = false;
-                            ui.add_enabled(false, egui::Checkbox::new(&mut off, "XNS Filing (not implemented)"));
-                        }
-                    });
-                    if caps.pup_ftp {
-                        widgets::list_well(ui, |ui| {
-                            if rows.is_empty() {
-                                widgets::quiet(ui, "No volumes");
-                                return;
-                            }
-                            let dir_width = (ui.available_width() - 320.).clamp(60., 220.);
-                            egui::Grid::new("shares").min_col_width(0.).num_columns(6).spacing([6., 4.]).show(ui, |ui| {
-                                ui.label("");
-                                widgets::quiet(ui, "On").on_hover_text("Shared");
-                                widgets::quiet(ui, "Server");
-                                widgets::quiet(ui, "Volume");
-                                widgets::quiet(ui, "Folder");
-                                ui.end_row();
-                                for (k, r) in rows.iter_mut().enumerate() {
-                                    if ui.selectable_label(sel == Some(k), format!("{}", k + 1)).clicked() {
-                                        sel = Some(k);
-                                    }
-                                    ui.checkbox(&mut r.on, "");
-                                    let server = ui.add_sized([70., style::CONTROL], widgets::text_edit(&mut r.server).hint_text("Dunnock"));
-                                    let volume = ui.add_sized([84., style::CONTROL], widgets::text_edit(&mut r.name));
-                                    let d = ui.add_sized([dir_width, style::CONTROL], widgets::text_edit(&mut r.dir));
-                                    let c = ui.button("Choose…");
-                                    if c.clicked() {
-                                        pick = Some(k);
-                                    }
-                                    if server.gained_focus() || volume.gained_focus() || d.gained_focus() || c.clicked() {
-                                        sel = Some(k);
-                                    }
-                                    ui.end_row();
-                                }
-                            });
-                        });
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 2.;
-                            if ui.button(" + ").on_hover_text("Add volume").clicked() {
-                                pick = Some(usize::MAX);
-                            }
-                            if ui.add_enabled(sel.is_some(), egui::Button::new(" − ")).on_hover_text("Remove volume").clicked() {
-                                if let Some(k) = sel.take() {
-                                    rows.remove(k);
-                                }
-                            }
-                        });
-                        let keys: Vec<String> = rows.iter().map(|r| r.key().to_ascii_lowercase()).collect();
-                        for (k, n) in keys.iter().enumerate() {
-                            let r = &rows[k];
-                            if keys[..k].contains(n) {
-                                widgets::warning(ui, &format!("Two folders are shared as [{}]<{}>: only the first is reachable.", r.server.trim(), r.name.trim()));
-                            } else if r.name.contains(['<', '>', '*', '!', ';', ' ']) {
-                                widgets::warning(ui, &format!("<{}>: a volume name cannot hold < > * ! ; or spaces.", r.name.trim()));
-                            } else if r.server.contains(['[', ']', '<', '>', ' ', '#']) {
-                                widgets::warning(ui, &format!("[{}]: a server name cannot hold [ ] < > # or spaces.", r.server.trim()));
-                            }
-                        }
-                        widgets::hint(
-                            ui,
-                            "Sharing /some/path/ as [Cyan]<Test1> maps /some/path/folder/file.txt to [Cyan]<Test1>folder>file.txt.",
-                        );
-                        widgets::hint(ui, "Folders with MANIFEST.tsv are archive fetches and considered read-only.");
-                        Self::download_instructions(ui, self.edit.model, &mut rows);
-                    }
-                }
-            });
-            if rows != before {
-                services::set_share_rows(&mut self.edit.options, &rows);
-            }
-            self.share_sel = sel;
-            if let Some(row) = pick {
-                self.open(Pick::FtpDir(row));
-            }
-        }
-
-        if caps.has_time() {
-            widgets::card(ui, "Time", |ui| {
-                let mut time_on = services::time_enabled(&self.edit.options);
-                if ui.checkbox(&mut time_on, "Enable").changed() {
-                    self.edit.options.insert(key("time_enabled"), time_on.to_string());
-                }
-                if time_on {
-                    ui.indent("time_protocols", |ui| {
-                        if caps.pup_time {
-                            flag_default(&mut self.edit.options, ui, "pup_time", true, "Pup time");
-                        }
-                        if caps.xns_time {
-                            flag_default(&mut self.edit.options, ui, "xns_time", true, "XNS time");
-                        }
-                    });
-
-                    let offset_key = key("time_offset");
-                    let mut offset = self.edit.options.get(&offset_key).and_then(|v| ClockOffset::parse(v)).unwrap_or_default();
-                    ui.add_space(4.0);
-                    widgets::quiet(ui, "Time offset");
-                    if clock_offset_grid(ui, "service-time-offset", &mut offset) {
-                        if offset.is_zero() {
-                            self.edit.options.remove(&offset_key);
-                        } else {
-                            self.edit.options.insert(offset_key.clone(), offset.to_string());
-                        }
-                    }
-                    let serving = offset.apply(DateTime::now().unix_seconds());
-                    ui.horizontal(|ui| {
-                        ui.label(format!("Serves at {} {}", weekday(serving), DateTime::from_unix(serving)));
-                        if ui.add_enabled(!offset.is_zero(), egui::Button::new("Reset")).clicked() {
-                            self.edit.options.remove(&offset_key);
-                        }
-                    });
-                    ui.ctx().request_repaint_after(Duration::from_secs(1));
-                }
-            });
-        }
-
-        if caps.has_auth() {
-            widgets::card(ui, "Authentication", |ui| {
-                let mut auth_on = services::auth_enabled(&self.edit.options);
-                if ui.checkbox(&mut auth_on, "Enable").changed() {
-                    self.edit.options.insert(key("auth_enabled"), auth_on.to_string());
-                    if auth_on && caps.pup_grapevine && !services::flag(&self.edit.options, "grapevine") {
-                        self.edit.options.insert(key("grapevine"), "true".into());
-                    }
-                }
-                if auth_on {
-                    ui.indent("auth_protocols", |ui| {
-                        if caps.pup_grapevine {
-                            flag(&mut self.edit.options, ui, "grapevine", "Pup Grapevine");
-                        }
-                        if caps.xns_clearinghouse {
-                            let mut off = false;
-                            ui.add_enabled(false, egui::Checkbox::new(&mut off, "XNS Clearinghouse (not implemented)"));
-                        }
-                    });
-                    if caps.pup_grapevine {
-                        let mut rows = services::accounts(&self.edit.options);
-                        let before = rows.clone();
-                        let mut sel = self.account_sel.filter(|&k| k < rows.len());
-                        widgets::list_well(ui, |ui| {
-                            if rows.is_empty() {
-                                widgets::quiet(ui, "No accounts.");
-                                return;
-                            }
-                            let width = ((ui.available_width() - 85.) / 2.).clamp(90., 200.);
-                            egui::Grid::new("gv_accounts").min_col_width(0.).num_columns(4).spacing([6., 4.]).show(ui, |ui| {
-                                ui.label("");
-                                widgets::quiet(ui, "On");
-                                widgets::quiet(ui, "User");
-                                widgets::quiet(ui, "Password");
-                                ui.end_row();
-                                for (k, row) in rows.iter_mut().enumerate() {
-                                    let number = ui.selectable_label(sel == Some(k), (k + 1).to_string());
-                                    let enabled = ui.checkbox(&mut row.on, "");
-                                    let user = ui.add_sized([width, style::CONTROL], widgets::text_edit(&mut row.user).hint_text("CedarUser.pa"));
-                                    let password = ui.add_sized([width, style::CONTROL], widgets::text_edit(&mut row.password).password(true));
-                                    if number.clicked() || enabled.clicked() || user.gained_focus() || password.gained_focus() {
-                                        sel = Some(k);
-                                    }
-                                    ui.end_row();
-                                }
-                            });
-                        });
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 2.;
-                            if ui.button(" + ").on_hover_text("Add account").clicked() {
-                                sel = Some(rows.len());
-                                rows.push(services::Account { on: true, ..Default::default() });
-                            }
-                            if ui.add_enabled(sel.is_some(), egui::Button::new(" − ")).on_hover_text("Remove account").clicked() {
-                                if let Some(k) = sel.take() {
-                                    rows.remove(k);
-                                }
-                            }
-                        });
-                        let mut names = std::collections::HashSet::new();
-                        for row in rows.iter().filter(|r| r.on && !r.user.trim().is_empty()) {
-                            if !names.insert(row.user.trim().to_ascii_lowercase()) {
-                                widgets::warning(ui, &format!("{} appears twice. The first enabled account is used.", row.user.trim()));
-                            }
-                        }
-                        widgets::hint(ui, "Use full names (e.g. CedarUser.pa). Passwords are saved in plain text in the machine config.");
-                        if rows != before {
-                            services::set_accounts(&mut self.edit.options, &rows);
-                        }
-                        self.account_sel = sel;
-                    }
-                }
-            });
-        }
-
-        if ten && caps.has_pup() {
-            widgets::card(ui, "Name", |ui| {
-                widgets::form(ui, "names", |ui| {
-                    widgets::row(ui, "Workstation name", |ui| {
-                        let mut v = self.edit.options.get(&key("client_name")).cloned().unwrap_or_default();
-                        if ui.add(widgets::text_edit(&mut v).hint_text("Workstation")).changed() {
-                            self.edit.options.insert(key("client_name"), v);
-                        }
-                    });
-                });
-            });
-        }
+        });
     }
 
     /// The clock: host local time, host time shifted by a signed offset, or

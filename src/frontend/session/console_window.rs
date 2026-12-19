@@ -1,4 +1,5 @@
-//! The terminal window on a serial port set to `console`.
+//! The terminal window on a serial port set to `console`, or on a
+//! Drongo Services Executive.
 
 use crate::frontend::{menu, terminal};
 use crate::host::serial::ConsolePipe;
@@ -6,7 +7,7 @@ use eframe::egui;
 use std::sync::Arc;
 
 /// A terminal window on a serial port set to `console`.
-pub(super) struct ConsoleWindow {
+pub(crate) struct ConsoleWindow {
     pub port: &'static str,
     pipe: Arc<ConsolePipe>,
     terminal: terminal::Terminal,

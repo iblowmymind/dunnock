@@ -9,7 +9,6 @@ use std::time::Duration;
 #[derive(Clone, Copy)]
 enum Mode {
     Open,
-    Folder,
     Save,
 }
 
@@ -47,10 +46,6 @@ impl FileDialog {
         self.open(Mode::Open);
     }
 
-    pub fn pick_directory(&mut self) {
-        self.open(Mode::Folder);
-    }
-
     pub fn save_file(&mut self) {
         self.open(Mode::Save);
     }
@@ -74,14 +69,12 @@ impl FileDialog {
             use futures_lite::future::block_on;
             match mode {
                 Mode::Open => block_on(builder.open_single_file().spawn()),
-                Mode::Folder => block_on(builder.open_single_dir().spawn()),
                 Mode::Save => block_on(builder.save_single_file().spawn()),
             }
         };
         #[cfg(not(target_os = "macos"))]
         let choose = move || match mode {
             Mode::Open => builder.open_single_file().show(),
-            Mode::Folder => builder.open_single_dir().show(),
             Mode::Save => builder.save_single_file().show(),
         };
         match std::thread::Builder::new().spawn(choose) {
@@ -103,7 +96,6 @@ impl FileDialog {
         }
         match mode {
             Mode::Open => dialog.pick_file(),
-            Mode::Folder => dialog.pick_directory(),
             Mode::Save => dialog.save_file(),
         }
         self.fallback = Some(dialog);
@@ -145,7 +137,7 @@ mod tests {
 
     #[test]
     fn unavailable_native_backend_opens_embedded_picker() {
-        for mode in [Mode::Open, Mode::Folder, Mode::Save] {
+        for mode in [Mode::Open, Mode::Save] {
             let mut dialog = FileDialog::new();
             dialog.pending = Some((mode, std::thread::spawn(|| Err(native_dialog::Error::MissingDep))));
             let ctx = egui::Context::default();

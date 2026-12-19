@@ -157,6 +157,22 @@ impl ConsolePipe {
             q.extend(bytes);
         }
     }
+
+    /// The far end (the guest, or a program on the host) sends `data`
+    /// to the window.
+    pub fn show(&self, data: &[u8]) {
+        let mut out = self.to_host.lock().unwrap();
+        if out.len() < 1 << 20 {
+            out.extend_from_slice(data);
+        }
+    }
+
+    /// The far end takes what was typed (at most `max` bytes).
+    pub fn take_typed(&self, max: usize) -> Vec<u8> {
+        let mut q = self.to_guest.lock().unwrap();
+        let n = q.len().min(max);
+        q.drain(..n).collect()
+    }
 }
 
 /// Whether `spec` names a console link.
@@ -248,12 +264,7 @@ impl Link {
             Link::File(f) => drop(f.write_all(data)),
             Link::Printer(p) => p.write(data),
             Link::Laser(p) => p.write(data),
-            Link::Console(p) => {
-                let mut out = p.to_host.lock().unwrap();
-                if out.len() < 1 << 20 {
-                    out.extend_from_slice(data);
-                }
-            }
+            Link::Console(p) => p.show(data),
             Link::Tcp(socket) => socket.send(data),
         }
     }
@@ -262,10 +273,7 @@ impl Link {
     /// modem would print one; other links carry only the guest's bytes.
     pub fn note(&mut self, text: &str) {
         if let Link::Console(p) = self {
-            let mut out = p.to_host.lock().unwrap();
-            if out.len() < 1 << 20 {
-                out.extend_from_slice(format!("\r\n[{text}]\r\n").as_bytes());
-            }
+            p.show(format!("\r\n[{text}]\r\n").as_bytes());
         }
     }
 
@@ -302,11 +310,7 @@ impl Link {
                 p.poll();
                 p.take_replies(max)
             }
-            Link::Console(p) => {
-                let mut q = p.to_guest.lock().unwrap();
-                let n = q.len().min(max);
-                q.drain(..n).collect()
-            }
+            Link::Console(p) => p.take_typed(max),
             Link::Tcp(socket) => socket.receive(max),
         }
     }
