@@ -138,8 +138,8 @@ impl Model {
     /// Which serial ports the host can attach to.
     pub fn serial_ports(self) -> SerialPorts {
         match self {
-            Model::Dorado | Model::Dolphin => SerialPorts::None,
-            Model::Alto => SerialPorts::BitLine,
+            Model::Dorado => SerialPorts::None,
+            Model::Alto | Model::Dolphin => SerialPorts::BitLine,
             Model::Dandelion | Model::Daybreak | Model::Duke | Model::ViewBoard(_) => SerialPorts::PortAndPrinter,
         }
     }

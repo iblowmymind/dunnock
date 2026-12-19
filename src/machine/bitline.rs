@@ -120,6 +120,16 @@ impl BitLine {
         self.decode(now)
     }
 
+    #[cfg(test)]
+    pub fn tx_marking_for_test(&self) -> bool {
+        self.tx_level()
+    }
+
+    #[cfg(test)]
+    pub fn queue_rx_for_test(&mut self, bytes: &[u8]) {
+        self.rx_queue.extend(bytes);
+    }
+
     fn tx_level(&self) -> bool {
         self.tx_edges.back().map_or(self.tx_base, |&(_, l)| l)
     }

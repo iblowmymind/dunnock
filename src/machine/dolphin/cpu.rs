@@ -21,6 +21,7 @@
 //! * Control store reads and writes execute twice under CSOp (4.9).
 //! * Errors fault one instruction late, forcing task 15 to location 1 (4.6).
 
+use crate::machine::bitline::BitLine;
 use super::mem::{MapEntry, Storage};
 
 /// Machine cycle.  Dolphins were built with 40 MHz crystals (four clock
@@ -282,6 +283,12 @@ pub struct Cpu {
     pub printer_out: u16,
     pub printer_in: u16,
     pub rs232_in: u16,
+    /// The RS-232 line's host end (HM 3.9.3): NextBitToGo (rs232_out bit
+    /// 15) goes out at each timer Send, the line is latched into rs232_in
+    /// bit 8 at each Sample; 1 = mark on both.
+    pub rs232: BitLine,
+    /// Emulated time, for the RS-232 line (the owner keeps it current).
+    pub now_ns: u64,
     /// Parity register (PAR_* bits).
     pub parity: u8,
     pub fault: bool,
@@ -404,6 +411,8 @@ impl Cpu {
             printer_in: 0xffff,
             // An idle RS232 line is at mark (misc p13).
             rs232_in: 0x00ff,
+            rs232: BitLine::new(crate::host::serial::Link::None, 300),
+            now_ns: 0,
             parity: 0,
             fault: false,
             fault_delay: None,
@@ -1809,10 +1818,12 @@ impl Cpu {
         // with HWM Table 3.10.  The Sel mux feeds the PROM's TestBit from Carry
         // (states 0-3), the receive data line (4-7), the transmit clock (8-11)
         // or the receive clock (12-15).  No synchronous modem is attached, so
-        // both clocks read 0, and Send/Sample have nothing to drive.
+        // both clocks read 0.  Send puts NextBitToGo on the line; Sample
+        // latches the received data into R bit 8 (HM 3.9.3, 3.10).
+        let rd = self.rs232.rx(self.now_ns);
         let testbit = match state >> 2 {
             0 => self.timer_carry,
-            1 => self.rs232_in & 0x80 != 0,
+            1 => rd,
             _ => false,
         };
         let idx = (((!state & 0xf) as usize) << 4)
@@ -1823,6 +1834,12 @@ impl Cpu {
         let out = TIMER_PROM[idx];
         let nd = if out & 0o400 == 0 { data.wrapping_sub(1) } else { data };
         let ns = ((out >> 4) & 0xf) as u8;
+        if out & 0o10 != 0 {
+            self.rs232_in = (self.rs232_in & !0x80) | u16::from(rd) << 7;
+        }
+        if out & 0o4 != 0 {
+            self.rs232.set_tx(self.rs232_out & 1 != 0, self.now_ns);
+        }
         self.timer_carry = out & 1 != 0;
         if out & 2 != 0 {
             self.timer_wake = true;
@@ -1874,6 +1891,34 @@ fn rm_blk(r0: u8, k: u8) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fast asynchronous transmitter (HM 3.10, state 12): when its
+    /// count runs out the timer's Send puts NextBitToGo on the line.
+    #[test]
+    fn a_timer_send_puts_next_bit_to_go_on_the_rs232_line() {
+        let mut c = Cpu::new(Storage::new(&[]), vec![]);
+        c.rs232_out = 0; // NextBitToGo = 0: space (a start bit)
+        c.load_timer(0xc000 | 3 << 4, false);
+        assert!(c.rs232.tx_marking_for_test());
+        for _ in 0..16 * 8 {
+            c.timer_round();
+        }
+        assert!(!c.rs232.tx_marking_for_test(), "the start bit went out");
+    }
+
+    /// A fast asynchronous receiver samples in state 13: the line's level
+    /// is latched into R bit 8 (1 = mark).
+    #[test]
+    fn a_timer_sample_latches_the_received_data_into_r_bit_8() {
+        let mut c = Cpu::new(Storage::new(&[]), vec![]);
+        c.rs232.queue_rx_for_test(b"A");
+        c.load_timer(0xd000 | 1 << 4, false);
+        assert_ne!(c.rs232_in & 0x80, 0, "idle: mark");
+        for _ in 0..16 * 4 {
+            c.timer_round();
+        }
+        assert_eq!(c.rs232_in & 0x80, 0, "the start bit was sampled");
+    }
 
     #[test]
     fn alu_functions_match_table_3_5() {

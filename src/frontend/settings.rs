@@ -1107,7 +1107,7 @@ impl Settings {
             });
             widgets::hint(ui, "none, console, printer[:PAPER], 4045[:PAPER], listen:PORT, connect:HOST:PORT or file:PATH");
             if ports == SerialPorts::BitLine {
-                widgets::hint(ui, "The program times this line's bits itself: set Baud to the rate it uses (EIAStream's default is 300).");
+                widgets::hint(ui, "The program times this line's bits itself: set Baud to the rate it uses (the Alto's EIAStream defaults to 300).");
             }
             if d {
                 widgets::hint(ui, "For TTY Services operation (an 8000 server without a monitor), set Printer to console.");

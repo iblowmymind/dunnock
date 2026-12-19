@@ -431,6 +431,10 @@ impl Dolphin {
         ];
         let mut d = Dolphin::with_parts(rom, &vec![set.card_kwords; set.storage_boards], boards);
         d.cycle_ps = (4.0e6 / set.crystal_mhz).round() as u64;
+        d.cpu.rs232 = crate::machine::bitline::BitLine::new(
+            crate::host::serial::Link::open(&cfg.rs232).map_err(|e| io::Error::other(format!("Serial: {e}")))?,
+            cfg.line_baud,
+        );
         d.boot_keys = set.boot_keys;
         d.select_boot();
         Ok(d)
@@ -508,10 +512,12 @@ impl Dolphin {
 
     /// Execute one microinstruction and advance the controllers.
     pub fn step(&mut self) {
+        self.cpu.now_ns = self.now_ns;
         let c = self.cpu.step(&mut self.bus) as u64;
         self.now_ps += c * self.cycle_ps;
         self.now_ns = self.now_ps / 1000;
         self.bus.advance(self.now_ns);
+        self.cpu.rs232.poll(self.now_ns);
         if self.kb_boot != KbBoot::Done && self.now_ns >= self.kb_check_ns {
             self.kb_check_ns = self.now_ns + 1_000_000;
             self.kb_boot_step();
@@ -580,6 +586,9 @@ impl Machine for Dolphin {
     }
     fn insert_floppy(&mut self, _path: Option<&std::path::Path>) -> io::Result<()> {
         Ok(())
+    }
+    fn consoles(&self) -> Vec<(&'static str, std::sync::Arc<crate::host::serial::ConsolePipe>)> {
+        self.cpu.rs232.link().console().map(|p| ("RS-232 line", p)).into_iter().collect()
     }
     fn save(&mut self) -> Result<(), String> {
         let mut unsaved = crate::machine::Unsaved::default();
