@@ -126,6 +126,13 @@ pub fn take_jobs() -> Vec<Job> {
     std::mem::take(&mut *QUEUE.lock().unwrap())
 }
 
+/// The frontend is closing: no more print dialogs.  Jobs still waiting, and
+/// those the machines finish as they are shut down, go to the Desktop.
+pub fn close_interactive() {
+    set_interactive(false);
+    take_jobs().into_iter().for_each(submit);
+}
+
 /// The user's Desktop folder (XDG_DESKTOP_DIR on Linux), else the home folder.
 pub fn desktop_dir() -> PathBuf {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
@@ -176,4 +183,28 @@ pub fn temp_pdf(job: &Job) -> std::io::Result<PathBuf> {
     let p = unique_path(&std::env::temp_dir(), job);
     std::fs::write(&p, job.to_pdf())?;
     Ok(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A job queued for a print dialog that will never come (the window
+    /// is closing) used to be dropped.
+    #[test]
+    fn jobs_waiting_when_the_window_closes_are_saved() {
+        let dir = std::env::temp_dir().join(format!("dunnock-print-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("XDG_DESKTOP_DIR", &dir);
+        let job = |title: &str| Job { title: title.into(), paper: Paper::LETTER, pages: vec![Page::Text { lines: vec!["hi".into()], cpi: 10.0, lpi: 6.0 }] };
+        set_interactive(true);
+        submit(job("Queued"));
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+        close_interactive();
+        // A printer flushing as its machine is dropped, after the last frame.
+        submit(job("At shutdown"));
+        assert!(dir.join("Queued.pdf").is_file() && dir.join("At shutdown.pdf").is_file());
+        assert!(take_jobs().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

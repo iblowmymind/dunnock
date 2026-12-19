@@ -970,7 +970,7 @@ impl eframe::App for App {
                 let (id, cfg) = (self.sessions[i].id.clone(), self.sessions[i].cfg.clone());
                 if let Some(p) = self.library.profiles.iter_mut().find(|p| p.id == id) {
                     if let Some(st) = self.settings.as_mut().filter(|s| s.id == id) {
-                        st.sync_display(p.config.display, cfg.display);
+                        st.sync(&p.config, &cfg);
                     }
                     p.config = cfg;
                 }
@@ -1001,6 +1001,8 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Printers finish their last job as their machine shuts down.
+        crate::print::close_interactive();
         for mut s in std::mem::take(&mut self.sessions) {
             self.remember_window(&s);
             s.power_off();

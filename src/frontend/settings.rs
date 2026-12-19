@@ -135,6 +135,30 @@ mod layout_tests {
             assert_eq!(settings.edit.display.scale, 1.33);
         }
     }
+
+    /// Apply used to write back the media the form opened with, undoing
+    /// what the machine's window had loaded in the meantime.
+    #[test]
+    fn an_open_form_keeps_up_with_the_machine_window() {
+        let mut old = Config { model: Model::Alto, floppy: Some("a.imd".into()), ..Config::default() };
+        old.options.insert("alto.disk1".into(), "games.dsk".into());
+        let mut settings = Settings::new("test".into(), &old, Page::General, true, PathBuf::new());
+        settings.edit.name = "Edited".into();
+        settings.edit.display.linear = true;
+        let mut new = old.clone();
+        new.floppy = Some("b.imd".into());
+        new.hard_disk = Some("new.dsk".into());
+        new.floppy_write_protect = true;
+        new.display.status_bar = !old.display.status_bar;
+        new.options.remove("alto.disk1");
+        new.set_alternate_boot("BS");
+        settings.sync(&old, &new);
+        let edit = &settings.edit;
+        assert_eq!((edit.floppy.clone(), edit.hard_disk.clone()), (new.floppy.clone(), new.hard_disk.clone()));
+        assert!(edit.floppy_write_protect && edit.display.status_bar == new.display.status_bar);
+        assert_eq!(edit.options, new.options);
+        assert_eq!((edit.name.as_str(), edit.display.linear), ("Edited", true), "the form's own edits stay");
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -225,23 +249,38 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// Reflect menu actions without discarding unrelated edits in the open form.
-    pub(super) fn sync_display(&mut self, old: crate::config::DisplaySettings, new: crate::config::DisplaySettings) {
-        let edit = &mut self.edit.display;
-        if old.scale != new.scale {
-            edit.scale = new.scale;
+    /// Carry what the machine's window changed (`old` to `new`: its View
+    /// menu, the media and the alternate boot) into the open form, leaving
+    /// the form's other edits alone.  Without this, Apply would write back
+    /// the values the form opened with: eject the floppy just loaded, bring
+    /// back the previous rigid disk.
+    pub(super) fn sync(&mut self, old: &Config, new: &Config) {
+        let edit = &mut self.edit;
+        macro_rules! carry {
+            ($($field:tt)+) => {
+                if old.$($field)+ != new.$($field)+ {
+                    edit.$($field)+ = new.$($field)+.clone();
+                }
+            };
         }
-        if old.free_stretch != new.free_stretch {
-            edit.free_stretch = new.free_stretch;
-        }
-        if old.preserve_aspect_ratio != new.preserve_aspect_ratio {
-            edit.preserve_aspect_ratio = new.preserve_aspect_ratio;
-        }
-        if old.linear != new.linear {
-            edit.linear = new.linear;
-        }
-        if old.status_bar != new.status_bar {
-            edit.status_bar = new.status_bar;
+        carry!(display.scale);
+        carry!(display.free_stretch);
+        carry!(display.preserve_aspect_ratio);
+        carry!(display.linear);
+        carry!(display.status_bar);
+        carry!(floppy);
+        carry!(floppy_write_protect);
+        carry!(hard_disk);
+        carry!(trident_controller);
+        carry!(trident_disks);
+        carry!(daybreak.disk_auto);
+        carry!(boot);
+        for key in old.options.keys().chain(new.options.keys()) {
+            match (old.options.get(key), new.options.get(key)) {
+                (was, now) if was == now => {}
+                (_, Some(now)) => drop(edit.options.insert(key.clone(), now.clone())),
+                (_, None) => drop(edit.options.remove(key)),
+            }
         }
     }
 
