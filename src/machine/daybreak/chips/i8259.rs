@@ -6,8 +6,8 @@
 //! Even port (A0=0) is the command port, odd port (A0=1) the data port.
 //!
 //! Modelled as Doovke does: ICW1-4 initialisation, OCW1 (IMR), OCW2 specific
-//! and non-specific EOI, OCW3 IRR/ISR read select, fixed priority (IR0
-//! highest), auto-EOI from ICW4, and the INTA vector `base + line`.
+//! and non-specific EOI, OCW3 IRR/ISR read select, auto-EOI from ICW4, and
+//! the INTA vector `base + line`.
 //!
 //! Deliberate choices carried over from the reference:
 //! * `raise_irq` sets the IRR bit and `lower_irq` clears it regardless of the
@@ -15,12 +15,15 @@
 //!   itself.  [`I8259::set_irq_line`] packages that glue: in edge mode it
 //!   raises only on a rising edge, in level mode whenever the line is high,
 //!   and it always lowers on a low line.
-//! * Rotation commands (OCW2 R bit) are treated as their EOI half only, and
-//!   special-mask mode is ignored: priority is always fixed.
 //!
-//! Addition: OCW3 poll mode (P=1) is honoured -- the next command-port read
-//! returns `0x80 | line` and acknowledges that line, or 0x00 if nothing is
-//! pending.  Doovke latched the bit but never acted on it.
+//! Additions to the reference (which kept priority fixed at IR0 highest):
+//! * OCW3 poll mode (P=1): the next command-port read returns `0x80 | line`
+//!   and acknowledges that line, or 0x00 if nothing is pending.
+//! * Priority rotation: OCW2 set-priority, rotate on specific or
+//!   non-specific EOI, and rotate in auto-EOI mode move the lowest-priority
+//!   line (`lowest`); IR(lowest+1) is then the highest.
+//! * Special mask mode (OCW3 ESMM/SMM): a line in service blocks only
+//!   itself, so any other unmasked line can interrupt, higher or lower.
 
 #[derive(Clone, Debug)]
 pub struct I8259 {
@@ -37,6 +40,12 @@ pub struct I8259 {
     auto_eoi: bool,
     level_triggered: bool,
     poll: bool,
+    /// The lowest-priority line (7 after initialisation: IR0 highest).
+    lowest: u8,
+    /// Rotate in auto-EOI mode (OCW2 R=1 SL=0 EOI=0).
+    rotate_aeoi: bool,
+    /// Special mask mode (OCW3 ESMM SMM).
+    special_mask: bool,
     /// Last level seen by `set_irq_line`, for edge detection.
     line_state: u8,
 }
@@ -62,6 +71,9 @@ impl I8259 {
             auto_eoi: false,
             level_triggered: false,
             poll: false,
+            lowest: 7,
+            rotate_aeoi: false,
+            special_mask: false,
             line_state: 0,
         };
         p.reset();
@@ -81,6 +93,9 @@ impl I8259 {
         self.auto_eoi = false;
         self.level_triggered = false;
         self.poll = false;
+        self.lowest = 7;
+        self.rotate_aeoi = false;
+        self.special_mask = false;
         self.line_state = 0;
     }
 
@@ -117,6 +132,9 @@ impl I8259 {
             self.irr = 0;
             self.read_isr = false;
             self.poll = false;
+            self.lowest = 7;
+            self.rotate_aeoi = false;
+            self.special_mask = false;
             self.init_step = 1;
         } else if v & 0x08 != 0 {
             // OCW3.
@@ -124,15 +142,55 @@ impl I8259 {
                 self.read_isr = v & 0x01 != 0;
             }
             self.poll = v & 0x04 != 0;
-        } else if v & 0x20 != 0 {
-            // OCW2 with EOI.
             if v & 0x40 != 0 {
-                self.isr &= !(1 << (v & 7));
-            } else if self.isr != 0 {
-                // Non-specific: clear the highest-priority in-service bit.
-                self.isr &= self.isr - 1;
+                self.special_mask = v & 0x20 != 0;
             }
+        } else {
+            self.ocw2(v);
         }
+    }
+
+    /// OCW2: R, SL, EOI in bits 7-5, the line in bits 2-0.
+    fn ocw2(&mut self, v: u8) {
+        let line = v & 7;
+        match v >> 5 {
+            0b001 => {
+                if let Some(l) = self.highest_in_service() {
+                    self.isr &= !(1 << l);
+                }
+            }
+            0b011 => self.isr &= !(1 << line),
+            0b101 => {
+                if let Some(l) = self.highest_in_service() {
+                    self.isr &= !(1 << l);
+                    self.lowest = l;
+                }
+            }
+            0b111 => {
+                self.isr &= !(1 << line);
+                self.lowest = line;
+            }
+            0b110 => self.lowest = line,
+            0b100 => self.rotate_aeoi = true,
+            0b000 => self.rotate_aeoi = false,
+            _ => {}
+        }
+    }
+
+    /// `bits` in priority order: bit 0 is IR(lowest+1).
+    fn by_priority(&self, bits: u8) -> u8 {
+        bits.rotate_right(u32::from((self.lowest + 1) & 7))
+    }
+
+    /// The line at priority position `pos`.
+    fn line_at(&self, pos: u32) -> u8 {
+        ((pos as u8) + self.lowest + 1) & 7
+    }
+
+    /// The in-service line with the highest priority.
+    fn highest_in_service(&self) -> Option<u8> {
+        let pos = self.by_priority(self.isr).trailing_zeros();
+        (pos < 8).then(|| self.line_at(pos))
     }
 
     /// Data port write (A0=1): ICW2/3/4 during initialisation, else OCW1.
@@ -228,8 +286,13 @@ impl I8259 {
     /// The highest-priority unmasked request that outranks everything in
     /// service, if any. An empty mask has eight trailing zeros.
     pub fn has_pending(&self) -> Option<u8> {
-        let line = (self.irr & !self.imr).trailing_zeros();
-        (line < self.isr.trailing_zeros()).then_some(line as u8)
+        let requests = self.irr & !self.imr;
+        if self.special_mask {
+            let pos = self.by_priority(requests & !self.isr).trailing_zeros();
+            return (pos < 8).then(|| self.line_at(pos));
+        }
+        let pos = self.by_priority(requests).trailing_zeros();
+        (pos < self.by_priority(self.isr).trailing_zeros()).then(|| self.line_at(pos))
     }
 
     /// INTA: move `line` from requesting to in service (unless auto-EOI) and
@@ -239,6 +302,8 @@ impl I8259 {
         self.irr &= !bit;
         if !self.auto_eoi {
             self.isr |= bit;
+        } else if self.rotate_aeoi {
+            self.lowest = line & 7;
         }
         self.vector_base.wrapping_add(line & 7)
     }
@@ -419,5 +484,65 @@ mod tests {
         assert_eq!(p.isr(), 0x80);
         // Poll is one-shot.
         assert_eq!(p.read(false), 0x00, "back to reading IRR");
+    }
+
+    /// Rotation used to be only its EOI half: priority stayed IR0-first.
+    #[test]
+    fn rotation_commands_move_the_lowest_priority_line() {
+        let mut p = I8259::new();
+        init(&mut p, 0x40, 0x01);
+        p.write(false, 0xC0 | 4); // set priority: IR4 lowest, IR5 highest
+        p.raise_irq(2);
+        p.raise_irq(6);
+        assert_eq!(p.has_pending(), Some(6));
+        p.acknowledge(6);
+        assert_eq!(p.has_pending(), None, "IR2 ranks below IR6 now");
+        // Rotate on non-specific EOI: IR6 ends and becomes the lowest.
+        p.write(false, 0xA0);
+        assert_eq!(p.isr(), 0);
+        p.raise_irq(7);
+        assert_eq!(p.has_pending(), Some(7), "IR7 comes first after IR6");
+        p.acknowledge(7);
+        // Rotate on specific EOI for IR7: IR0 comes first.
+        p.write(false, 0xE7);
+        p.raise_irq(0);
+        assert_eq!(p.has_pending(), Some(0));
+    }
+
+    #[test]
+    fn rotate_in_auto_eoi_mode_puts_each_served_line_last() {
+        let mut p = I8259::new();
+        init(&mut p, 0x40, 0x03);
+        p.write(false, 0x80);
+        p.raise_irq(1);
+        p.acknowledge(1);
+        p.raise_irq(1);
+        p.raise_irq(3);
+        assert_eq!(p.has_pending(), Some(3), "IR1 went last");
+        p.acknowledge(3);
+        assert_eq!(p.has_pending(), Some(1));
+        p.write(false, 0x00);
+        p.acknowledge(1);
+        p.raise_irq(1);
+        p.raise_irq(3);
+        assert_eq!(p.has_pending(), Some(1), "rotation off: IR3 stays last");
+    }
+
+    #[test]
+    fn special_mask_mode_lets_lower_lines_past_one_in_service() {
+        let mut p = I8259::new();
+        init(&mut p, 0x40, 0x01);
+        p.raise_irq(2);
+        p.acknowledge(2);
+        p.raise_irq(5);
+        assert_eq!(p.has_pending(), None);
+        p.write(false, 0x68); // OCW3: set special mask
+        p.write(true, 0x04); // mask IR2, the one in service
+        assert_eq!(p.has_pending(), Some(5));
+        p.raise_irq(2);
+        p.write(true, 0x00);
+        assert_eq!(p.has_pending(), Some(5), "an in-service line blocks itself");
+        p.write(false, 0x48); // OCW3: reset special mask
+        assert_eq!(p.has_pending(), None);
     }
 }
