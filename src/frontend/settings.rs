@@ -98,10 +98,10 @@ mod layout_tests {
 
     /// The 8010's Raven was a checkbox on the System page, away from the
     /// ports, so it read as a duplicate of Printer = printer. It is now a
-    /// choice on the Connectivity page, beside the serial ports, that
+    /// choice in Connectivity > Serial ports, as the LSEP row, that
     /// leaves them alone.
     #[test]
-    fn the_8010_laser_printer_is_chosen_beside_the_serial_ports() {
+    fn the_8010_laser_printer_is_a_row_of_the_serial_ports() {
         let ctx = egui::Context::default();
         style::install(&ctx);
         ctx.memory_mut(|m| m.set_everything_is_visible(true));
@@ -124,7 +124,8 @@ mod layout_tests {
             }).collect::<Vec<_>>()
         };
         let network = texts(&mut settings, Page::Network);
-        assert!(network.iter().any(|t| t == "Laser printer"), "{network:?}");
+        assert!(network.iter().any(|t| t == "LSEP"), "{network:?}");
+        assert!(!network.iter().any(|t| t == "Laser printer"), "no card of its own: {network:?}");
         assert!(network.iter().any(|t| t == "Nothing attached"), "{network:?}");
         let system = texts(&mut settings, Page::System);
         assert!(!system.iter().any(|t| t.contains("Raven")), "{system:?}");
@@ -1194,6 +1195,16 @@ impl Settings {
                         }
                     });
                 }
+                if d {
+                    widgets::row(ui, "LSEP", |ui| {
+                        let label = |on: bool| if on { "Raven laser printer" } else { "Nothing attached" };
+                        egui::ComboBox::from_id_salt("lsep").width(240.0).selected_text(label(self.edit.print_server)).show_ui(ui, |ui| {
+                            for on in [false, true] {
+                                ui.selectable_value(&mut self.edit.print_server, on, label(on));
+                            }
+                        });
+                    });
+                }
                 if ports == SerialPorts::BitLine {
                     widgets::row(ui, "Baud", |ui| {
                         egui::ComboBox::from_id_salt("line_baud").selected_text(self.edit.line_baud.to_string()).show_ui(ui, |ui| {
@@ -1231,23 +1242,10 @@ impl Settings {
                 }
             }
             if d {
-                widgets::hint(ui, "For TTY Services operation (an 8000 server without a monitor), set Printer to console.");
+                widgets::hint(ui, "For TTY Services operation (an 8000 server without a monitor), set Printer to console. LSEP is the Options card's laser printer port, separate from Serial and Printer: the Raven's pages open in the print dialog.");
             }
         });
         if d {
-            widgets::card(ui, "Laser printer", |ui| {
-                widgets::form(ui, "lsep", |ui| {
-                    widgets::row(ui, "LSEP", |ui| {
-                        let label = |on: bool| if on { "Raven laser printer" } else { "Nothing attached" };
-                        egui::ComboBox::from_id_salt("lsep").width(240.0).selected_text(label(self.edit.print_server)).show_ui(ui, |ui| {
-                            for on in [false, true] {
-                                ui.selectable_value(&mut self.edit.print_server, on, label(on));
-                            }
-                        });
-                    });
-                });
-                widgets::hint(ui, "The Options card's printer port, separate from Serial and Printer above: the Raven is fed scan lines by the processor, not characters. Its pages open in the print dialog.");
-            });
             widgets::card(ui, "Monitor", |ui| {
                 ui.checkbox(&mut self.edit.headless, "Headless operation");
                 widgets::hint(ui, "Disables the monitor, useful for Services operation. Use a serial console on Printer.");
@@ -1953,35 +1951,6 @@ impl Settings {
             }
         }));
     }
-}
-
-/// Whether going from `a` to `b` needs a power cycle to take effect (the
-/// rest, speed and display, apply at once).
-pub fn needs_restart(a: &Config, b: &Config) -> bool {
-    a.model != b.model
-        || a.memory_kw != b.memory_kw
-        || a.host_id != b.host_id
-        || a.daybreak != b.daybreak
-        || a.eeprom != b.eeprom
-        || a.boot_rom != b.boot_rom
-        || a.net_interface != b.net_interface
-        || a.nethub_host != b.nethub_host
-        || a.nethub_port != b.nethub_port
-        || a.pcap_device != b.pcap_device
-        || a.rs232 != b.rs232
-        || a.dce != b.dce
-        || a.line_baud != b.line_baud
-        || a.tod_mode != b.tod_mode
-        || a.tod_offset != b.tod_offset
-        || a.tod_date_time != b.tod_date_time
-        || a.print_server != b.print_server
-        || a.control_store_kw != b.control_store_kw
-        || a.fast_disks != b.fast_disks
-        || a.installed_memory != b.installed_memory
-        || a.hard_disk != b.hard_disk
-        || a.trident_controller != b.trident_controller
-        || a.trident_disks != b.trident_disks
-        || a.options != b.options
 }
 
 /// The name a new disk is offered under, whatever its type: disk0.dsk, or

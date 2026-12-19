@@ -144,7 +144,7 @@ pub struct Disk {
     wake_ksec: bool,
     wake_kwd: bool,
     wdinit: bool,
-    fast: bool,
+    pub fast: bool,
     pub transfers: u64,
 }
 
@@ -497,7 +497,7 @@ impl Disk {
         }
     }
 
-    pub fn flush(&mut self, unsaved: &mut crate::machine::Unsaved) {
+    pub fn flush(&mut self, unsaved: &mut crate::machine::Failures) {
         self.store_track();
         // Save a two-drive dump as a pair, even if the guest only wrote one.
         if self.paired_dump && self.drives.iter().any(|d| d.dirty) {
@@ -559,7 +559,7 @@ mod tests {
         let mut disk = Disk::new(&cfg).unwrap();
         disk.drives[1].pack.as_mut().unwrap().pages[0][10] = 123;
         disk.drives[1].dirty = true;
-        let mut unsaved = crate::machine::Unsaved::default();
+        let mut unsaved = crate::machine::Failures::default();
         disk.flush(&mut unsaved);
         unsaved.finish().unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), source);

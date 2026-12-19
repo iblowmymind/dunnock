@@ -100,6 +100,11 @@ pub struct Ether3 {
 }
 
 impl Ether3 {
+    /// Plug the wire into `node` in place of the one it was on.
+    pub fn set_node(&mut self, node: Box<dyn Ether3Node>) {
+        self.node = node;
+    }
+
     pub fn new(host: u8, node: Box<dyn Ether3Node>) -> Ether3 {
         Ether3 {
             host,
@@ -283,6 +288,9 @@ impl Ether3 {
 impl Controller for Ether3 {
     fn units(&self) -> usize {
         2
+    }
+    fn as_ether3(&mut self) -> Option<&mut Ether3> {
+        Some(self)
     }
 
     fn id(&self, unit: usize) -> u16 {
@@ -483,6 +491,12 @@ pub fn machine_host(cfg: &crate::config::Config) -> u8 {
 /// adapter carrying it as ContrAlto does when the machine is attached to
 /// one, else the built-in Pup host (silent unless the local network
 /// services are chosen).  `dir` is the boot server's folder.
+/// The node on a machine's wire as `cfg` sets it, with the boot server's
+/// folder from option `dir_key` (`alto.boot_dir`, `dolphin.boot_dir`).
+pub fn node_from(cfg: &crate::config::Config, dir_key: &str) -> Box<dyn Ether3Node> {
+    node_for(cfg, cfg.option(dir_key).filter(|s| !s.is_empty()).map(Into::into).unwrap_or_default())
+}
+
 pub fn node_for(cfg: &crate::config::Config, dir: PathBuf) -> Box<dyn Ether3Node> {
     if cfg.net_interface == crate::config::NetInterface::Pcap {
         match crate::host::net::ether3::HostEther3::open(&cfg.pcap_device, machine_host(cfg)) {

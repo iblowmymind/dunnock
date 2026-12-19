@@ -274,12 +274,30 @@ pub trait Machine: Send {
     fn scanner(&self) -> Option<std::sync::Arc<crate::host::scan::Glass>> {
         None
     }
+    /// Take what `new` changes from `old` among the settings a running
+    /// machine takes at once (`Config::live_differs`): plug the host ends
+    /// of its serial lines, its Ethernet and its printers in again, and
+    /// set the disk speed cap. The guest sees a cable swapped, as on the
+    /// real machine. The error says what could not be plugged in.
+    fn reconnect(&mut self, old: &crate::config::Config, new: &crate::config::Config) -> Result<(), String>;
     /// Hard reset (power cycle) preserving loaded media.
     fn reset(&mut self);
     /// Keyboard bell / speaker tone currently sounding, in Hz.
     fn beeper(&self) -> Option<f64> {
         None
     }
+}
+
+/// Plug serial line `what`'s host end in again if its setting changed
+/// from `old` to `new`: the old end goes first, so a listening port can be
+/// listened on again. A setting that cannot be opened leaves the line
+/// unconnected, noted in `failures`.
+pub fn replug(failures: &mut Failures, what: &str, old: &str, new: &str, link: &mut crate::host::serial::Link) {
+    if old == new {
+        return;
+    }
+    *link = crate::host::serial::Link::None;
+    failures.check(what, crate::host::serial::Link::open(new).map(|l| *link = l));
 }
 
 /// Save what a machine whose emulation panicked had on its disks: the
@@ -296,15 +314,15 @@ pub fn shutdown_after_panic(mut m: Box<dyn Machine>) -> Result<(), String> {
     }
 }
 
-/// What a shutdown could not save, gathered as it goes: one failure does
-/// not stop the rest from being saved.
+/// What a save or a reconnect could not do, gathered as it goes: one
+/// failure does not stop the rest from being done.
 #[derive(Default)]
-pub struct Unsaved(Vec<String>);
+pub struct Failures(Vec<String>);
 
-impl Unsaved {
-    /// Note `saved`'s failure, if it is one, as "`what`: the error".
-    pub fn check<E: std::fmt::Display>(&mut self, what: &str, saved: Result<(), E>) {
-        if let Err(e) = saved {
+impl Failures {
+    /// Note `done`'s failure, if it is one, as "`what`: the error".
+    pub fn check<E: std::fmt::Display>(&mut self, what: &str, done: Result<(), E>) {
+        if let Err(e) = done {
             self.0.push(format!("{what}: {e}"));
         }
     }

@@ -9,6 +9,7 @@ enum Seen {
     Key(Key, bool),
     Button(MouseButton, bool),
     Saved,
+    Reconnected,
 }
 
 /// A machine that only keeps time and a record; `fail` makes its
@@ -61,6 +62,10 @@ impl Machine for Fake {
     }
     fn status(&self) -> String {
         String::new()
+    }
+    fn reconnect(&mut self, _: &Config, _: &Config) -> Result<(), String> {
+        self.seen.lock().push(Seen::Reconnected);
+        Ok(())
     }
     fn reset(&mut self) {}
 }
@@ -442,6 +447,24 @@ fn runner_progresses_during_a_frame_and_parks_on_pause() {
         std::thread::yield_now();
     }
     session.power_off().unwrap();
+}
+
+/// Every Settings change but speed and display waited for a reset. The
+/// host ends of the lines (serial, Ethernet, printers) now go to the
+/// running machine at once; what it is built with still waits.
+#[test]
+fn serial_changes_reach_the_running_machine_and_hardware_waits_for_a_reset() {
+    let (mut session, seen) = fake_session("live-settings", false);
+    session.made_with = session.cfg.clone();
+    let serial = Config { rs232: "console".into(), ..session.cfg.clone() };
+    assert!(!session.apply_settings(serial.clone()), "no reset needed");
+    assert_eq!(*seen.lock(), [Seen::Reconnected]);
+    assert_eq!(session.made_with.rs232, "console");
+    let memory = Config { memory_kw: serial.memory_kw + 128, ..serial };
+    assert!(session.apply_settings(memory), "memory needs a reset");
+    assert_eq!(*seen.lock(), [Seen::Reconnected], "nothing to plug in");
+    assert!(session.message.as_ref().is_some_and(|(m, _)| m.contains("reset")));
+    session.power_off_unsaved();
 }
 
 /// The manager's machine card showed only "Running": the maintenance

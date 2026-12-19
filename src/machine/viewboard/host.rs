@@ -433,6 +433,20 @@ pub struct Host {
 }
 
 impl Host {
+    /// Plug the host ends of the printer, serial and Ethernet lines in
+    /// again where `new` changes them from `old`. A serial port the board
+    /// was not told of at its start stays away until the next reset.
+    pub fn replug(&mut self, failures: &mut crate::machine::Failures, old: &crate::config::Config, new: &crate::config::Config) {
+        crate::machine::replug(failures, "Printer", &old.dce, &new.dce, &mut self.printer);
+        if let Some(s) = self.serial.as_mut() {
+            crate::machine::replug(failures, "Serial", &old.rs232, &new.rs232, &mut s.link);
+        }
+        if old.network_differs(new) {
+            self.link = Box::new(crate::host::net::NullLink);
+            self.link = crate::host::net::link_for(new, self.cfg.id);
+        }
+    }
+
     pub fn new(cfg: HostConfig, now: u64, tod: i64, link: Box<dyn crate::host::net::PacketLink>, printer: crate::host::serial::Link, serial: Option<crate::host::serial::Link>) -> Host {
         let (w, h) = cfg.display.size();
         let station = cfg.id;

@@ -23,7 +23,7 @@ use crate::config::Config;
 use crate::cpu::i8085::I8085;
 use crate::cpu::Bus8085;
 use crate::input::{Key, MouseButton};
-use crate::machine::{Machine, Unsaved};
+use crate::machine::{Machine, Failures};
 use crate::host::media::floppy::FloppyImage;
 use crate::video::Framebuffer;
 use cp::DlionCp;
@@ -545,7 +545,7 @@ impl Machine for Dandelion {
     }
 
     fn save(&mut self) -> Result<(), String> {
-        let mut unsaved = Unsaved::default();
+        let mut unsaved = Failures::default();
         // The tracks that changed, in place: this is called as the machine runs.
         unsaved.check("rigid disk", self.dev.disk.drive.flush());
         unsaved.check("Trident disk", self.dev.trident.as_mut().map_or(Ok(()), |t| t.save()));
@@ -580,6 +580,29 @@ impl Machine for Dandelion {
         let rs232 = self.dev.rs232.as_ref().map(|o| &o.link);
         let ports = [("Printer port (TTY)", Some(&self.dev.printer)), ("RS232C port", rs232)];
         ports.into_iter().filter_map(|(name, l)| l.and_then(|l| l.console()).map(|p| (name, p))).collect()
+    }
+
+    fn reconnect(&mut self, old: &crate::config::Config, new: &crate::config::Config) -> Result<(), String> {
+        use crate::host::serial::Link;
+        let mut failures = Failures::default();
+        crate::machine::replug(&mut failures, "Printer", &old.dce, &new.dce, &mut self.dev.printer);
+        match self.dev.rs232.as_mut() {
+            Some(o) => crate::machine::replug(&mut failures, "Serial", &old.rs232, &new.rs232, &mut o.link),
+            // The Options card is fitted with its first connected line.
+            None => {
+                let mut link = Link::None;
+                crate::machine::replug(&mut failures, "Serial", &old.rs232, &new.rs232, &mut link);
+                if !matches!(link, Link::None) {
+                    self.dev.rs232 = Some(rs232::Rs232Option::new(link));
+                }
+            }
+        }
+        self.dev.lsep.set_printer(new.print_server, self.now_ns());
+        if old.network_differs(new) {
+            self.dev.eth.link = Box::new(crate::host::net::NullLink);
+            self.dev.eth.link = crate::host::net::link_for(new, new.host_mac());
+        }
+        failures.finish()
     }
 
     fn reset(&mut self) {
@@ -638,5 +661,30 @@ mod tests {
         cfg.trident_disks[1] = Some(dir.join("q.rd"));
         assert!(Dandelion::new(&cfg).err().unwrap().to_string().contains("Trident unit 1"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Serial port settings took effect only at the next reset. A running
+    /// 8010 now takes its lines and its Raven at once: a console comes
+    /// with its port, the Options card is fitted with its first line.
+    #[test]
+    fn a_running_8010_takes_its_serial_lines_and_raven_at_once() {
+        let old = Config { model: crate::machine::Model::Dandelion, ..Config::default() };
+        let mut m = Dandelion::new(&old).unwrap();
+        assert!(m.consoles().is_empty() && m.dev.rs232.is_none() && m.dev.lsep.raven.is_none());
+        let new = Config { dce: "console".into(), rs232: "console".into(), print_server: true, ..old.clone() };
+        m.reconnect(&old, &new).unwrap();
+        let ports: Vec<_> = m.consoles().into_iter().map(|(name, _)| name).collect();
+        assert_eq!(ports, ["Printer port (TTY)", "RS232C port"]);
+        assert!(m.dev.lsep.raven.is_some() && m.dev.lsep.uart.dsr, "the Raven answers");
+        // Unchanged lines keep their ends (a console keeps its window).
+        let pipe = m.consoles()[0].1.clone();
+        let later = Config { rs232: "none".into(), ..new.clone() };
+        m.reconnect(&new, &later).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&m.consoles()[0].1, &pipe));
+        assert_eq!(m.consoles().len(), 1);
+        // A line that cannot be opened is left unconnected and said so.
+        let bad = Config { dce: "listen:notaport".into(), print_server: false, ..later.clone() };
+        assert!(m.reconnect(&later, &bad).unwrap_err().starts_with("Printer:"));
+        assert!(m.consoles().is_empty() && m.dev.lsep.raven.is_none());
     }
 }

@@ -153,7 +153,8 @@ struct HostConfigTemplate {
 }
 
 impl ViewBoard {
-    pub fn new(variant: Variant, cfg: &Config) -> io::Result<ViewBoard> {
+    /// What the host software is started with at each reset.
+    fn template(variant: Variant, cfg: &Config) -> HostConfigTemplate {
         let id = cfg.host_mac();
         let boot = match cfg.boot {
             BootDevice::Floppy | BootDevice::FloppyDiagnostics => Boot::Floppy,
@@ -161,7 +162,7 @@ impl ViewBoard {
             _ => Boot::Disk,
         };
         let rs232 = cfg.rs232.trim();
-        let hcfg = HostConfigTemplate {
+        HostConfigTemplate {
             display: display_for(variant, cfg),
             boot,
             id,
@@ -172,7 +173,12 @@ impl ViewBoard {
             dce: cfg.dce.clone(),
             rs232: (!rs232.is_empty() && !rs232.eq_ignore_ascii_case("none")).then(|| rs232.to_string()),
             pc_drives: bft::Drives::from_options(|k| cfg.option(k).map(str::to_string)),
-        };
+        }
+    }
+
+    pub fn new(variant: Variant, cfg: &Config) -> io::Result<ViewBoard> {
+        let id = cfg.host_mac();
+        let hcfg = Self::template(variant, cfg);
         let mut m = ViewBoard {
             variant,
             board: Board::new(variant.bus(), id),
@@ -425,6 +431,15 @@ impl crate::machine::Machine for ViewBoard {
             _ => self.host.message.clone(),
         };
         format!("{}: {s}", self.variant.name())
+    }
+
+    fn reconnect(&mut self, old: &Config, new: &Config) -> Result<(), String> {
+        let mut failures = crate::machine::Failures::default();
+        self.host.replug(&mut failures, old, new);
+        // What the host software tells the board is fitted follows at the
+        // next reset.
+        self.hcfg = Self::template(self.variant, new);
+        failures.finish()
     }
 
     fn reset(&mut self) {

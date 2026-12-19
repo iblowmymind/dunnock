@@ -29,7 +29,6 @@
 //! silent.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
 
 use super::cpu::CYCLE_NS;
 use crate::config::Config;
@@ -118,14 +117,20 @@ pub struct Ether {
 
 impl Ether {
     pub fn new(cfg: &Config) -> Ether {
-        let dir = cfg
-            .options
-            .get("alto.boot_dir")
-            .map(PathBuf::from)
-            .unwrap_or_default();
         // 0 is broadcast, 1 the built-in server, 377 unusable.
         let host = crate::machine::dolphin::ether3::machine_host(cfg);
-        Ether::with_node(host, crate::machine::dolphin::ether3::node_for(cfg, dir))
+        Ether::with_node(host, Self::node(cfg))
+    }
+
+    /// The node on the standard board's wire as `cfg` sets it.
+    pub fn node(cfg: &Config) -> Box<dyn Ether3Node> {
+        crate::machine::dolphin::ether3::node_from(cfg, "alto.boot_dir")
+    }
+
+    /// Plug the wire into `node` in place of the one it was on.
+    pub fn set_node(&mut self, node: Box<dyn Ether3Node>) {
+        self.node = node;
+        self.node_next = self.node.next_event();
     }
 
     /// An extra board: its wire goes to the host adapter `adapter` names,

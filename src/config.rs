@@ -379,6 +379,27 @@ fn resolve_rom_dir(exe: Option<&Path>, source_root: Option<&Path>) -> PathBuf {
 
 /// Parse a 48-bit host ID written as 12 hex digits, optionally separated by
 /// colons, dashes or spaces (`00:00:aa:01:23:45`, `0000aa012345`).
+/// What a running machine takes at once among `options`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveOption {
+    /// Sets up the Ethernet (see `Config::network_differs`).
+    Network,
+    /// The Alto's UTILOUT printer.
+    UtilOut,
+}
+
+/// Whether option `key` applies while the machine runs, and how; None for
+/// those read as it starts.
+pub fn live_option(key: &str) -> Option<LiveOption> {
+    if key.starts_with("localnet.") || key.ends_with(".boot_dir") {
+        Some(LiveOption::Network)
+    } else if key == "alto.utilout" {
+        Some(LiveOption::UtilOut)
+    } else {
+        None
+    }
+}
+
 pub fn parse_host_id(s: &str) -> Option<u64> {
     let hex: String = s.trim().trim_start_matches("0x").chars().filter(|c| !matches!(c, ':' | '-' | ' ' | '.')).collect();
     if hex.is_empty() || hex.len() > 12 {
@@ -875,6 +896,78 @@ impl Config {
         boots.iter().find(|b| b.key == key).or(boots.first()).map(|b| b.label)
     }
 
+    /// The options that set up the machine's Ethernet: the local network
+    /// services (`localnet.*`) and the boot server folders (`*.boot_dir`).
+    fn network_options(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.options.iter().filter(|(k, _)| live_option(k) == Some(LiveOption::Network))
+    }
+
+    /// Whether the machine's Ethernet is attached differently in `other`:
+    /// another interface, hub or adapter, or other local services.
+    pub fn network_differs(&self, other: &Config) -> bool {
+        self.net_interface != other.net_interface
+            || self.nethub_host != other.nethub_host
+            || self.nethub_port != other.nethub_port
+            || self.pcap_device != other.pcap_device
+            || !self.network_options().eq(other.network_options())
+    }
+
+    /// Whether `other` changes what a running machine takes at once
+    /// (`Machine::reconnect`): the host ends of its serial lines, its
+    /// Ethernet and its printers, and the disk speed cap.
+    pub fn live_differs(&self, other: &Config) -> bool {
+        self.rs232 != other.rs232
+            || self.dce != other.dce
+            || self.line_baud != other.line_baud
+            || self.print_server != other.print_server
+            || self.fast_disks != other.fast_disks
+            || self.network_differs(other)
+            || self.option("alto.utilout") != other.option("alto.utilout")
+    }
+
+    /// This configuration with what a running machine takes at once
+    /// (`live_differs`) taken from `other`.
+    pub fn with_live_from(&self, other: &Config) -> Config {
+        let mut options = self.options.clone();
+        options.retain(|k, _| live_option(k).is_none());
+        options.extend(other.options.iter().filter(|(k, _)| live_option(k).is_some()).map(|(k, v)| (k.clone(), v.clone())));
+        Config {
+            rs232: other.rs232.clone(),
+            dce: other.dce.clone(),
+            line_baud: other.line_baud,
+            print_server: other.print_server,
+            fast_disks: other.fast_disks,
+            net_interface: other.net_interface,
+            nethub_host: other.nethub_host.clone(),
+            nethub_port: other.nethub_port,
+            pcap_device: other.pcap_device.clone(),
+            options,
+            ..self.clone()
+        }
+    }
+
+    /// Whether `other` changes what the machine is built with or reads
+    /// as it starts, which takes effect at the next reset.
+    pub fn restart_differs(&self, other: &Config) -> bool {
+        let at_start = |c: &Config| c.options.iter().filter(|(k, _)| live_option(k).is_none()).map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>();
+        self.model != other.model
+            || self.memory_kw != other.memory_kw
+            || self.host_id != other.host_id
+            || self.daybreak != other.daybreak
+            || self.eeprom != other.eeprom
+            || self.boot_rom != other.boot_rom
+            // The guest reads the clock as it boots and keeps its own time.
+            || self.tod_mode != other.tod_mode
+            || self.tod_offset != other.tod_offset
+            || self.tod_date_time != other.tod_date_time
+            || self.control_store_kw != other.control_store_kw
+            || self.installed_memory != other.installed_memory
+            || self.hard_disk != other.hard_disk
+            || self.trident_controller != other.trident_controller
+            || self.trident_disks != other.trident_disks
+            || at_start(self) != at_start(other)
+    }
+
     /// The network attachment as `crate::host::net::open_link` takes it.
     pub fn network_spec(&self) -> String {
         match self.net_interface {
@@ -889,6 +982,31 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The split between what a running machine takes and what waits for
+    /// a reset: each setting is on exactly one side.
+    #[test]
+    fn lines_and_services_apply_live_and_the_machine_s_build_waits() {
+        let base = Config::default();
+        let mut live = base.clone();
+        live.rs232 = "listen:2300".into();
+        live.dce = "console".into();
+        live.print_server = true;
+        live.fast_disks = true;
+        live.net_interface = NetInterface::Local;
+        live.options.insert("localnet.pup_boot".into(), "true".into());
+        live.options.insert("alto.utilout".into(), "hytype".into());
+        assert!(base.live_differs(&live) && !base.restart_differs(&live));
+        let mut built = base.clone();
+        built.memory_kw += 128;
+        built.options.insert("alto.memory_switch".into(), "alternate".into());
+        assert!(base.restart_differs(&built) && !base.live_differs(&built));
+        // The running machine's configuration takes only the live part.
+        let both = Config { memory_kw: built.memory_kw, ..live.clone() };
+        let taken = base.with_live_from(&both);
+        assert!(!taken.live_differs(&both) && !taken.restart_differs(&base));
+        assert_eq!(taken.option("localnet.pup_boot"), Some("true"));
+    }
 
     /// Every model's configuration reads back as it was written, and a
     /// line end in a value (pasted into a name) cannot start a setting

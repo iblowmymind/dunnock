@@ -50,19 +50,30 @@ pub struct BitLine {
 
 impl BitLine {
     pub fn new(link: Link, baud: u32) -> BitLine {
-        BitLine {
+        let mut line = BitLine {
             link,
-            bit_ns: 1_000_000_000 / u64::from(baud.max(1)),
+            bit_ns: 0,
             tx_base: true,
             tx_edges: VecDeque::new(),
             rx: Rx::Idle,
             rx_queue: VecDeque::new(),
             next_poll: 0,
-        }
+        };
+        line.set_baud(baud);
+        line
     }
 
     pub fn link(&self) -> &Link {
         &self.link
+    }
+
+    pub fn link_mut(&mut self) -> &mut Link {
+        &mut self.link
+    }
+
+    /// The rate the guest times the line's bits at.
+    pub fn set_baud(&mut self, baud: u32) {
+        self.bit_ns = 1_000_000_000 / u64::from(baud.max(1));
     }
 
     /// The guest set its output to `marking` (true = 1 = idle) at `now`.

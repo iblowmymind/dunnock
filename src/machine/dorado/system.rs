@@ -325,6 +325,10 @@ impl Machine for Dorado {
     fn refresh_display(&mut self) {
         super::devices::copy_framebuffer(&mut self.cpu, &mut self.fb);
     }
+    fn reconnect(&mut self, old: &crate::config::Config, new: &crate::config::Config) -> Result<(), String> {
+        super::devices::reconnect(&mut self.cpu, old, new);
+        Ok(())
+    }
     fn key(&mut self, key: Key, down: bool) {
         if key == super::display::BOOT_KEY {
             self.boot_button(down);

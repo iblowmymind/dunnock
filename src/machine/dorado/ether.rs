@@ -292,6 +292,11 @@ impl Ether {
         Ether::new(host, Box::new(s))
     }
 
+    /// Plug the wire into `node` in place of the one it was on.
+    pub fn set_node(&mut self, node: Box<dyn Ether3Node>) {
+        self.node = node;
+    }
+
     pub fn host(&self) -> u8 {
         self.host
     }

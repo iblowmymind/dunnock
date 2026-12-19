@@ -218,9 +218,10 @@ pub struct Session {
     core: Arc<FairMutex<Core>>,
     /// The machine's hold on its disk images, against other machines.
     locks: ImageLocks,
-    /// The packs the running machine was made with.  `cfg` may since have
-    /// been given others in Settings, to take effect at the next reset.
-    packs: Vec<PathBuf>,
+    /// The configuration the running machine was made with, and has taken
+    /// since (`Config::live_differs`). `cfg` may since have been given
+    /// other packs, memory and so on in Settings, for the next reset.
+    made_with: Config,
     runner: Option<std::thread::JoinHandle<()>>,
     message: Option<(String, Instant)>,
     phosphor: Vec<f32>,
@@ -290,7 +291,7 @@ impl Session {
             pixels: Vec::new(),
             core,
             locks: ImageLocks::default(),
-            packs: Vec::new(),
+            made_with: Config::default(),
             runner,
             message: None,
             phosphor: Vec::new(),
@@ -368,7 +369,7 @@ impl Session {
         self.core.lock().machine = None;
         // The old machine's images are free again; take the new one's.
         self.locks = ImageLocks::default();
-        self.packs = self.cfg.packs();
+        self.made_with = self.cfg.clone();
         let created = ImageLocks::acquire(self.cfg.images()).and_then(|locks| {
             self.locks = locks;
             // A machine that panics while being put together (a disk image
@@ -477,7 +478,10 @@ impl Session {
     /// New settings from the Settings window: what can change now does;
     /// the rest waits for a reset. Returns whether a reset is needed.
     pub fn apply_settings(&mut self, cfg: Config) -> bool {
-        let restart = super::settings::needs_restart(&self.cfg, &cfg);
+        let restart = self.made_with.restart_differs(&cfg);
+        if self.made_with.live_differs(&cfg) {
+            self.reconnect(&cfg);
+        }
         let floppy_changed = cfg.floppy != self.cfg.floppy;
         if self.cfg.throttle != cfg.throttle {
             let mut g = self.core.lock();
@@ -502,10 +506,30 @@ impl Session {
         restart
     }
 
+    /// Plug in what `cfg` changes among the settings a running machine
+    /// takes at once; a console window comes or goes with its port.
+    fn reconnect(&mut self, cfg: &Config) {
+        let live = self.made_with.with_live_from(cfg);
+        let done = self.core.lock().machine.as_mut().map(|m| (m.reconnect(&self.made_with, &live), m.consoles()));
+        let Some((plugged, consoles)) = done else { return };
+        self.made_with = live;
+        if let Err(e) = plugged {
+            self.note(format!("Not connected: {e}"));
+        }
+        let mut old = std::mem::take(&mut self.consoles);
+        self.consoles = consoles
+            .into_iter()
+            .map(|(port, pipe)| match old.iter().position(|c| c.port == port && c.same_pipe(&pipe)) {
+                Some(i) => old.swap_remove(i),
+                None => ConsoleWindow::new(port, pipe),
+            })
+            .collect();
+    }
+
     /// Put `floppy` in the drive (None ejects), unless another running
     /// machine has that image; the configuration follows the drive.
     fn set_floppy(&mut self, floppy: Option<PathBuf>) -> Result<(), String> {
-        let with = |floppy: &Option<PathBuf>| self.packs.iter().chain(floppy).cloned().collect::<Vec<_>>();
+        let with = |floppy: &Option<PathBuf>| self.made_with.packs().iter().chain(floppy).cloned().collect::<Vec<_>>();
         let (wanted, current) = (with(&floppy), with(&self.cfg.floppy));
         // A lock is per holder, so the old hold goes before the new one is
         // taken, and comes back if the new one is refused.
@@ -537,7 +561,7 @@ impl Session {
         self.note(format!("The floppy's changes are saved as {}", file_name(&file)));
         self.cfg.floppy = Some(file);
         self.locks = ImageLocks::default();
-        self.locks = ImageLocks::acquire(self.packs.iter().chain(&self.cfg.floppy).cloned()).unwrap_or_default();
+        self.locks = ImageLocks::acquire(self.made_with.packs().iter().chain(&self.cfg.floppy).cloned()).unwrap_or_default();
         self.save_config();
     }
 

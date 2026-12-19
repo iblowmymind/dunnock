@@ -529,7 +529,7 @@ impl EditItem {
 
     /// The event that performs the command in the focused widget: the
     /// clipboard's own events, or the command's key as the platform sends
-    /// it. Paste has none: the window is asked for the clipboard instead.
+    /// it. Paste has none: `queue_edit` reads the clipboard for it.
     fn event(&self) -> Option<egui::Event> {
         let command = if cfg!(target_os = "macos") { egui::Modifiers::MAC_CMD } else { egui::Modifiers::CTRL };
         match self.action {
@@ -569,15 +569,32 @@ fn refocus_id(viewport: egui::ViewportId) -> egui::Id {
     egui::Id::unique(("dunnock-edit-refocus", viewport))
 }
 
-/// Queue an Edit command for `viewport`'s next frame.
+/// Queue an Edit command for `viewport`'s next frame. Paste reads the
+/// clipboard here: eframe answers `RequestPaste` only in the root viewport,
+/// so in Settings, a machine's window or a console it did nothing (and on
+/// macOS, where ⌘V is the native menu's, the key did nothing either).
 fn queue_edit(ctx: &egui::Context, viewport: egui::ViewportId, item: &EditItem) {
-    match item.event() {
+    let event = item.event().or_else(|| clipboard_text().map(|text| egui::Event::Paste(text.replace("\r\n", "\n"))));
+    match event {
         Some(event) => {
             ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<egui::Event>>(pending_id(viewport)).push(event));
             ctx.request_repaint_of(viewport);
         }
+        // The clipboard could not be read here: let eframe try.
         None => ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::RequestPaste),
     }
+}
+
+/// The host clipboard's text, if it has any.
+#[cfg(not(test))]
+fn clipboard_text() -> Option<String> {
+    arboard::Clipboard::new().ok()?.get_text().ok().filter(|t| !t.is_empty())
+}
+
+/// Tests paste from their own clipboard, not the host's.
+#[cfg(test)]
+fn clipboard_text() -> Option<String> {
+    tests::CLIPBOARD.with(|c| c.borrow().clone())
 }
 
 /// A command from the native Edit menu: for the window that last had focus.
@@ -925,6 +942,11 @@ mod native {
 mod tests {
     use super::*;
 
+    thread_local! {
+        /// What `clipboard_text` returns in tests.
+        pub(super) static CLIPBOARD: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    }
+
     fn all_items(nodes: &[Node], out: &mut Vec<MenuAction>) {
         for node in nodes {
             match node {
@@ -951,6 +973,20 @@ mod tests {
         assert!(out.modifiers.command && !out.modifiers.shift);
         let new = MenuAction::NewMachine.shortcut().unwrap();
         assert!(new.modifiers.command && new.modifiers.shift && new.logical_key == egui::Key::N);
+    }
+
+    /// Paste did nothing in Settings, a machine's window or a console:
+    /// it asked eframe for the clipboard, which eframe reads only for the
+    /// first window. The text now goes to the window it was meant for.
+    #[test]
+    fn paste_reaches_a_window_other_than_the_first() {
+        let ctx = egui::Context::default();
+        let settings = egui::ViewportId::from_hash_of("settings");
+        let paste = EDIT_ITEMS.iter().find(|i| i.action == EditAction::Paste).unwrap();
+        CLIPBOARD.with(|c| *c.borrow_mut() = Some("listen:2300\r\n".into()));
+        queue_edit(&ctx, settings, paste);
+        let queued: Vec<egui::Event> = ctx.data_mut(|d| d.remove_temp(pending_id(settings))).unwrap_or_default();
+        assert_eq!(queued, vec![egui::Event::Paste("listen:2300\n".into())]);
     }
 
     /// View > Serial Consoles opened every console at once, with no key:
@@ -1029,12 +1065,14 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         };
         let click = vec![egui::Event::PointerMoved(edit_at.get()), button(true), button(false)];
-        // Edit > Paste: the window is asked for the clipboard.
+        // Edit > Paste: the clipboard is read and its text arrives with
+        // the focus.
+        CLIPBOARD.with(|c| *c.borrow_mut() = Some("xyz".into()));
         let (focus, _) = frame(click.clone(), None);
         assert_eq!(focus, None, "the press took focus");
         let (_, output) = frame(vec![button(true), button(false)], Some(EditAction::Paste));
-        assert!(output.viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::RequestPaste));
-        let (focus, _) = frame(vec![egui::Event::Paste("xyz".into())], None);
+        assert!(!output.viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::RequestPaste));
+        let (focus, _) = frame(vec![], None);
         assert_eq!(focus, field.get());
         assert_eq!(*text.borrow(), "abcxyz");
         // Edit > Select All, then Cut, reach the field the same way.

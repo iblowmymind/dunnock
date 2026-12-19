@@ -19,7 +19,7 @@ use crate::config::{BootDevice, Config};
 use crate::cpu::i80186::{I80186, Pcb186};
 use crate::cpu::Bus186;
 use crate::input::{Key, MouseButton};
-use crate::machine::{Machine, Unsaved};
+use crate::machine::{Machine, Failures};
 use crate::host::media::floppy::FloppyImage;
 use crate::video::Framebuffer;
 use chips::i8251::I8251;
@@ -1343,6 +1343,18 @@ impl Machine for Daybreak {
         self.io.lpo.scanner.as_ref().map(|s| s.glass.clone())
     }
 
+    fn reconnect(&mut self, old: &Config, new: &Config) -> Result<(), String> {
+        let mut failures = Failures::default();
+        crate::machine::replug(&mut failures, "Serial", &old.rs232, &new.rs232, &mut self.rs232);
+        crate::machine::replug(&mut failures, "Printer", &old.dce, &new.dce, &mut self.dce);
+        self.io.fdc.timed = !new.fast_disks;
+        if old.network_differs(new) {
+            self.io.enet.set_link(Box::new(crate::host::net::NullLink));
+            self.io.enet.set_link(crate::host::net::link_for(new, new.host_mac()));
+        }
+        failures.finish()
+    }
+
     fn consoles(&self) -> Vec<(&'static str, std::sync::Arc<crate::host::serial::ConsolePipe>)> {
         let ports = [("RS232C port A", &self.rs232), ("DCE port", &self.dce)];
         ports.into_iter().filter_map(|(name, l)| l.console().map(|p| (name, p))).collect()
@@ -1569,7 +1581,7 @@ impl Machine for Daybreak {
     }
 
     fn save(&mut self) -> Result<(), String> {
-        let mut unsaved = Unsaved::default();
+        let mut unsaved = Failures::default();
         unsaved.check("rigid disk", self.io.rdc.drive.save());
         unsaved.check("floppy", self.io.fdc.disk_mut().map_or(Ok(()), |d| d.save_if_modified()));
         unsaved.finish()

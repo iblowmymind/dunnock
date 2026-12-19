@@ -138,6 +138,9 @@ impl Machine for Alto {
     fn save(&mut self) -> Result<(), String> {
         self.cpu.dev.flush()
     }
+    fn reconnect(&mut self, old: &crate::config::Config, new: &crate::config::Config) -> Result<(), String> {
+        self.cpu.dev.reconnect(old, new)
+    }
     fn consoles(&self) -> Vec<(&'static str, std::sync::Arc<crate::host::serial::ConsolePipe>)> {
         self.cpu.dev.eia.link().console().map(|p| ("EIA line", p)).into_iter().collect()
     }

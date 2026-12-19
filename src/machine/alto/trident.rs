@@ -227,7 +227,7 @@ pub struct Trident {
 
     // Active block transfer
     xfer: Xfer,
-    fast: bool,
+    pub fast: bool,
     cycle: u64,
     pub transfers: u64,
 }
@@ -316,7 +316,7 @@ impl Trident {
         self.xfer = Xfer::Idle;
     }
 
-    pub fn flush(&mut self, unsaved: &mut crate::machine::Unsaved) {
+    pub fn flush(&mut self, unsaved: &mut crate::machine::Failures) {
         for drv in self.drives.iter_mut().flatten() {
             unsaved.check("Trident pack", drv.pack.flush());
         }

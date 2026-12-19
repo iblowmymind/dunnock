@@ -23,12 +23,15 @@ path = "src/main.rs"
 
 [features]
 default = ["gui"]
-gui = ["dep:parking_lot", "dep:eframe", "dep:egui-file-dialog", "dep:vt100", "dep:unicode-width", "dep:native-dialog", "dep:futures-lite", "dep:cpal", "dep:muda", "dep:objc2", "dep:objc2-foundation", "dep:objc2-app-kit", "dep:objc2-pdf-kit", "dep:windows-sys"]
+gui = ["dep:parking_lot", "dep:eframe", "dep:egui-file-dialog", "dep:vt100", "dep:unicode-width", "dep:native-dialog", "dep:futures-lite", "dep:cpal", "dep:muda", "dep:arboard", "dep:objc2", "dep:objc2-foundation", "dep:objc2-app-kit", "dep:objc2-pdf-kit", "dep:windows-sys"]
 
 [dependencies]
 parking_lot = { version = "0.12", optional = true }
 eframe = { version = "0.37", optional = true, default-features = false, features = ["glow", "default_fonts", "clipboard", "x11", "wayland"] }
 egui-file-dialog = { version = "0.16", optional = true }
+# The clipboard for Paste into a window other than the first: eframe reads
+# it only for the root viewport (see `menu::queue_edit`).
+arboard = { version = "3.6", optional = true, default-features = false, features = ["wayland-data-control"] }
 vt100 = { version = "0.18", optional = true }
 unicode-width = { version = "0.2", optional = true }
 cpal = { version = "0.18", optional = true }

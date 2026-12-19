@@ -9,7 +9,7 @@ use std::io;
 use super::cpu::CYCLE_NS;
 use super::disk::Disk;
 use super::display::Display;
-use super::ether::{Board, Ether};
+use super::ether::{Board, Ether, SilentWire};
 use super::hytype::{self, HyType};
 use super::versatec::{self, Versatec};
 use super::orbit::Orbit;
@@ -55,7 +55,37 @@ pub enum UtilOut {
     Versatec(Versatec),
 }
 
+impl UtilOut {
+    /// What `alto.utilout` puts on the port.
+    fn from_config(cfg: &Config) -> io::Result<UtilOut> {
+        Ok(match cfg.option("alto.utilout") {
+            None | Some("" | "none") => UtilOut::Nothing,
+            Some("hytype") => UtilOut::HyType(HyType::default()),
+            Some("versatec") => UtilOut::Versatec(Versatec::default()),
+            Some(other) => return Err(io::Error::other(format!("UTILOUT port: {other} is not none, hytype or versatec"))),
+        })
+    }
+}
+
 impl Devices {
+    /// Plug in what `new` changes from `old` (see `Machine::reconnect`).
+    pub fn reconnect(&mut self, old: &Config, new: &Config) -> Result<(), String> {
+        let mut failures = crate::machine::Failures::default();
+        crate::machine::replug(&mut failures, "Serial", &old.rs232, &new.rs232, self.eia.link_mut());
+        self.eia.set_baud(new.line_baud);
+        if old.option("alto.utilout") != new.option("alto.utilout") {
+            self.utilout = UtilOut::Nothing;
+            failures.check("UTILOUT port", UtilOut::from_config(new).map(|u| self.utilout = u));
+        }
+        self.disk.fast = new.fast_disks;
+        self.trident.fast = new.fast_disks;
+        if old.network_differs(new) {
+            self.ether.set_node(Box::new(SilentWire));
+            self.ether.set_node(Ether::node(new));
+        }
+        failures.finish()
+    }
+
     pub fn new(cfg: &Config) -> io::Result<Devices> {
         Ok(Devices {
             display: Display::new(),
@@ -68,12 +98,7 @@ impl Devices {
                 crate::host::serial::Link::open(&cfg.rs232).map_err(|e| io::Error::other(format!("Serial: {e}")))?,
                 cfg.line_baud,
             ),
-            utilout: match cfg.option("alto.utilout") {
-                None | Some("" | "none") => UtilOut::Nothing,
-                Some("hytype") => UtilOut::HyType(HyType::default()),
-                Some("versatec") => UtilOut::Versatec(Versatec::default()),
-                Some(other) => return Err(io::Error::other(format!("UTILOUT port: {other} is not none, hytype or versatec"))),
-            },
+            utilout: UtilOut::from_config(cfg)?,
             kb: [0xffff; 4],
             // Bit 6 is the memory configuration switch (HM 5.6): 0 normal,
             // 1 alternate.  The alternate position exchanges the first two
@@ -307,7 +332,7 @@ impl Devices {
 
     /// Save the packs; the error says which could not be.
     pub fn flush(&mut self) -> Result<(), String> {
-        let mut unsaved = crate::machine::Unsaved::default();
+        let mut unsaved = crate::machine::Failures::default();
         self.disk.flush(&mut unsaved);
         self.trident.flush(&mut unsaved);
         unsaved.finish()
@@ -329,6 +354,24 @@ mod tests {
         d.key(Key::F9, false);
         d.mouse_button(MouseButton::Middle, false);
         assert_eq!(d.io_read(0o177033, 0), 0o176777);
+    }
+
+    /// The Alto's EIA line, its UTILOUT printer and its disks' speed cap
+    /// waited for a reset; a running Alto now takes them at once.
+    #[test]
+    fn a_running_alto_takes_its_eia_line_printer_and_disk_speed_at_once() {
+        let old = Config::default();
+        let mut d = Devices::new(&old).unwrap();
+        let mut new = Config { rs232: "console".into(), line_baud: 1200, fast_disks: true, ..old.clone() };
+        new.options.insert("alto.utilout".into(), "hytype".into());
+        d.reconnect(&old, &new).unwrap();
+        assert!(d.eia.link().console().is_some());
+        assert_eq!(d.io_read(0o177030, 0) >> 10, 0o30, "the HyType reads ready");
+        assert!(d.disk.fast && d.trident.fast);
+        let mut bad = new.clone();
+        bad.options.insert("alto.utilout".into(), "teletype".into());
+        assert!(d.reconnect(&new, &bad).unwrap_err().starts_with("UTILOUT port:"));
+        assert!(matches!(d.utilout, UtilOut::Nothing));
     }
 
     #[test]

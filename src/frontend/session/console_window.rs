@@ -38,6 +38,11 @@ impl ConsoleWindow {
         input.serial_bytes(screen.application_cursor(), screen.bracketed_paste())
     }
 
+    /// Whether this window is on `pipe` (the port was not plugged in again).
+    pub fn same_pipe(&self, pipe: &Arc<ConsolePipe>) -> bool {
+        Arc::ptr_eq(&self.pipe, pipe)
+    }
+
     /// The window's viewport, for machine `id`.
     fn viewport(&self, id: &str) -> egui::ViewportId {
         egui::ViewportId::from_hash_of(("console", id, self.port))

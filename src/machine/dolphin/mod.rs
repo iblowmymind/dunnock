@@ -28,6 +28,8 @@ use cpu::{BootReason, Cpu, IoBus, CYCLE_NS};
 /// Crystal frequencies Dolphins were built with, in MHz; a microinstruction
 /// cycle is four crystal periods (40 MHz: 100 ns).
 pub const CRYSTALS: [f64; 3] = [40.0, 44.5, 50.0];
+/// The option naming the boot server's folder.
+const BOOT_DIR: &str = "dolphin.boot_dir";
 use mem::Storage;
 use std::io;
 
@@ -56,6 +58,10 @@ pub trait Controller: Send {
         false
     }
     fn reset(&mut self) {}
+    /// The board, if it is the Ethernet controller.
+    fn as_ether3(&mut self) -> Option<&mut ether3::Ether3> {
+        None
+    }
     /// Advance the controller to emulated time `now_ns`.
     fn tick(&mut self, _now_ns: u64) {}
     /// Earliest emulated time at which the controller needs `tick` again.
@@ -430,9 +436,8 @@ impl Dolphin {
             Some(p) => Some(rdc::Sa4000::load(p).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", p.display())))?),
             None => None,
         };
-        let boot_dir = cfg.option("dolphin.boot_dir").filter(|s| !s.is_empty()).map(Into::into).unwrap_or_default();
         let boards: Vec<Box<dyn Controller>> = vec![
-            Box::new(ether3::Ether3::new(ether3::machine_host(cfg), ether3::node_for(cfg, boot_dir))),
+            Box::new(ether3::Ether3::new(ether3::machine_host(cfg), ether3::node_from(cfg, BOOT_DIR))),
             Box::new(utvfc::Utvfc::new(set.terminal)),
             // The RDC is fitted whether or not a pack is mounted.
             Box::new(rdc::Rdc::new(disk)),
@@ -602,11 +607,23 @@ impl Machine for Dolphin {
     fn insert_floppy(&mut self, _path: Option<&std::path::Path>) -> io::Result<()> {
         Ok(())
     }
+    fn reconnect(&mut self, old: &Config, new: &Config) -> Result<(), String> {
+        let mut failures = crate::machine::Failures::default();
+        crate::machine::replug(&mut failures, "Serial", &old.rs232, &new.rs232, self.cpu.rs232.link_mut());
+        self.cpu.rs232.set_baud(new.line_baud);
+        if old.network_differs(new) {
+            for e in self.bus.boards.iter_mut().filter_map(|b| b.as_ether3()) {
+                e.set_node(Box::new(crate::machine::alto::ether::SilentWire));
+                e.set_node(ether3::node_from(new, BOOT_DIR));
+            }
+        }
+        failures.finish()
+    }
     fn consoles(&self) -> Vec<(&'static str, std::sync::Arc<crate::host::serial::ConsolePipe>)> {
         self.cpu.rs232.link().console().map(|p| ("RS-232 line", p)).into_iter().collect()
     }
     fn save(&mut self) -> Result<(), String> {
-        let mut unsaved = crate::machine::Unsaved::default();
+        let mut unsaved = crate::machine::Failures::default();
         for b in self.bus.boards.iter_mut() {
             unsaved.check("disk", b.flush());
         }

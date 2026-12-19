@@ -305,6 +305,17 @@ impl Lsep {
     }
 
     /// Ports 90-92 (92 repeats the status register).
+    /// Plug the Raven in (warming up from `now`) or take it away, as a
+    /// cable would; its pages so far are printed.
+    pub fn set_printer(&mut self, on: bool, now: u64) {
+        if on == self.raven.is_some() {
+            return;
+        }
+        self.raven = on.then(|| Raven::new(now));
+        self.uart.dsr = on;
+        self.video.line.clear();
+    }
+
     pub fn read(&mut self, port: u8) -> u8 {
         self.uart.read(if port == 0x92 { 0x91 } else { port })
     }

@@ -10,13 +10,31 @@ use super::disk::{DiskController, DiskDrive};
 use super::display::{Display, DisplayConfig};
 use crate::video::Framebuffer;
 
-pub fn attach(cpu: &mut Cpu, cfg: &Config) -> std::io::Result<()> {
+/// The node on the Ethernet's wire as `cfg` sets it.
+fn network_node(cfg: &Config) -> Box<dyn crate::machine::dolphin::ether3::Ether3Node> {
     // D1BOOTDIR: boot-server files from there instead (debugging aid).
     let dir = cfg.option("dorado.boot_dir").filter(|s| !s.is_empty()).map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("D1BOOTDIR").map(Into::into))
         .unwrap_or_default();
-    use crate::machine::dolphin::ether3::{machine_host, node_for};
-    cpu.io.push(Box::new(super::ether::Ether::new(machine_host(cfg), node_for(cfg, dir))));
+    crate::machine::dolphin::ether3::node_for(cfg, dir)
+}
+
+/// Plug the Ethernet into the wire `new` sets, if it differs from `old`'s.
+pub fn reconnect(cpu: &mut Cpu, old: &Config, new: &Config) {
+    if !old.network_differs(new) {
+        return;
+    }
+    for d in cpu.io.iter_mut() {
+        if let Some(e) = d.as_any().downcast_mut::<super::ether::Ether>() {
+            e.set_node(Box::new(crate::machine::alto::ether::SilentWire));
+            e.set_node(network_node(new));
+        }
+    }
+}
+
+pub fn attach(cpu: &mut Cpu, cfg: &Config) -> std::io::Result<()> {
+    let host = crate::machine::dolphin::ether3::machine_host(cfg);
+    cpu.io.push(Box::new(super::ether::Ether::new(host, network_node(cfg))));
     let o = |k: &str, d: &str| cfg.options.get(&format!("dorado.{k}")).cloned().unwrap_or_else(|| d.to_string());
     let dc = DisplayConfig { dispm: o("dispm", "false") == "true", lf_monitor: o("monitor", "alto") == "lf" };
     cpu.io.push(Box::new(Display::with_config(dc)));
@@ -76,7 +94,7 @@ pub fn mouse_button(cpu: &mut Cpu, b: MouseButton, down: bool) {
 }
 
 pub fn flush(cpu: &mut Cpu) -> Result<(), String> {
-    let mut unsaved = crate::machine::Unsaved::default();
+    let mut unsaved = crate::machine::Failures::default();
     for d in cpu.io.iter_mut() {
         if let Some(c) = d.as_any().downcast_mut::<DiskController>() {
             unsaved.check("disk", c.flush());
