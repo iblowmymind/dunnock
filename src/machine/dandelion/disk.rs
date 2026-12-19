@@ -26,7 +26,8 @@ use crate::machine::sched::Scheduler;
 use std::fs;
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use crate::host::media::WriteBack;
+use std::time::Duration;
 
 /// How long changed tracks may stay only in memory.
 const FLUSH_EVERY: Duration = Duration::from_millis(250);
@@ -119,8 +120,7 @@ pub struct Sa1000Drive {
     /// The file holds this pack in full, so tracks can be written in place.
     in_place: bool,
     file: Option<fs::File>,
-    last_flush: Instant,
-    flush_failed: bool,
+    write_back: WriteBack,
 }
 
 impl Default for Sa1000Drive {
@@ -155,8 +155,7 @@ impl Sa1000Drive {
             dirty_list: Vec::new(),
             in_place: false,
             file: None,
-            last_flush: Instant::now(),
-            flush_failed: false,
+            write_back: WriteBack::every(FLUSH_EVERY),
         }
     }
 
@@ -165,7 +164,7 @@ impl Sa1000Drive {
         self.dirty_list.clear();
         self.in_place = in_place;
         self.file = None;
-        self.flush_failed = false;
+        self.write_back = WriteBack::every(FLUSH_EVERY);
     }
 
     pub fn reset(&mut self) {
@@ -292,14 +291,16 @@ impl Sa1000Drive {
 
     /// Flush if tracks have waited long enough; called from the run loop.
     pub fn flush_due(&mut self) {
-        if !self.dirty || self.flush_failed || self.last_flush.elapsed() < FLUSH_EVERY {
+        if !self.write_back.due(self.dirty) {
             return;
         }
-        self.last_flush = Instant::now();
-        if let Err(e) = self.flush() {
-            eprintln!("rigid disk: writing to the pack failed ({e}); it will be saved at exit");
-            self.flush_failed = true;
+        let written = self.flush();
+        if written.is_err() {
+            // Opened afresh at the next try.
             self.file = None;
+        }
+        if let Some(e) = self.write_back.done(written) {
+            eprintln!("rigid disk: writing to the pack failed ({e}); trying again");
         }
     }
 

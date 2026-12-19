@@ -100,9 +100,8 @@ pub struct FloppyImage {
     pub tracks: Vec<[Option<Track>; 2]>,
     pub write_protected: bool,
     pub modified: bool,
-    /// When the image was last written back while running.
-    last_flush: Option<std::time::Instant>,
-    flush_failed: bool,
+    /// When the image is next written back while running.
+    write_back: super::WriteBack,
     /// A raw sector image (PC `.img`): written back in the same form.
     raw: bool,
 }
@@ -150,8 +149,7 @@ impl FloppyImage {
             tracks: (0..cylinders).map(|_| [None, None]).collect(),
             write_protected: false,
             modified: false,
-            last_flush: None,
-            flush_failed: false,
+            write_back: super::WriteBack::every(std::time::Duration::from_secs(1)),
             raw: false,
         }
     }
@@ -245,17 +243,12 @@ impl FloppyImage {
     /// last write-back; called from the run loop, so a crash loses at most
     /// the last second's floppy writes.
     pub fn flush_due(&mut self) {
-        if !self.modified || self.write_protected || self.flush_failed {
+        if !self.write_back.due(self.modified && !self.write_protected) {
             return;
         }
-        let now = std::time::Instant::now();
-        if self.last_flush.is_some_and(|t| now.duration_since(t) < std::time::Duration::from_secs(1)) {
-            return;
-        }
-        self.last_flush = Some(now);
-        if let Err(e) = self.save_if_modified() {
-            eprintln!("floppy {}: write-back failed ({e}); it will be saved on eject or exit", self.path.display());
-            self.flush_failed = true;
+        let written = self.save_if_modified();
+        if let Some(e) = self.write_back.done(written) {
+            eprintln!("floppy {}: write-back failed ({e}); trying again", self.path.display());
         }
     }
 

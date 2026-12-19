@@ -406,6 +406,8 @@ fn run_headless(
     let mut next_shot = shot_every.map(|s| (s * 1e9) as u64);
     let mut shot_n = 0;
     let mut typist = machine::Typist::default();
+    // The disks are saved as the machine runs, as in the window.
+    let mut checkpoint = dunnock::host::media::WriteBack::every(std::time::Duration::from_secs(15));
     let cmds = console::spawn_stdin();
     console::catch_signals();
     let until_quit = seconds <= 0.0;
@@ -432,6 +434,11 @@ fn run_headless(
         }
         typist.feed(m);
         m.run_for_deferred(slice);
+        if checkpoint.due(true) {
+            if let Some(e) = checkpoint.done(m.save()) {
+                eprintln!("dunnock: not saved: {e}; trying again");
+            }
+        }
         if realtime {
             let ahead = std::time::Duration::from_nanos(m.now_ns()).saturating_sub(start.elapsed());
             if !ahead.is_zero() {

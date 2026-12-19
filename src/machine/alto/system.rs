@@ -135,7 +135,7 @@ impl Machine for Alto {
     fn insert_floppy(&mut self, _path: Option<&std::path::Path>) -> io::Result<()> {
         Ok(())
     }
-    fn shutdown(&mut self) -> Result<(), String> {
+    fn save(&mut self) -> Result<(), String> {
         self.cpu.dev.flush()
     }
     fn status(&self) -> String {

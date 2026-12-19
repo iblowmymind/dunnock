@@ -219,9 +219,15 @@ pub trait Machine: Send {
     fn floppy_file(&self) -> Option<std::path::PathBuf> {
         None
     }
-    /// Save disks and other persistent state.  The error says what could
-    /// not be saved, for whoever shut the machine down to tell the user.
-    fn shutdown(&mut self) -> Result<(), String>;
+    /// Write what the guest has changed on its disks to their files.  The
+    /// machine may run on afterwards: whoever runs it calls this from time
+    /// to time, so that the host failing costs minutes of the guest's
+    /// work, not the session.  The error says what could not be saved.
+    fn save(&mut self) -> Result<(), String>;
+    /// The machine is going away: `save`, for the last time.
+    fn shutdown(&mut self) -> Result<(), String> {
+        self.save()
+    }
     /// One-line status for the window title / logs.
     fn status(&self) -> String;
     /// Text the guest has written to its maintenance TTY since the last call.

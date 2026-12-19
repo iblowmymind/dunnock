@@ -10,7 +10,7 @@ use crate::config::{Config, DateTime};
 use crate::frontend::console;
 use crate::input::{Key, MouseButton};
 use crate::machine::{self, Machine, Model};
-use crate::host::media::ImageLocks;
+use crate::host::media::{ImageLocks, WriteBack};
 use eframe::egui;
 use super::file_dialog::FileDialog;
 use parking_lot::FairMutex;
@@ -46,6 +46,29 @@ struct Core {
     /// Console input waiting its turn; fed as the machine runs, so a
     /// paused machine gets none of it.
     typist: machine::Typist,
+    /// When the machine's disks are next saved while it runs.
+    checkpoint: WriteBack,
+    /// The machine has run since its disks were last saved.
+    ran: bool,
+    /// A save that failed, for the UI to tell the user (once).
+    unsaved: Option<String>,
+}
+
+/// How often a running machine's disks are saved.  Some machines write
+/// their packs back as they go; for the others this is what the host
+/// failing can cost.
+const CHECKPOINT: Duration = Duration::from_secs(15);
+
+impl Core {
+    /// Save the machine's disks where they stand.
+    fn save(&mut self) {
+        let Some(m) = self.machine.as_mut() else { return };
+        let saved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.save())).unwrap_or_else(|e| Err(panic_text(e.as_ref())));
+        self.ran = false;
+        if let Some(failure) = self.checkpoint.done(saved) {
+            self.unsaved = Some(failure);
+        }
+    }
 }
 
 fn panic_text(e: &(dyn std::any::Any + Send)) -> String {
@@ -65,6 +88,10 @@ fn runner(core: Arc<FairMutex<Core>>, beep: Arc<AtomicU32>) {
         }
         if !g.running || g.machine.is_none() {
             beep.store(0f32.to_bits(), Ordering::Relaxed);
+            // Paused: what it wrote is saved now, not at the next resume.
+            if g.ran {
+                g.save();
+            }
             drop(g);
             std::thread::park();
             continue;
@@ -107,6 +134,11 @@ fn runner(core: Arc<FairMutex<Core>>, beep: Arc<AtomicU32>) {
             continue;
         }
         beep.store((m.beeper().unwrap_or(0.0) as f32).to_bits(), Ordering::Relaxed);
+        g.ran = true;
+        if g.checkpoint.due(true) {
+            g.save();
+        }
+        let m = g.machine.as_mut().unwrap();
         let end = Instant::now();
         let dt = end.duration_since(t0).as_secs_f64();
         if dt >= 1.0 {
@@ -230,6 +262,9 @@ impl Session {
             stop: false,
             crashed: None,
             typist: machine::Typist::default(),
+            checkpoint: WriteBack::every(CHECKPOINT),
+            ran: false,
+            unsaved: None,
         }));
         let runner = {
             let (core, beep) = (core.clone(), beep.clone());
@@ -534,6 +569,10 @@ impl Session {
     /// Snapshot only the changed rows. All colour conversion, texture uploads
     /// and window drawing run concurrently with the emulator.
     pub fn begin_frame(&mut self, ctx: &egui::Context, preview: bool) {
+        let unsaved = self.core.lock().unsaved.take();
+        if let Some(e) = unsaved {
+            self.note(format!("Not saved: {e}. Dunnock will keep trying."));
+        }
         let texture_size = self.texture.as_ref().map(|t| t.size());
         let headless = self.headless();
         let mut g = self.core.lock();

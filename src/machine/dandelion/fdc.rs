@@ -157,6 +157,11 @@ impl Fdc {
         }
     }
 
+    /// Write the floppy in the drive back to its file.
+    pub fn save(&mut self) -> std::io::Result<()> {
+        self.drive.disk.as_mut().map_or(Ok(()), |d| d.save_if_modified())
+    }
+
     /// Take the floppy out, saving it.  One that cannot be saved stays in:
     /// its changes are only in memory.
     pub fn eject(&mut self) -> std::io::Result<()> {

@@ -380,8 +380,13 @@ impl crate::machine::Machine for ViewBoard {
         self.host.floppy.as_ref().map(|f| f.path.clone())
     }
 
+    fn save(&mut self) -> Result<(), String> {
+        self.host.floppy.as_mut().map_or(Ok(()), |f| f.save_if_modified()).map_err(|e| format!("floppy: {e}"))
+    }
+
+    /// The last save, after the developer's traces and counts, if any
+    /// were asked for, are printed.
     fn shutdown(&mut self) -> Result<(), String> {
-        let saved = self.host.floppy.as_mut().map_or(Ok(()), |f| f.save_if_modified()).map_err(|e| format!("floppy: {e}"));
         // Debugging aids shared with the 6085 (DUNNOCK_OPCOUNT, DUNNOCK_OPHIST).
         if let Some(c) = &self.board.cp.op_count {
             eprintln!("opcode dispatch counts (opcode=count):");
@@ -404,7 +409,7 @@ impl crate::machine::Machine for ViewBoard {
             }
             eprintln!();
         }
-        saved
+        self.save()
     }
 
     fn halted(&self) -> Option<String> {
@@ -423,7 +428,7 @@ impl crate::machine::Machine for ViewBoard {
     }
 
     fn reset(&mut self) {
-        if let Err(e) = self.shutdown() {
+        if let Err(e) = self.save() {
             eprintln!("viewboard: {e}");
         }
         self.board = Board::new(self.variant.bus(), self.hcfg.id);

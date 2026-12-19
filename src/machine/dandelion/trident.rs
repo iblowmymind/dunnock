@@ -55,7 +55,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use crate::host::media::WriteBack;
+use std::time::Duration;
 
 pub const SECTORS: usize = 30;
 pub const HEADER_WORDS: usize = 2;
@@ -137,7 +138,7 @@ pub struct TridentPack {
     read_only: bool,
     /// Sectors changed since the last flush.
     dirty: HashMap<usize, Box<[u16; SECTOR_WORDS]>>,
-    last_flush: Instant,
+    write_back: WriteBack,
 }
 
 impl TridentPack {
@@ -158,7 +159,7 @@ impl TridentPack {
             _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "unknown Trident drive type")),
         };
         let (c, hd) = kind.geometry();
-        Ok(TridentPack { kind, path: path.to_path_buf(), cylinders: c, heads: hd, file: f, read_only, dirty: HashMap::new(), last_flush: Instant::now() })
+        Ok(TridentPack { kind, path: path.to_path_buf(), cylinders: c, heads: hd, file: f, read_only, dirty: HashMap::new(), write_back: WriteBack::every(FLUSH_EVERY) })
     }
 
     /// Create a pack as it comes formatted from the factory (or from the
@@ -298,12 +299,12 @@ impl TridentPack {
     }
 
     pub fn flush_due(&mut self) {
-        if self.dirty.is_empty() || self.last_flush.elapsed() < FLUSH_EVERY {
+        if !self.write_back.due(!self.dirty.is_empty()) {
             return;
         }
-        self.last_flush = Instant::now();
-        if let Err(e) = self.flush() {
-            eprintln!("Trident: writing {} failed: {e}", self.path.display());
+        let written = self.flush();
+        if let Some(e) = self.write_back.done(written) {
+            eprintln!("Trident: writing {} failed ({e}); trying again", self.path.display());
         }
     }
 }

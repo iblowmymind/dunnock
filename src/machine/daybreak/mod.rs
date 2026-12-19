@@ -1523,6 +1523,8 @@ impl Machine for Daybreak {
         self.io.fdc.disk().map(|d| d.path.clone())
     }
 
+    /// The last save, after the developer's traces and counts, if any
+    /// were asked for, are printed.
     fn shutdown(&mut self) -> Result<(), String> {
         if let (Some(f), Ok(p)) = (&self.cp.feat, std::env::var("DUNNOCK_FEAT")) {
             let out: String = f.iter().map(|(k, v)| format!("{k}\t{v:04x}\n")).collect();
@@ -1563,6 +1565,10 @@ impl Machine for Daybreak {
             }
             eprintln!();
         }
+        self.save()
+    }
+
+    fn save(&mut self) -> Result<(), String> {
         let mut unsaved = Unsaved::default();
         unsaved.check("rigid disk", self.io.rdc.drive.save());
         unsaved.check("floppy", self.io.fdc.disk_mut().map_or(Ok(()), |d| d.save_if_modified()));

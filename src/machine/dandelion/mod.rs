@@ -532,11 +532,12 @@ impl Machine for Dandelion {
         self.dev.fdc.disk_file()
     }
 
-    fn shutdown(&mut self) -> Result<(), String> {
+    fn save(&mut self) -> Result<(), String> {
         let mut unsaved = Unsaved::default();
-        unsaved.check("rigid disk", self.dev.disk.drive.save());
+        // The tracks that changed, in place: this is called as the machine runs.
+        unsaved.check("rigid disk", self.dev.disk.drive.flush());
         unsaved.check("Trident disk", self.dev.trident.as_mut().map_or(Ok(()), |t| t.save()));
-        unsaved.check("floppy", self.dev.fdc.eject());
+        unsaved.check("floppy", self.dev.fdc.save());
         unsaved.finish()
     }
 

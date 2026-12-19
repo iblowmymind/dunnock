@@ -284,6 +284,8 @@ impl RigidDrive {
         crate::host::media::write_atomic(&path, &out)?;
         self.dirty = false;
         self.in_place = true;
+        // The file can be written again: sectors go straight to it once more.
+        self.write_through_failed = false;
         Ok(())
     }
 
@@ -324,7 +326,7 @@ impl RigidDrive {
             match r {
                 Ok(w) => self.writer = Some(w),
                 Err(e) => {
-                    eprintln!("rigid disk: cannot write through to the pack ({e}); it will be saved at exit");
+                    eprintln!("rigid disk: cannot write through to the pack ({e}); it will be saved whole at the next save");
                     self.write_through_failed = true;
                     return None;
                 }
@@ -364,7 +366,7 @@ impl RigidDrive {
         match r {
             Ok(()) => {}
             Err(e) => {
-                eprintln!("rigid disk: write-through failed ({e}); the pack will be saved at exit");
+                eprintln!("rigid disk: write-through failed ({e}); the pack will be saved whole at the next save");
                 self.writer = None;
                 self.write_through_failed = true;
                 self.dirty = true;

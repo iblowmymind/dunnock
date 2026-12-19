@@ -8,7 +8,7 @@ use super::*;
 enum Seen {
     Key(Key, bool),
     Button(MouseButton, bool),
-    Shutdown,
+    Saved,
 }
 
 /// A machine that only keeps time and a record; `fail` makes its
@@ -52,11 +52,11 @@ impl Machine for Fake {
     fn floppy_file(&self) -> Option<PathBuf> {
         Some("games-2.imd".into())
     }
-    fn shutdown(&mut self) -> Result<(), String> {
+    fn save(&mut self) -> Result<(), String> {
         if self.unsavable.load(Ordering::Relaxed) {
             return Err("rigid disk: no space left".into());
         }
-        self.seen.lock().push(Seen::Shutdown);
+        self.seen.lock().push(Seen::Saved);
         Ok(())
     }
     fn status(&self) -> String {
@@ -80,6 +80,31 @@ fn fake_session_with_disk(name: &str, fail: bool) -> (Session, Arc<parking_lot::
     let fake = Fake { now: 0, fb: crate::video::Framebuffer::new(8, 8), seen: seen.clone(), fail, unsavable: unsavable.clone() };
     session.core.lock().machine = Some(Box::new(fake));
     (session, seen, unsavable)
+}
+
+/// Machines that write their packs only when asked lost a whole session
+/// if the host failed: a running machine is now saved from time to time,
+/// and when it is paused.
+#[test]
+fn pausing_a_machine_saves_its_disks() {
+    let (mut session, seen) = fake_session("checkpoint-test", false);
+    session.set_running(true);
+    wait_for(|| session.core.lock().ran);
+    assert!(seen.lock().is_empty());
+    session.set_running(false);
+    wait_for(|| *seen.lock() == [Seen::Saved]);
+    // Nothing ran since: resuming and pausing at once saves nothing more,
+    // and a failure reaches the user.
+    let (mut failing, _, unsavable) = fake_session_with_disk("checkpoint-fail", false);
+    unsavable.store(true, Ordering::Relaxed);
+    failing.set_running(true);
+    wait_for(|| failing.core.lock().ran);
+    failing.set_running(false);
+    wait_for(|| failing.core.lock().unsaved.is_some());
+    failing.begin_frame(&egui::Context::default(), false);
+    assert!(failing.message.as_ref().is_some_and(|(m, _)| m.contains("rigid disk: no space left")));
+    session.power_off().unwrap();
+    failing.power_off_unsaved();
 }
 
 /// A floppy saved under another name (its format could not be written)
@@ -122,7 +147,7 @@ fn a_machine_whose_disks_cannot_be_saved_runs_on_until_the_user_decides() {
     // Space is made: the next try saves and powers off.
     unsavable.store(false, Ordering::Relaxed);
     session.power_off().unwrap();
-    assert_eq!(*seen.lock(), [Seen::Shutdown]);
+    assert_eq!(*seen.lock(), [Seen::Saved]);
 }
 
 fn wait_for(what: impl Fn() -> bool) {
@@ -138,7 +163,7 @@ fn a_crashed_machine_saves_its_disks_and_reset_brings_it_back_running() {
     let (mut session, seen) = fake_session("crash-test", true);
     session.set_running(true);
     wait_for(|| session.core.lock().crashed.is_some());
-    wait_for(|| *seen.lock() == [Seen::Shutdown]);
+    wait_for(|| *seen.lock() == [Seen::Saved]);
     session.begin_frame(&egui::Context::default(), false);
     assert!(session.error().is_some_and(|e| e.contains("emulation failed")));
     session.reset();
