@@ -22,9 +22,9 @@
 //!   clocks, ~250 us) after the CA: the driver rings CA and then waits, and
 //!   answering inside the OUT instruction lets the interrupt land before the
 //!   wait is armed, which hangs it.  Each CA restarts the delay.
-//! * The SCB RESET bit is ignored by default (as Doovke does);
-//!   [`I82586::honor_scb_reset`] makes it return the chip to the
-//!   un-initialised state so the next CA re-reads SCP/ISCP.
+//! * The SCB RESET bit is a software reset (82586 Reference Manual 2.3.2;
+//!   Doovke ignored it): the chip stops both units, clears the command word
+//!   without an interrupt, and the next CA re-reads SCP/ISCP.
 //!
 //! # Added: real frame I/O over a [`PacketLink`]
 //! * IA-Setup, Configure (address-location AL-LOC, loopback, promiscuous,
@@ -117,8 +117,6 @@ pub struct I82586 {
     pub interrupt_delay_clocks: u32,
     /// How often, in IOP clocks, the host link is polled for frames.
     pub poll_interval_clocks: u32,
-    /// Treat the SCB RESET bit as a software reset (Doovke ignores it).
-    pub honor_scb_reset: bool,
 
     // Diagnostics.
     pub channel_attentions: u64,
@@ -157,7 +155,6 @@ impl I82586 {
             address_mask: 0xFFFFF,
             interrupt_delay_clocks: 2000,
             poll_interval_clocks: 800,
-            honor_scb_reset: false,
             channel_attentions: 0,
             commands_executed: 0,
             frames_sent: 0,
@@ -277,7 +274,7 @@ impl I82586 {
         let command = mem.read16(self.addr(scb + 2));
         status &= !(command & STAT_ACK_MASK);
 
-        if self.honor_scb_reset && command & 0x0080 != 0 {
+        if command & 0x0080 != 0 {
             mem.write16(self.addr(scb + 2), 0);
             self.reset();
             return;
@@ -860,5 +857,22 @@ mod tests {
         assert_eq!(r16(&mut m, BASE + 0x500), 0xC000 | 20);
         // The looped-back frame is reported along with the command.
         assert_eq!(r16(&mut m, scb) & 0xF000, 0xE000);
+    }
+
+    /// The RESET bit used to be ignored, so the chip never re-read its
+    /// configuration pointers.
+    #[test]
+    fn an_scb_reset_waits_for_the_next_ca_to_reinitialise() {
+        let (mut c, mut m, _) = setup();
+        init(&mut c, &mut m);
+        let scb = BASE + SCB as u32;
+        w16(&mut m, scb + 2, 0x0080 | 0x0010); // RESET with an RU start
+        c.channel_attention(&mut m);
+        assert_eq!(r16(&mut m, scb + 2), 0, "command word cleared");
+        assert!(!c.initialised());
+        assert!(!c.receive_ready(), "the rest of the command is ignored");
+        assert!(!c.tick(100_000, &mut m), "no interrupt for the reset");
+        m.write8(ISCP, 1);
+        init(&mut c, &mut m);
     }
 }
