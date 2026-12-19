@@ -281,9 +281,7 @@ impl RigidDrive {
             out.extend_from_slice(&bits);
         }
         self.writer = None;
-        let tmp = path.with_extension("tmp-save");
-        fs::write(&tmp, out)?;
-        fs::rename(&tmp, &path)?;
+        crate::media::write_atomic(&path, &out)?;
         self.dirty = false;
         self.in_place = true;
         Ok(())

@@ -11,7 +11,7 @@
 
 use super::Controller;
 use std::collections::VecDeque;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 pub const CYLINDERS: usize = 202;
@@ -102,17 +102,8 @@ impl Sa4000 {
     }
 
     pub fn save_as(&self, path: &Path) -> io::Result<()> {
-        self.write_image(std::fs::File::create(path)?)
-    }
-
-    fn write_image(&self, mut file: std::fs::File) -> io::Result<()> {
-        let mut out = Vec::with_capacity(self.sectors.len() * SECTOR_WORDS * 2);
-        for sec in self.sectors.iter() {
-            for w in sec.iter() {
-                out.extend_from_slice(&w.to_be_bytes());
-            }
-        }
-        file.write_all(&out)
+        let out: Vec<u8> = self.sectors.iter().flat_map(|sec| sec.iter().flat_map(|w| w.to_be_bytes())).collect();
+        crate::media::write_atomic(path, &out)
     }
 
     /// A new pack holding Alto pack `pack` as Alto partition 1, with the

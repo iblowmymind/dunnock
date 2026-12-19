@@ -1023,9 +1023,7 @@ impl Config {
         }
         // Paths are written relative to the file being written.
         let text = Config { path: Some(path.clone()), ..self.clone() }.to_text();
-        let tmp = path.with_extension("cfg.tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, &path)
+        crate::media::write_atomic(&path, text.as_bytes())
     }
 
     /// Seconds since the Xerox epoch (1901-01-01) for the TOD clock at

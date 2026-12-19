@@ -103,7 +103,7 @@ impl Drive {
         }
         // CopyDisk dumps are read-only sources: save beside them.
         let dest = if self.raw { path.clone() } else { path.with_extension("dsk") };
-        std::fs::write(&dest, out)?;
+        crate::media::write_atomic(&dest, &out)?;
         self.dirty = false;
         Ok(())
     }

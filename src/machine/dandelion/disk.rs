@@ -251,9 +251,7 @@ impl Sa1000Drive {
             out.extend_from_slice(&[w as u8, (w >> 8) as u8, (w >> 16) as u8]);
         }
         self.file = None;
-        let tmp = path.with_extension("tmp-save");
-        fs::write(&tmp, out)?;
-        fs::rename(&tmp, &path)?;
+        crate::media::write_atomic(&path, &out)?;
         self.dirty = false;
         for t in self.dirty_list.drain(..) {
             self.track_dirty[t] = false;

@@ -220,9 +220,7 @@ impl FloppyImage {
         }
         if self.raw {
             if let Some(bytes) = self.to_raw() {
-                let tmp = self.path.with_extension("img.tmp");
-                fs::write(&tmp, bytes)?;
-                fs::rename(&tmp, &self.path)?;
+                super::write_atomic(&self.path, &bytes)?;
                 self.modified = false;
                 return Ok(());
             }
@@ -233,10 +231,7 @@ impl FloppyImage {
         if !is_imd {
             self.path.set_extension("imd");
         }
-        let bytes = self.to_imd();
-        let tmp = self.path.with_extension("imd.tmp");
-        fs::write(&tmp, bytes)?;
-        fs::rename(&tmp, &self.path)?;
+        super::write_atomic(&self.path, &self.to_imd())?;
         self.modified = false;
         Ok(())
     }
