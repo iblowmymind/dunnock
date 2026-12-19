@@ -1,16 +1,33 @@
-//! The local network services as this emulator uses them: the servers
-//! themselves are the `dunnock-localnet` crate, re-exported here; this
-//! module holds what ties them to a machine (which protocols each model
-//! speaks, which services its configuration turns on, the boot-file
-//! presets for each model, and moving older configurations over).
+//! The local network services as this emulator uses them.
+//!
+//! The servers (boot, file, name, time, Grapevine, Clearinghouse) live in
+//! Drongo (`crates/drongo`, a submodule), which is being rebuilt to run
+//! from a services prefix.  Until Dunnock runs them from there, Local
+//! network services is a stub: a machine set to it is on a quiet Ethernet
+//! (see [`WAITING_FOR_DRONGO`]).  Its settings are kept, and the parts a
+//! machine needs to start from disk still work: the boot folder and boot
+//! file table of the 3 Mb boot server, and the startup files found in the
+//! File server folders.
+//!
+//! This module holds what ties the services to a machine (which protocols
+//! each model speaks, which services its configuration turns on, the
+//! boot-file presets for each model, and moving older configurations
+//! over), over Drongo's settings model ([`services`], [`store`],
+//! [`BootFile`]).
 
-pub use dunnock_localnet::*;
+pub use drongo::{services, store, BootFile};
+use drongo::PREFIX;
 
 pub mod presets;
 
 use crate::config::{Config, NetInterface};
 use crate::machine::Model;
 use services::{set_share_rows, share_rows, yes, Capabilities, ShareRow, Services};
+
+/// What the user is told wherever Local network services can be chosen.
+pub const WAITING_FOR_DRONGO: &str = "Local network services are moving to Drongo. Until Dunnock runs them from there, \
+a machine set to them finds no file, name, time or 10 Mb boot servers on its Ethernet. \
+The settings here are kept, and the boot folder, boot files and startup files still work.";
 
 /// Which local service protocols a machine model speaks.
 pub const fn capabilities(model: Model) -> Capabilities {
@@ -70,14 +87,6 @@ pub fn services_for(cfg: &Config) -> Services {
     services
 }
 
-/// The services `cfg`'s machine sees, on its Ethernet address.
-pub fn link_for(cfg: &Config, local: [u8; 6]) -> LocalLink {
-    let services = services_for(cfg);
-    let clock_offset = cfg.tod_start_unix() - store::now_unix();
-    let time_clock_offset = server_clock_offset(services.time_offset);
-    LocalLink::start_with_time_clock(services, clock_offset, time_clock_offset, local)
-}
-
 /// Move the Pup servers of a configuration from before the local network
 /// services (`<machine>.boot_server`, `<machine>.file_server` and its
 /// folders) to its `[localnet]` section.  Returns whether anything moved.
@@ -129,7 +138,7 @@ pub fn migrate(cfg: &mut Config) -> bool {
 mod tests {
     use super::*;
     use crate::machine::dolphin::ether3::{BootServer, Ether3Node};
-    use gv::{ENQUIRY, POLL};
+    use drongo::{gv::POLL, make_pup, Pup, PupAddr};
 
     fn request(socket: u32, ptype: u8, data: Vec<u8>) -> Vec<u16> {
         let p = Pup {
@@ -143,25 +152,29 @@ mod tests {
     }
 
     #[test]
-    fn registration_without_boot_or_ftp_on_three_megabit_machines() {
+    fn three_megabit_machines_hear_no_grapevine_until_drongo_runs_it() {
         for model in [Model::Alto, Model::Dolphin, Model::Dorado] {
             let mut cfg = Config { model, net_interface: NetInterface::Local, ..Config::default() };
-            let poll = request(POLL, 1, vec![1, 2, 3]);
-            let mut off = BootServer::for_machine(&cfg, Default::default());
-            off.receive(&poll, 0);
-            assert!(off.poll(2_000_000).is_none());
             cfg.options.insert("localnet.grapevine".into(), "true".into());
+            cfg.options.insert("localnet.pup_time".into(), "true".into());
             let mut server = BootServer::for_machine(&cfg, Default::default());
             server.receive(&request(4, 0o220, b"GrapevineRServer".to_vec()), 0);
-            let name = server.poll(2_000_000).unwrap();
-            assert_eq!(&name[12..15], &[0x101, 0, ENQUIRY as u16]);
-            server.receive(&poll, 3_000_000);
-            let reply = server.poll(5_000_000).unwrap();
-            assert_eq!(reply[0], 0x4501);
-            let bytes: Vec<_> = reply[2..].iter().flat_map(|w| w.to_be_bytes()).collect();
-            let p = parse_pup(&bytes).unwrap();
-            assert_eq!((p.ptype, p.id, p.src.socket, p.data), (2, 42, POLL, vec![1, 2, 3]));
+            server.receive(&request(POLL, 1, vec![1, 2, 3]), 0);
+            assert!(server.poll(5_000_000).is_none(), "{model:?}");
         }
+    }
+
+    #[test]
+    fn ten_megabit_machines_on_local_network_services_are_on_a_quiet_ethernet() {
+        let mut cfg = Config { model: Model::Daybreak, net_interface: NetInterface::Local, ..Config::default() };
+        cfg.options.insert("localnet.xns_boot".into(), "true".into());
+        cfg.options.insert("localnet.xns_time".into(), "true".into());
+        let mut link = crate::host::net::link_for(&cfg, [0, 0, 0xaa, 0, 0, 1]);
+        let mut broadcast = vec![0xff; 6];
+        broadcast.extend([0, 0, 0xaa, 0, 0, 1, 0x06, 0x00]);
+        broadcast.resize(60, 0);
+        link.send(&broadcast);
+        assert!(link.poll().is_none());
     }
 
     #[test]

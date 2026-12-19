@@ -529,12 +529,6 @@ pub fn legacy_share_rows(opts: &std::collections::BTreeMap<String, String>, pref
     rows
 }
 
-/// The shares D0FTPDIR names, if it is set.
-pub fn env_shares() -> Option<Vec<crate::localnet::store::Share>> {
-    let v = std::env::var_os("D0FTPDIR")?;
-    Some(std::env::split_paths(&v).filter_map(|p| crate::localnet::store::Share::parse(&p.to_string_lossy())).collect())
-}
-
 /// A Pup "MiscServices" boot server answering D0 microcode requests
 /// (pupType 264b) with the boot file `BFI + 3000b`, sent as data packets of
 /// 3N words (pupType 265b, PupID = 1,,packet number) and an empty end packet.
@@ -548,8 +542,6 @@ pub struct BootServer {
     pending: VecDeque<(u64, Frame, bool)>,
     pub log: Vec<String>,
     eftp: Option<Eftp>,
-    /// Unified multi-host Pup services (FTP, LookupFile, Grapevine, name/time/gateway).
-    pup: Option<crate::localnet::Pup3>,
     /// Name the server answers to in name and address lookups.
     pub name: String,
     /// The Alto Ethernet boot loader (EtherBoot.asm, 254 words starting with
@@ -598,15 +590,10 @@ const EFTP_TURNAROUND_NS: u64 = 10_000_000;
 /// Retransmission interval for unacknowledged EFTP packets.
 const EFTP_RETRY_NS: u64 = 1_000_000_000;
 const MISC_SOCKET: u16 = 4;
-/// Pup network number of the 3 Mb/s wire.
-const PUP_NET: u16 = 1;
 /// 3 Mb Ethernet type of a Breath of Life packet.
 const BREATH_OF_LIFE: u16 = 0o602;
 /// Interval between Breath of Life packets.
 const BOL_PERIOD_NS: u64 = 5_000_000_000;
-/// 3 Mb Ethernet type of Xerox Network Systems (Internet Datagram Protocol)
-/// packets, which Pilot 11 and later use beside Pup.
-const NS: u16 = 0o3000;
 /// Seconds from 1 January 1901 (the NS and Pilot epoch) to 1 January 1970.
 const EPOCH_1901_TO_1970: u64 = 2_177_452_800;
 
@@ -634,36 +621,23 @@ impl BootServer {
         let bol = dir.is_dir().then(|| std::fs::read(dir.join("BreathOfLife")).ok()).flatten().map(|b| b.chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect());
         BootServer {
             host, dir, overrides: BTreeMap::new(), boot_store: None,
-            pending: VecDeque::new(), log: Vec::new(), eftp: None, pup: None,
+            pending: VecDeque::new(), log: Vec::new(), eftp: None,
             name: "Dunnock".into(), bol, bol_next: BOL_PERIOD_NS, boot: true,
         }
     }
 
-    /// All three 3 Mb machines expose the same optional services. D0FTPDIR
-    /// can supply folders independently for the hardware test harness.
+    /// The boot service of a 3 Mb machine's local network services: its
+    /// boot folder and boot file table.  The other Pup services (FTP,
+    /// Grapevine, name and time) wait for Drongo
+    /// ([`crate::localnet::WAITING_FOR_DRONGO`]).
     pub fn for_machine(cfg: &crate::config::Config, dir: PathBuf) -> Self {
-        let mut services = crate::localnet::services_for(cfg);
-        if let Some(files) = env_shares() {
-            services.file_server = !files.is_empty();
-            services.shares = files;
-        }
-        let clock_offset = cfg.tod_start_unix() - crate::localnet::store::now_unix();
-        let time_clock_offset = crate::localnet::server_clock_offset(services.time_offset);
+        let services = crate::localnet::services_for(cfg);
         let mut server = Self::new(1, dir);
         server.boot = services.pup_boot;
-        if !server.boot {
-            server.bol = None;
-        }
         if server.boot {
             server.configure_boot_files(&services);
-        }
-        let active = services.pup_boot
-            || (services.file_server && !services.shares.is_empty())
-            || services.grapevine
-            || services.pup_time
-            || services.xns_time;
-        if active {
-            server.pup = Some(crate::localnet::Pup3::with_time_clock(PUP_NET as u8, services, clock_offset, time_clock_offset));
+        } else {
+            server.bol = None;
         }
         server
     }
@@ -705,39 +679,24 @@ impl BootServer {
         (packet.len() == 0o426 - 0o31 + 1 && packet.starts_with(&[0, 0o602])).then_some(packet)
     }
 
-    /// The built-in Pup host as configured: the boot service if `boot`,
-    /// the Pup FTP server sharing `files` if given.  With neither, the
-    /// host answers nothing, as on a wire with no servers.
-    pub fn configured(host: u8, dir: PathBuf, boot: bool, files: Vec<crate::localnet::store::Share>) -> BootServer {
+    /// The built-in Pup host with its boot service on or off.  Off, it
+    /// answers nothing, as on a wire with no servers.
+    pub fn configured(host: u8, dir: PathBuf, boot: bool) -> BootServer {
         let mut s = BootServer::new(host, dir);
         s.boot = boot;
         if !boot {
             s.bol = None;
-        }
-        if !files.is_empty() {
-            s = s.with_files(files);
-        } else if boot {
-            let services = crate::localnet::services::Services {
-                pup_time: true,
-                xns_time: true,
-                ..Default::default()
-            };
-            s.pup = Some(crate::localnet::Pup3::new(
-                PUP_NET as u8,
-                services,
-                -(PERIOD_SHIFT_SECS as i64),
-            ));
         }
         s
     }
 
     /// Whether the host answers anything at all.
     fn on(&self) -> bool {
-        self.boot || self.pup.is_some()
+        self.boot
     }
 
     fn answers_host(&self, dst: u8) -> bool {
-        dst == self.host || self.pup.as_ref().is_some_and(|p| p.has_host(dst))
+        dst == self.host
     }
 
     /// The Breath of Life packet: broadcast, from this host, of type 602b,
@@ -748,19 +707,6 @@ impl BootServer {
         f.extend_from_slice(&loader[2.min(loader.len())..]);
         f.resize(256, 0);
         f
-    }
-
-    /// Publish `shares` through the unified multi-host Pup FTP server.
-    pub fn with_files(mut self, shares: Vec<crate::localnet::store::Share>) -> BootServer {
-        let services = crate::localnet::services::Services {
-            file_server: !shares.is_empty(),
-            shares,
-            pup_time: true,
-            xns_time: true,
-            ..Default::default()
-        };
-        self.pup = Some(crate::localnet::Pup3::new(PUP_NET as u8, services, -(PERIOD_SHIFT_SECS as i64)));
-        self
     }
 
     /// Answer BootDirectory requests (MiscServices socket 4, Pup type 257b).
@@ -952,12 +898,6 @@ impl Ether3Node for BootServer {
         if !self.on() {
             return;
         }
-        if frame.len() >= 17 && frame[1] == NS {
-            if let Some(pup) = &mut self.pup {
-                pup.receive_ns(frame, now);
-            }
-            return;
-        }
         if frame.len() < 13 || frame[1] != PUP {
             return;
         }
@@ -994,11 +934,7 @@ impl Ether3Node for BootServer {
             }
             if ptype == BOOT_FILE_REQUEST || (self.eftp.is_some() && frame[7..9] == [0, EFTP_SOCKET]) {
                 self.eftp_receive(frame, now);
-                return;
             }
-        }
-        if let Some(pup) = &mut self.pup {
-            pup.receive(frame, now);
         }
     }
 
@@ -1007,9 +943,6 @@ impl Ether3Node for BootServer {
             for l in self.log.drain(..) {
                 eprintln!("{now}: {l}");
             }
-        }
-        if let Some(f) = self.pup.as_mut().and_then(|p| p.poll(now)) {
-            return Some(f);
         }
         if now >= self.bol_next {
             if let Some(loader) = &self.bol {
@@ -1039,8 +972,7 @@ impl Ether3Node for BootServer {
 
     fn next_event(&self) -> u64 {
         let bol = if self.bol.is_some() { self.bol_next } else { u64::MAX };
-        let pup = self.pup.as_ref().map_or(u64::MAX, |p| p.next_event());
-        self.pending.front().map_or(u64::MAX, |p| p.0).min(pup).min(bol)
+        self.pending.front().map_or(u64::MAX, |p| p.0).min(bol)
     }
 }
 

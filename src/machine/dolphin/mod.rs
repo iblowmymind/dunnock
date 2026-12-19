@@ -392,16 +392,12 @@ pub fn load_boot_rom(dir: &std::path::Path) -> io::Result<Vec<u64>> {
 /// The standard board complement: a 3 Mb Ethernet with a boot server and a
 /// UTVFC display/keyboard controller.
 pub fn default_boards(rom_dir: &std::path::Path) -> Vec<Box<dyn Controller>> {
-    boards_with_disk(rom_dir, None, Vec::new())
+    boards_with_disk(rom_dir, None)
 }
 
 /// The standard boards plus an RDC, with `disk` mounted as drive 0.
-/// `files`, if any, are published by the Pup FTP server.
-pub fn boards_with_disk(rom_dir: &std::path::Path, disk: Option<rdc::Sa4000>, files: Vec<crate::localnet::store::Share>) -> Vec<Box<dyn Controller>> {
-    let mut server = ether3::BootServer::new(0o1, rom_dir.join("boot"));
-    if !files.is_empty() {
-        server = server.with_files(files);
-    }
+pub fn boards_with_disk(rom_dir: &std::path::Path, disk: Option<rdc::Sa4000>) -> Vec<Box<dyn Controller>> {
+    let server = ether3::BootServer::new(0o1, rom_dir.join("boot"));
     let mut v: Vec<Box<dyn Controller>> =
         vec![Box::new(ether3::Ether3::new(0o100, Box::new(server))), Box::new(utvfc::Utvfc::new(utvfc::Terminal::Csl))];
     if let Some(d) = disk {
@@ -797,7 +793,7 @@ mod trace_tests {
             }
             dk
         });
-        let mut d = super::Dolphin::with_parts(super::load_boot_rom(&dir).unwrap(), &cards, super::boards_with_disk(&dir, disk, super::ether3::env_shares().unwrap_or_default()));
+        let mut d = super::Dolphin::with_parts(super::load_boot_rom(&dir).unwrap(), &cards, super::boards_with_disk(&dir, disk));
         // D0TERM=lf: the large-format monitor instead of the CSL one.
         if std::env::var("D0TERM").as_deref() == Ok("lf") {
             for b in d.bus.boards.iter_mut() {

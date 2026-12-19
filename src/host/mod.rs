@@ -11,7 +11,7 @@
 //! * [`scan`]: the page on a scanner's glass
 //! * [`clock`]: host time that stops while the machine is paused
 
-pub use dunnock_localnet::clock;
+pub use drongo::clock;
 pub mod media;
 pub mod net;
 pub mod print;

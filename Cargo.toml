@@ -1,6 +1,8 @@
 [workspace]
-members = [".", "crates/localnet"]
-default-members = [".", "crates/localnet"]
+members = ["."]
+# Drongo (the network services) is a submodule with its own lints, tests
+# and lock file; Dunnock builds it as a dependency only.
+exclude = ["crates/drongo"]
 
 [workspace.package]
 version = "1.2.0"
@@ -35,7 +37,7 @@ arboard = { version = "3.6", optional = true, default-features = false, features
 vt100 = { version = "0.18", optional = true }
 unicode-width = { version = "0.2", optional = true }
 cpal = { version = "0.18", optional = true }
-dunnock-localnet = { path = "crates/localnet" }
+drongo = { path = "crates/drongo" }
 miniz_oxide = "0.8"
 libloading = "0.8"
 

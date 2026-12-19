@@ -19,7 +19,7 @@
 //! (`rigid`) or the large-disk controller with up to four Trident drives
 //! (`controller = trident`, `trident0` .. `trident3`); never both.
 
-pub use dunnock_localnet::time::{host_utc_offset, ClockOffset, DateTime};
+pub use drongo::time::{host_utc_offset, ClockOffset, DateTime};
 use crate::machine::daybreak::sysconfig::SysConfig;
 use crate::machine::Model;
 use std::fmt::Write as _;

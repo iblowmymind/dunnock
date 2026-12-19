@@ -51,10 +51,6 @@ fn text_parsers_refuse_what_they_cannot_read() {
         let _ = dunnock::host::print::Paper::by_name(&s);
         let _ = dunnock::localnet::BootFile::parse(&s);
         let _ = dunnock::localnet::store::Share::parse(&s);
-        let _ = dunnock::localnet::store::Request::parse(Some(&s), &s, Some(&s), Some(&s));
-        let _ = dunnock::localnet::store::pattern(&s, "Cedar>Top>X.df");
-        let _ = dunnock::localnet::store::parse_date(&s);
-        let _ = dunnock::localnet::ftp::parse_plist(s.as_bytes());
         if round % 20 == 0 {
             let _ = dunnock::machine::dolphin::altopack::AltoPack::parse(&random.bytes(2000));
             let file = dir.join("c.cfg");

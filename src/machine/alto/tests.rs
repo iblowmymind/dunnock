@@ -3,8 +3,7 @@
 use crate::machine::Machine;
 
 /// ALCTL=<control dir>, ALDISK=<Diablo image>, ALSECS=<emulated seconds>,
-/// ALKEYS=<power-on keys>, ALBOOTSERVER=true, ALBOOTDIR=<boot files>
-/// (D0FTPDIR shares a folder over Pup FTP).
+/// ALKEYS=<power-on keys>, ALBOOTSERVER=true, ALBOOTDIR=<boot files>.
 #[test]
 #[ignore]
 fn alto_session() {

@@ -4,7 +4,7 @@ pub mod floppy;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-pub use dunnock_localnet::fs::write_atomic;
+pub use drongo::fs::write_atomic;
 
 /// When unsaved writes are next written back to their file: every so
 /// often while there are any, and, once a write-back has failed (a full

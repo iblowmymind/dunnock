@@ -273,15 +273,14 @@ impl Ether {
 
     /// A controller whose wire carries the built-in Pup host (host 1, as on
     /// the Dolphin): microcode boot files `<n>.eb` from `boot_dir`, Alto boot
-    /// files / Breath of Life / BootDirectory as for the Dolphin, and, if
-    /// `files` names any, a Pup FTP server publishing those folders.
-    pub fn with_boot_server(host: u8, boot_dir: PathBuf, files: Vec<crate::localnet::store::Share>) -> Ether {
-        Ether::with_servers(host, boot_dir, true, files)
+    /// files / Breath of Life / BootDirectory as for the Dolphin.
+    pub fn with_boot_server(host: u8, boot_dir: PathBuf) -> Ether {
+        Ether::with_servers(host, boot_dir, true)
     }
 
     /// As `with_boot_server`, with the boot service switched on or off.
-    pub fn with_servers(host: u8, boot_dir: PathBuf, boot: bool, files: Vec<crate::localnet::store::Share>) -> Ether {
-        let s = BootServer::configured(0o1, boot_dir, boot, files);
+    pub fn with_servers(host: u8, boot_dir: PathBuf, boot: bool) -> Ether {
+        let s = BootServer::configured(0o1, boot_dir, boot);
         Self::with_server(host, s)
     }
 
@@ -991,7 +990,7 @@ mod tests {
         let words: Vec<u16> = (0..556u32).map(|i| if i < 256 { 0o7777 } else { i as u16 }).collect();
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
         std::fs::write(dir.join("3110.eb"), bytes).unwrap();
-        let mut e = Ether::with_boot_server(0o42, dir.clone(), Vec::new());
+        let mut e = Ether::with_boot_server(0o42, dir.clone());
         e.output(ECONTROL, TURN_ON_RX, 0);
         e.output(ECONTROL, TURN_ON_TX, 0);
         // MicrocodeBootRequest as B/InitialEther.mc 64-76 builds it.

@@ -134,7 +134,7 @@ fn altomesa_initmap_runs() {
 }
 
 /// A persistent Dorado session: D1CTL=<dir> (commands as in machine::ctl),
-/// D1KEYS=<boot keys held>, D1DISK=<Trident image>, D0FTPDIR=<file server>.
+/// D1KEYS=<boot keys held>, D1DISK=<Trident image>.
 #[test]
 #[ignore]
 fn dorado_session() {
