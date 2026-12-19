@@ -3,7 +3,7 @@ use super::{release, Category};
 pub(super) const CATEGORIES: &[Category] = &[
     Category {
         title: "Alto OS and Mesa",
-        setup: "Enable Pup boot. Set Power-on keys and Partition key to None.",
+        setup: "Enable Pup boot. Set Alternate boot to Normal and Partition key to None.",
         releases: &[
             release(
                 "Alto OS 20/16 • Mesa 6",
@@ -36,8 +36,8 @@ pub(super) const CATEGORIES: &[Category] = &[
                 BootTool finish (Cedar continues past the missing XC1-2-2-Fonts.df warning). Because \
                 create u on an unformatted disk installs InitialEtherAltoMesaDorado.eb, boot into Iago \
                 once more (hold P + L, or use BootTool with switch L) and run Install Initial Microcode \
-                (accepting [Cyan]<Cedar6.1>Top>InitialDiskDorado.eb). Thereafter, set Power-on keys back \
-                to None (Partition key None) and start — a plain boot loads Cedar from RD0 (hold F for a \
+                (accepting [Cyan]<Cedar6.1>Top>InitialDiskDorado.eb). Thereafter, set Alternate boot back \
+                to Normal (Partition key None) and start — a plain boot loads Cedar from RD0 (hold F for a \
                 full boot or L for Iago). Once logged in, run Checkpoint in CommandTool for fast rollback \
                 on subsequent boots.\n\
                 T-300 disk checks passed. On a T-80, BringOver \
@@ -65,11 +65,11 @@ pub(super) const CATEGORIES: &[Category] = &[
     Category {
         title: "Interlisp-D",
         setup: "Select 4 MW, Large format and a blank Alto/Pilot T-300 (or T-80). Enable Pup boot and \
-                Pup FTP. Set Power-on keys to NetExec (Backspace + quote) and Partition key to None.\n\
+                Pup FTP. Set Alternate boot to NetExec and Partition key to None.\n\
                 At BCPL Net Executive enter NewOs.boot. Answer Y to install, Y to the long dialog, Y to \
                 ERASE, Y to both disks, Y to 406 cylinders and Y to 14 sectors, then OK, a disk name and \
                 N for password. Enter Dunnock as host and Alto as directory (served from _CD8_ / alto). \
-                After NewOs finishes, set Power-on keys back to None so the Dorado boots from disk. (If a \
+                After NewOs finishes, set Alternate boot back to Normal so the Dorado boots from disk. (If a \
                 fresh partition needs header initialization run DiEx.boot from NetExec first; \
                 Scavenger.boot checks or repairs it.)\n\
                 At the Alto Executive prepare the swap file as in NewUserDisk.cm:\n\
@@ -201,13 +201,13 @@ pub(super) const CATEGORIES: &[Category] = &[
         releases: &[
             release(
                 "BCPL and Mesa Net Executive",
-                "Choose Power-on keys → NetExec and start. Type ? to list files. Enter MesaNetExec.boot \
+                "Choose Alternate boot → NetExec and start. Type ? to list files. Enter MesaNetExec.boot \
                 for Mesa.",
             )
                 .network("1132-alto"),
             release(
                 "DMT",
-                "Leave the rigid disk empty, set Power-on keys to None and start. The Alto emulator \
+                "Leave the rigid disk empty, set Alternate boot to Normal and start. The Alto emulator \
                 requests boot file 0.",
             )
                 .network("1132-alto"),

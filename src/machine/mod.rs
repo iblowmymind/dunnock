@@ -35,6 +35,13 @@ pub enum Model {
     ViewBoard3,
 }
 
+/// One alternate boot: how the configuration stores it and its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AltBoot {
+    pub key: &'static str,
+    pub label: &'static str,
+}
+
 impl Model {
     pub const ALL: [Model; 9] = [
         Model::Alto,
@@ -94,33 +101,31 @@ impl Model {
         matches!(self, Model::Dorado | Model::Alto)
     }
 
-    /// Whether the machine has an Alternate Boot menu: the 8010's boot
-    /// devices, or the device letter on a ViewBoard's TCALLEE command line.
+    /// Whether the machine has an alternate boot: the 8010's boot devices,
+    /// the device letter on a ViewBoard's TCALLEE command line, or the keys
+    /// held at power-on on the Dolphin and Dorado.  Settings, the Machine ▸
+    /// Alternate Boot menu and the overview all offer the same choices.
     pub fn has_alternate_boot(self) -> bool {
-        matches!(self, Model::Dandelion) || self.is_viewboard()
+        !self.alternate_boots().is_empty()
     }
 
-    /// The boot devices the Alternate Boot menu offers.
-    pub fn boot_devices(self) -> Vec<crate::config::BootDevice> {
+    /// The alternate boots, the normal boot first: each one's configuration
+    /// key and its name.
+    pub fn alternate_boots(self) -> Vec<AltBoot> {
         use crate::config::BootDevice;
-        if self.is_viewboard() {
-            vec![BootDevice::Default, BootDevice::Floppy, BootDevice::Ethernet]
-        } else {
-            BootDevice::ALL.into_iter().filter(|b| self == Model::Dandelion || !b.dandelion_only()).collect()
+        let device = |b: BootDevice| AltBoot { key: b.key(), label: b.label() };
+        match self {
+            Model::Dandelion => BootDevice::ALL.into_iter().map(device).collect(),
+            m if m.is_viewboard() => [BootDevice::Default, BootDevice::Floppy, BootDevice::Ethernet].into_iter().map(device).collect(),
+            Model::Dolphin => std::iter::once(AltBoot { key: "default", label: "Normal" })
+                .chain(dolphin::BOOT_SELECTIONS.iter().map(|s| AltBoot { key: s.0, label: s.3 }))
+                .collect(),
+            Model::Dorado => [AltBoot { key: "", label: "Normal" }, AltBoot { key: "BS QUOTE", label: "NetExec" }]
+                .into_iter()
+                .chain(dorado::system::BOOT_KEYS.iter().map(|b| AltBoot { key: b.0, label: b.1 }))
+                .collect(),
+            _ => Vec::new(),
         }
-    }
-
-    /// A boot device as this machine's menus name it.
-    pub fn boot_label(self, b: crate::config::BootDevice) -> &'static str {
-        use crate::config::BootDevice;
-        if self.is_viewboard() {
-            return match b {
-                BootDevice::Floppy | BootDevice::FloppyDiagnostics => "Floppy (F)",
-                BootDevice::Ethernet | BootDevice::EthernetDiagnostics | BootDevice::AlternateEthernet => "Ethernet (E)",
-                _ => "Virtual disk (D)",
-            };
-        }
-        b.label()
     }
 
     /// Whether the machine has a four-digit maintenance panel to show.
@@ -386,9 +391,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn alternate_boot_is_on_the_8010_and_viewboards() {
+    fn alternate_boot_is_on_the_8010_dolphin_dorado_and_viewboards() {
         for model in Model::ALL {
-            assert_eq!(model.has_alternate_boot(), model == Model::Dandelion || model.is_viewboard(), "{model:?}");
+            let expect = matches!(model, Model::Dandelion | Model::Dolphin | Model::Dorado) || model.is_viewboard();
+            assert_eq!(model.has_alternate_boot(), expect, "{model:?}");
+        }
+    }
+
+    #[test]
+    fn every_alternate_boot_round_trips() {
+        for model in Model::ALL {
+            let boots = model.alternate_boots();
+            if let Some(first) = boots.first() {
+                assert_eq!(first.label, "Normal", "{model:?}");
+                assert_eq!(crate::config::Config { model, ..Default::default() }.alternate_boot_label(), Some("Normal"), "{model:?}");
+            }
+            for b in boots {
+                let mut cfg = crate::config::Config { model, ..Default::default() };
+                cfg.set_alternate_boot(b.key);
+                assert_eq!(cfg.alternate_boot(), b.key, "{model:?}");
+                assert_eq!(cfg.alternate_boot_label(), Some(b.label), "{model:?}");
+            }
         }
     }
 

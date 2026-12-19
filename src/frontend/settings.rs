@@ -358,7 +358,7 @@ impl Settings {
         if e.name.trim().is_empty() {
             return Err("Enter a machine name".into());
         }
-        for (what, v) in [("RS232C port", &e.rs232), ("printer port", &e.dce)] {
+        for (what, v) in [("Serial", &e.rs232), ("Printer", &e.dce)] {
             crate::serial::Link::check(v).map_err(|err| format!("{what}: {err}"))?;
         }
         Ok(e)
@@ -532,6 +532,33 @@ impl Settings {
         });
     }
 
+    /// The machine's Boot card: its alternate boot, as the Machine ▸
+    /// Alternate Boot menu offers it.
+    fn alternate_boot_card(&mut self, ui: &mut egui::Ui, extra: impl FnOnce(&mut egui::Ui, &mut Config), hint: &str) {
+        let mut key = self.edit.alternate_boot();
+        let boots = self.edit.model.alternate_boots();
+        let shown = self.edit.alternate_boot_label().unwrap_or("");
+        let edit = &mut self.edit;
+        widgets::card(ui, "Boot", |ui| {
+            widgets::form(ui, "altboot", |ui| {
+                widgets::row(ui, "Alternate boot", |ui| {
+                    egui::ComboBox::from_id_salt("altbootsel").width(240.0).selected_text(shown).show_ui(ui, |ui| {
+                        for b in &boots {
+                            ui.selectable_value(&mut key, b.key.to_string(), b.label);
+                        }
+                    });
+                });
+                extra(ui, edit);
+            });
+            if !hint.is_empty() {
+                widgets::hint(ui, hint);
+            }
+        });
+        if key != self.edit.alternate_boot() {
+            self.edit.set_alternate_boot(&key);
+        }
+    }
+
     fn system(&mut self, ui: &mut egui::Ui) {
         match self.edit.model {
             Model::Dandelion => {
@@ -556,6 +583,7 @@ impl Settings {
                     });
                     ui.checkbox(&mut self.edit.print_server, "Print-server (LSEP) wakeups");
                 });
+                self.alternate_boot_card(ui, |_, _| {}, "Takes effect at the next reset.");
             }
             Model::Dolphin => self.dolphin_system(ui),
             Model::ViewBoard1 | Model::ViewBoard2 | Model::ViewBoard3 => self.viewboard_system(ui),
@@ -597,7 +625,6 @@ impl Settings {
     }
 
     fn viewboard_system(&mut self, ui: &mut egui::Ui) {
-        use crate::config::BootDevice;
         let vb1 = self.edit.model == Model::ViewBoard1;
         let key = "viewboard.display".to_string();
         let current = self.edit.options.get(&key).cloned().unwrap_or_default();
@@ -605,19 +632,21 @@ impl Settings {
         // A choice the board cannot show (the 19-inch display after
         // switching from ViewBoard I) falls back to the board's default.
         let mut choice = if valid(current.trim()) { current.trim().to_string() } else if vb1 { "19in".to_string() } else { "1024x768".to_string() };
+        // Every display by its resolution, smallest first; the 19-inch
+        // display (ViewBoard I's own, stored as "19in") is the largest.
         let label = |c: &str| match c {
-            "19in" => "19-inch display (1152 × 864)".to_string(),
-            s => format!("PC display, {}", s.replace('x', " × ")),
+            "19in" => "1152 × 864".to_string(),
+            s => s.replace('x', " × "),
         };
         widgets::card(ui, "Display", |ui| {
             widgets::form(ui, "vbsys", |ui| {
                 widgets::row(ui, "Screen", |ui| {
                     egui::ComboBox::from_id_salt("vbdsp").width(240.0).selected_text(label(&choice)).show_ui(ui, |ui| {
-                        if vb1 {
-                            ui.selectable_value(&mut choice, "19in".to_string(), label("19in"));
-                        }
                         for s in ["640x480", "800x600", "1024x768"] {
                             ui.selectable_value(&mut choice, s.to_string(), label(s));
+                        }
+                        if vb1 {
+                            ui.selectable_value(&mut choice, "19in".to_string(), label("19in"));
                         }
                     });
                 });
@@ -626,29 +655,8 @@ impl Settings {
         if choice != current {
             self.edit.options.insert(key, choice);
         }
-        // TCALLEE's command line: D (rigid disk, the default), F or E.
-        let boot_label = |b: BootDevice| match b {
-            BootDevice::Floppy => "Floppy (F)",
-            BootDevice::Ethernet => "Ethernet (E)",
-            _ => "Virtual disk (D)",
-        };
-        let mut boot = match self.edit.boot {
-            BootDevice::Floppy | BootDevice::FloppyDiagnostics => BootDevice::Floppy,
-            BootDevice::Ethernet | BootDevice::EthernetDiagnostics | BootDevice::AlternateEthernet => BootDevice::Ethernet,
-            _ => BootDevice::Default,
-        };
-        widgets::card(ui, "Boot", |ui| {
-            widgets::form(ui, "vbboot", |ui| {
-                widgets::row(ui, "Boot from", |ui| {
-                    egui::ComboBox::from_id_salt("vbbootdev").width(240.0).selected_text(boot_label(boot)).show_ui(ui, |ui| {
-                        for b in [BootDevice::Default, BootDevice::Floppy, BootDevice::Ethernet] {
-                            ui.selectable_value(&mut boot, b, boot_label(b));
-                        }
-                    });
-                });
-            });
-        });
-        self.edit.boot = boot;
+        // TCALLEE's command line: D (the virtual disk, the normal boot), F or E.
+        self.alternate_boot_card(ui, |_, _| {}, "Takes effect at the next reset.");
     }
 
     fn dolphin_system(&mut self, ui: &mut egui::Ui) {
@@ -658,7 +666,6 @@ impl Settings {
         let mut crystal = get(opts, "crystal_mhz", "40");
         let mut kw = get(opts, "storage_card_kwords", "96");
         let mut terminal = get(opts, "terminal", "lf");
-        let mut boot = get(opts, "boot", "default");
         widgets::card(ui, "Processor", |ui| {
             widgets::form(ui, "d0sys", |ui| {
                 widgets::row(ui, "Memory boards", |ui| {
@@ -695,30 +702,11 @@ impl Settings {
                 });
             });
         });
-        widgets::card(ui, "Boot", |ui| {
-            widgets::form(ui, "d0boot", |ui| {
-                widgets::row(ui, "Power-on keys", |ui| {
-                    let label = |b: &str| -> String {
-                        match crate::machine::dolphin::BOOT_SELECTIONS.iter().find(|s| s.0 == b) {
-                            Some((n, k, _)) => format!("{n} (keys {k})"),
-                            None => "None (default)".to_string(),
-                        }
-                    };
-                    egui::ComboBox::from_id_salt("d0bootsel").width(240.0).selected_text(label(&boot)).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut boot, "default".to_string(), label("default"));
-                        for (n, _, _) in crate::machine::dolphin::BOOT_SELECTIONS.iter() {
-                            ui.selectable_value(&mut boot, n.to_string(), label(n));
-                        }
-                    });
-                });
-            });
-            widgets::hint(ui, "To reboot with these keys, hold the keys and press Pause.");
-        });
-        opts.insert("dolphin.boot".into(), boot);
         opts.insert("dolphin.storage_boards".into(), boards);
         opts.insert("dolphin.storage_card_kwords".into(), kw);
         opts.insert("dolphin.crystal_mhz".into(), crystal);
         opts.insert("dolphin.terminal".into(), terminal);
+        self.alternate_boot_card(ui, |_, _| {}, "Takes effect at the next reset.");
     }
 
     fn dorado_system(&mut self, ui: &mut egui::Ui) {
@@ -727,8 +715,6 @@ impl Settings {
         let mut mem = get(opts, "memory_mw", "1");
         let mut dispm = get(opts, "dispm", "false");
         let mut monitor = get(opts, "monitor", "alto");
-        let mut keys = get(opts, "boot_keys", "").trim().to_ascii_uppercase();
-        let mut pkey = get(opts, "partition_key", "").trim().to_string();
         widgets::card(ui, "Processor", |ui| {
             widgets::form(ui, "d1sys", |ui| {
                 widgets::row(ui, "Memory", |ui| {
@@ -739,43 +725,6 @@ impl Settings {
                     });
                 });
             });
-        });
-        widgets::card(ui, "Boot", |ui| {
-            widgets::form(ui, "d1boot", |ui| {
-                widgets::row(ui, "Power-on keys", |ui| {
-                    let label = |k: &str| -> String {
-                        if k == "BS QUOTE" {
-                            return "NetExec (Backspace + quote)".into();
-                        }
-                        match crate::machine::dorado::system::BOOT_KEYS.iter().find(|b| b.0 == k) {
-                            Some((k, what, bfn)) => format!("{what} (key {k}, boot file {bfn:o})"),
-                            None => "None (disk, Ethernet 110)".to_string(),
-                        }
-                    };
-                    egui::ComboBox::from_id_salt("d1keys").width(240.0).selected_text(label(&keys)).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut keys, String::new(), label(""));
-                        ui.selectable_value(&mut keys, "BS QUOTE".into(), label("BS QUOTE"));
-                        for (k, _, _) in crate::machine::dorado::system::BOOT_KEYS {
-                            ui.selectable_value(&mut keys, k.to_string(), label(k));
-                        }
-                    });
-                });
-                widgets::row(ui, "Partition key", |ui| {
-                    let label = |k: &str| -> String {
-                        match crate::machine::dorado::system::PARTITION_KEYS.iter().find(|p| p.0 == k) {
-                            Some((k, n)) => format!("{k} (partition {n})"),
-                            None => "None (default)".to_string(),
-                        }
-                    };
-                    egui::ComboBox::from_id_salt("d1pkey").width(240.0).selected_text(label(&pkey)).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut pkey, String::new(), label(""));
-                        for (k, _) in crate::machine::dorado::system::PARTITION_KEYS {
-                            ui.selectable_value(&mut pkey, k.to_string(), label(k));
-                        }
-                    });
-                });
-            });
-            widgets::hint(ui, "Use partition keys 1-9 for AltoMesaDorado or DoradoLispMC and 1-5 for Smalltalk-80.");
         });
         widgets::card(ui, "Display", |ui| {
             widgets::form(ui, "d1disp", |ui| {
@@ -797,11 +746,31 @@ impl Settings {
         opts.insert("dorado.memory_mw".into(), mem);
         opts.insert("dorado.dispm".into(), dispm);
         opts.insert("dorado.monitor".into(), monitor);
-        opts.insert("dorado.boot_keys".into(), keys);
-        opts.insert("dorado.partition_key".into(), pkey);
         opts.remove("dorado.microcode");
         opts.remove("dorado.start");
         opts.remove("dorado.boot");
+        self.alternate_boot_card(
+            ui,
+            |ui, edit| {
+                let mut pkey = edit.option("dorado.partition_key").unwrap_or("").trim().to_string();
+                widgets::row(ui, "Partition key", |ui| {
+                    let label = |k: &str| -> String {
+                        match crate::machine::dorado::system::PARTITION_KEYS.iter().find(|p| p.0 == k) {
+                            Some((k, n)) => format!("{k} (partition {n})"),
+                            None => "None (default)".to_string(),
+                        }
+                    };
+                    egui::ComboBox::from_id_salt("d1pkey").width(240.0).selected_text(label(&pkey)).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut pkey, String::new(), label(""));
+                        for (k, _) in crate::machine::dorado::system::PARTITION_KEYS {
+                            ui.selectable_value(&mut pkey, k.to_string(), label(k));
+                        }
+                    });
+                });
+                edit.options.insert("dorado.partition_key".into(), pkey);
+            },
+            "Takes effect at the next reset. Use partition keys 1-9 for AltoMesaDorado or DoradoLispMC and 1-5 for Smalltalk-80.",
+        );
     }
 
     fn alto_system(&mut self, ui: &mut egui::Ui) {
@@ -1173,7 +1142,7 @@ impl Settings {
         let d = self.edit.model == Model::Dandelion;
         widgets::card(ui, "Serial ports", |ui| {
             widgets::form(ui, "serial", |ui| {
-                for (label, v) in [(if d { "RS232C (option)" } else { "RS232C port A" }, &mut self.edit.rs232), (if d { "Printer port" } else { "DCE port" }, &mut self.edit.dce)] {
+                for (label, v) in [("Serial", &mut self.edit.rs232), ("Printer", &mut self.edit.dce)] {
                     widgets::row(ui, label, |ui| {
                         ui.add(widgets::text_edit(v));
                         if crate::serial::Link::check(v).is_err() {
@@ -1184,13 +1153,13 @@ impl Settings {
             });
             widgets::hint(ui, "none, console, printer[:PAPER], 4045[:PAPER], listen:PORT, connect:HOST:PORT or file:PATH");
             if d {
-                widgets::hint(ui, "For TTY Services operation (an 8000 server without a monitor), set the Printer port to console.");
+                widgets::hint(ui, "For TTY Services operation (an 8000 server without a monitor), set Printer to console.");
             }
         });
         if d {
             widgets::card(ui, "Monitor", |ui| {
                 ui.checkbox(&mut self.edit.headless, "Headless operation");
-                widgets::hint(ui, "Disables the monitor, useful for Services operation. Use a serial console on the Printer port.");
+                widgets::hint(ui, "Disables the monitor, useful for Services operation. Use a serial console on Printer.");
             });
         }
     }

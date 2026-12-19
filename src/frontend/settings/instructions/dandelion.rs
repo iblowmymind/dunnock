@@ -241,7 +241,7 @@ pub(super) const CATEGORIES: &[Category] = &[
             release(
                 "Network Services 11.2",
                 "These floppies are the 80/300MB (Trident) edition. Choose Trident disks in Storage with a new \
-                T-300 or T-80 in unit 0, set the Printer port to console and boot 130K35791.IMD from Floppy. \
+                T-300 or T-80 in unit 0, set Printer to console and boot 130K35791.IMD from Floppy. \
                 At the console: Partition for Services, then Install System Software (insert 130K35801.IMD and \
                 130K35811.IMD when asked). Set the clock to December 1997, eject the floppy and boot Rigid disk \
                 (it also boots the Trident). Answer N, 3, create the file system, choose 1,2,3 and give each group \
@@ -269,7 +269,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 ]),
             release(
                 "Rigid Disk Diagnostics 8.0",
-                "Select Trident disks in Storage and create an 80MB or 300MB pack in unit 0 (New Disk), set the Printer port to console and boot \
+                "Select Trident disks in Storage and create an 80MB or 300MB pack in unit 0 (New Disk), set Printer to console and boot \
                 130K00541.IMD from Floppy. Log in at the console as System Administrator (password \
                 STSNEP). Format Disk, Confidence Test and Physical Volume Scavenger complete.",
             )

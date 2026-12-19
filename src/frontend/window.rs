@@ -627,7 +627,7 @@ impl App {
                     ui.allocate_ui_with_layout(egui::vec2(preview, 0.), egui::Layout::top_down(egui::Align::Min), |ui| monitor(ui, s, &p.config.display_name()));
                 });
                 widgets::card(ui, "Storage", |ui| details(ui, "storage", &storage_rows(&p.config)));
-                widgets::card(ui, "Perhiperals", |ui| details(ui, "network", &network_rows(&p.config)));
+                widgets::card(ui, "Peripherals", |ui| details(ui, "network", &network_rows(&p.config)));
                 widgets::card(ui, "Properties", |ui| {
                     let folder = p.folder();
                     details(ui, "files", &[("Machine directory".to_string(), folder.display().to_string())]);
@@ -940,6 +940,8 @@ fn state_text(s: Option<&Session>) -> &'static str {
 
 type Rows = Vec<(String, String)>;
 
+/// What the overview shows: only what can be configured, as Settings names
+/// it; nothing that is fixed in the hardware.
 fn system_rows(c: &Config) -> Rows {
     let mut r: Rows = Vec::new();
     match c.model {
@@ -947,11 +949,9 @@ fn system_rows(c: &Config) -> Rows {
             r.push(("Memory".into(), format!("{} KW", c.memory_kw)));
         }
         Model::ViewBoard1 | Model::ViewBoard2 | Model::ViewBoard3 => {
-            r.push(("Memory".into(), "4 MB".into()));
             let d = crate::machine::viewboard::display_for(c.model.viewboard_variant().unwrap(), c);
             let (w, h) = d.size();
-            let kind = if d == crate::machine::viewboard::host::Display::Internal { "19-inch display" } else { "PC display" };
-            r.push(("Display".into(), format!("{kind}, {w} × {h}")));
+            r.push(("Display".into(), format!("{w} × {h}")));
         }
         Model::Dolphin => {
             let o = |k: &str, d: &str| c.options.get(&format!("dolphin.{k}")).cloned().unwrap_or_else(|| d.to_string());
@@ -959,23 +959,10 @@ fn system_rows(c: &Config) -> Rows {
             let kw: usize = o("storage_card_kwords", "96").parse().unwrap_or(96);
             r.push(("Memory".into(), format!("{} KW", boards * kw)));
             r.push(("Crystal".into(), format!("{} MHz", o("crystal_mhz", "40"))));
-            let boot = o("boot", "default");
-            let keys = if boot.trim().is_empty() || boot == "default" {
-                "None (default)".into()
-            } else {
-                crate::machine::dolphin::BOOT_SELECTIONS
-                    .iter()
-                    .find(|s| s.0 == boot)
-                    .map(|(n, k, _)| format!("{n} (keys {k})"))
-                    .unwrap_or(boot)
-            };
-            r.push(("Power-on keys".into(), keys));
         }
         Model::Dorado => {
-            let o = |k: &str, d: &str| c.options.get(&format!("dorado.{k}")).cloned().unwrap_or_else(|| d.to_string());
-            r.push(("Memory".into(), format!("{} MW", o("memory_mw", "1"))));
-            let keys = o("boot_keys", "");
-            r.push(("Power-on keys".into(), if keys.trim().is_empty() { "None".into() } else { keys }));
+            let mw = c.options.get("dorado.memory_mw").cloned().unwrap_or_else(|| "1".into());
+            r.push(("Memory".into(), format!("{mw} MW")));
         }
         Model::Alto => {
             let system = machine::alto::SystemType::from_config(c);
@@ -984,12 +971,18 @@ fn system_rows(c: &Config) -> Rows {
         }
         Model::Daybreak | Model::Duke => {
             use crate::machine::daybreak::sysconfig;
-            let mem = sysconfig::memory_key(c.daybreak.field(sysconfig::field_by_key("memory"))).unwrap_or("?");
-            r.push(("Memory".into(), format!("{mem} MB")));
+            // The 6085-2's memory is fixed (DCM-2 with 4 MB).
+            if c.model == Model::Daybreak {
+                let mem = sysconfig::memory_key(c.daybreak.field(sysconfig::field_by_key("memory"))).unwrap_or("?");
+                r.push(("Memory".into(), format!("{mem} MB")));
+            }
             let opt = c.daybreak.laser_option().label();
             let pc = if c.daybreak.flag(sysconfig::field_by_key("pc_board")) { "PC Emulation, " } else { "" };
             r.push(("Options".into(), format!("{pc}{opt}")));
         }
+    }
+    if let Some(boot) = c.alternate_boot_label() {
+        r.push(("Alternate boot".into(), boot.into()));
     }
     r.push(("Host ID".into(), crate::config::format_host_id(c.host_id)));
     r.push(("Speed".into(), if c.throttle { "100%".into() } else { "Unlimited".into() }));
@@ -1009,13 +1002,14 @@ fn storage_rows(c: &Config) -> Rows {
         // The large-disk controller replaces the rigid disk.
         let units: Vec<_> = session::PackDrive::configured(c).into_iter().filter_map(|drive| Some((drive, drive.image(c)?))).collect();
         if units.is_empty() {
-            r.push(("Trident drives".into(), "None".into()));
+            r.push(("Trident".into(), "None".into()));
         }
         for (drive, path) in units {
             r.push((drive.label(), disk(&Some(path))));
         }
     } else {
-        r.push(("Rigid disk".into(), disk(&c.hard_disk)));
+        // The Alto's rigid disk is Diablo drive 0.
+        r.push((if c.model == Model::Alto { "Diablo 0" } else { "Rigid" }.into(), disk(&c.hard_disk)));
     }
     if c.model == Model::Alto {
         for drive in session::PackDrive::configured(c) {
@@ -1035,6 +1029,7 @@ fn network_rows(c: &Config) -> Rows {
             NetInterface::None => "Not attached".into(),
             NetInterface::NetHub => format!("NetHub at {}:{}", c.nethub_host, c.nethub_port),
             NetInterface::Local => "Local network services".into(),
+            NetInterface::Pcap if c.pcap_device.trim().is_empty() => "Host adapter (none chosen)".into(),
             NetInterface::Pcap => format!("Host adapter {}", c.pcap_device),
         },
     )];
@@ -1042,10 +1037,10 @@ fn network_rows(c: &Config) -> Rows {
         return r;
     }
     if c.rs232 != "none" {
-        r.push(("Serial port".into(), c.rs232.clone()));
+        r.push(("Serial".into(), c.rs232.clone()));
     }
     if c.dce != "none" {
-        r.push(("Printer port".into(), c.dce.clone()));
+        r.push(("Printer".into(), c.dce.clone()));
     }
     r
 }

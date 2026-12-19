@@ -36,7 +36,7 @@ use crate::video::Framebuffer;
 pub const BOOT_KEYS: [(&str, &str, u16); 5] = [
     ("M", "Alto/Mesa", 0o110),
     ("S", "Smalltalk", 0o111),
-    ("L", "Lisp (unused)", 0o112),
+    ("L", "Lisp", 0o112),
     ("C", "Cedar", 0o113),
     ("T", "Test", 0o114),
 ];

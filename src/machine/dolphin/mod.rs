@@ -306,8 +306,6 @@ pub struct Settings {
     pub boot_keys: Option<u16>,
 }
 
-/// Keyboard boot selections decoded by Initial (Initial.mc): name, keys
-/// held, KB0 value.
 /// The power-on keyboard boot (Dolphin::select_boot).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum KbBoot {
@@ -322,14 +320,16 @@ enum KbBoot {
     Done,
 }
 
-pub const BOOT_SELECTIONS: [(&str, &str, u16); 7] = [
-    ("alto-disk", "D", 0o175777),
-    ("alto-disk-2", "0", 0o177577),
-    ("pilot-disk", "P", 0o177757),
-    ("alto-ether", "BS", 0o177776),
-    ("pilot-ether", "BS P", 0o177756),
-    ("alphamesa-ether", "BS V", 0o177376),
-    ("storage-test", "7", 0o173777),
+/// Keyboard boot selections decoded by Initial (Initial.mc): name, keys
+/// held, KB0 value, and the name menus and settings show.
+pub const BOOT_SELECTIONS: [(&str, &str, u16, &str); 7] = [
+    ("alto-disk", "D", 0o175777, "Alto disk"),
+    ("alto-disk-2", "0", 0o177577, "Alto disk 2"),
+    ("pilot-disk", "P", 0o177757, "Pilot disk"),
+    ("alto-ether", "BS", 0o177776, "Alto Ethernet"),
+    ("pilot-ether", "BS P", 0o177756, "Pilot Ethernet"),
+    ("alphamesa-ether", "BS V", 0o177376, "AlphaMesa Ethernet"),
+    ("storage-test", "7", 0o173777, "Storage test"),
 ];
 
 impl Settings {

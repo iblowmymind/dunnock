@@ -205,8 +205,8 @@ impl PackDrive {
 
     pub(crate) fn label(self) -> String {
         match self {
-            PackDrive::Diablo1 => "Diablo drive 1".into(),
-            PackDrive::Trident(unit) | PackDrive::DlionTrident(unit) => format!("Trident drive {unit}"),
+            PackDrive::Diablo1 => "Diablo 1".into(),
+            PackDrive::Trident(unit) | PackDrive::DlionTrident(unit) => format!("Trident {unit}"),
         }
     }
 
@@ -866,7 +866,7 @@ impl Session {
             selected: true,
             running: self.running,
             model: self.cfg.model,
-            boot: self.cfg.boot,
+            boot: self.cfg.alternate_boot(),
             floppy: self.cfg.floppy.as_ref().map(|p| file_name(p)),
             hard_disk: self.cfg.hard_disk.as_ref().map(|p| file_name(p)),
             rigid_disk: !self.cfg.uses_trident(),
@@ -897,9 +897,9 @@ impl Session {
             MenuAction::Reset => self.power_on(),
             MenuAction::PowerOff => self.requests.push(Request::PowerOff),
             MenuAction::Boot(b) => {
-                self.cfg.boot = b;
+                self.cfg.set_alternate_boot(b);
                 self.save_config();
-                self.note(format!("Alternate boot: {} (at the next reset)", self.cfg.model.boot_label(b)));
+                self.note(format!("Alternate boot: {} (at the next reset)", self.cfg.alternate_boot_label().unwrap_or(b)));
             }
             MenuAction::FloppyLoad => self.open(Pick::Floppy),
             MenuAction::FloppyUnload => {

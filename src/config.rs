@@ -1053,6 +1053,49 @@ impl Config {
         m
     }
 
+    /// The machine's alternate boot, as the key `Model::alternate_boots`
+    /// gives it: the 8010's and ViewBoards' boot device, the Dolphin's
+    /// keyboard boot selection, the Dorado's power-on keys.
+    pub fn alternate_boot(&self) -> String {
+        match self.model {
+            Model::Dolphin => match self.option("dolphin.boot").map(str::trim) {
+                None | Some("") => "default".into(),
+                Some(b) => b.to_ascii_lowercase(),
+            },
+            Model::Dorado => self.option("dorado.boot_keys").unwrap_or("").trim().to_ascii_uppercase(),
+            m if m.is_viewboard() => match self.boot {
+                BootDevice::Floppy | BootDevice::FloppyDiagnostics => BootDevice::Floppy.key().into(),
+                BootDevice::Ethernet | BootDevice::EthernetDiagnostics | BootDevice::AlternateEthernet => BootDevice::Ethernet.key().into(),
+                _ => BootDevice::Default.key().into(),
+            },
+            _ => self.boot.key().into(),
+        }
+    }
+
+    /// Choose the alternate boot by its key (see `alternate_boot`).
+    pub fn set_alternate_boot(&mut self, key: &str) {
+        match self.model {
+            Model::Dolphin => {
+                self.options.insert("dolphin.boot".into(), key.into());
+            }
+            Model::Dorado => {
+                self.options.insert("dorado.boot_keys".into(), key.into());
+            }
+            _ => {
+                if let Some(b) = BootDevice::from_key(key) {
+                    self.boot = b;
+                }
+            }
+        }
+    }
+
+    /// The alternate boot's name, if the machine has one.
+    pub fn alternate_boot_label(&self) -> Option<&'static str> {
+        let key = self.alternate_boot();
+        let boots = self.model.alternate_boots();
+        boots.iter().find(|b| b.key == key).or(boots.first()).map(|b| b.label)
+    }
+
     /// The network attachment as `crate::net::open_link` takes it.
     pub fn network_spec(&self) -> String {
         match self.net_interface {

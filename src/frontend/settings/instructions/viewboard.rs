@@ -13,7 +13,7 @@ pub(super) const $name: &[Category] = &[Category {
         release(
             "XGV-PC 3.2, local network",
             "Put InstallerNSBounty.boot in your boot files folder, set Ethernet to Local network services \
-            with the XNS boot server and this preset, and boot from Ethernet (E). Log on; with no file \
+            with the XNS boot server and this preset, and boot from Ethernet. Log on; with no file \
             service the Installer opens COMMAND MODE (from a menu, type 911 and Special Logon \
             iaccepttherisk). You must then read the partition and install scripts from the network \
             installation scripts floppy and adapt them with Floppy Open and Close commands before/after \
@@ -27,7 +27,7 @@ pub(super) const $name: &[Category] = &[Category {
             service, and this machine in machines.cfg with authSkipTimestampChecks. Rewrite the 300E11593 \
             scripts to install from the floppies with scripts/xgv-floppy-scripts.py and import them into \
             the Installation Drawer with Dodo's FsUtil. Set Ethernet to NetHub and boot \
-            from Ethernet (E). Log on and install as usual. (you might have to restart the installer \
+            from Ethernet. Log on and install as usual. (you might have to restart the installer \
             a couple of times, Dodo will invalidate your session after 2 minutes)",
         )
         .media(&[MEDIA_XGV_PC_32]),

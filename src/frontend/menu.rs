@@ -8,7 +8,7 @@
 use super::display::Zoom;
 use super::session::{file_name, PackDrive, PackRow};
 use super::widgets;
-use crate::config::{BootDevice, Config, DisplaySettings};
+use crate::config::{Config, DisplaySettings};
 use crate::machine::Model;
 use eframe::egui;
 
@@ -34,7 +34,8 @@ pub enum MenuAction {
     StartStop,
     Reset,
     PowerOff,
-    Boot(BootDevice),
+    /// Choose the alternate boot (a `Model::alternate_boots` key).
+    Boot(&'static str),
     FloppyLoad,
     FloppyUnload,
     FloppyWriteProtect,
@@ -139,7 +140,8 @@ pub(crate) struct MenuState {
     pub selected: bool,
     pub running: bool,
     pub model: Model,
-    pub boot: BootDevice,
+    /// The alternate boot (its key).
+    pub boot: String,
     pub floppy: Option<String>,
     pub hard_disk: Option<String>,
     /// The rigid disk is attached (not on an 8010 with Trident drives).
@@ -164,7 +166,7 @@ impl MenuState {
             selected: cfg.is_some(),
             running: false,
             model: cfg.map(|c| c.model).unwrap_or(Model::Dandelion),
-            boot: BootDevice::Default,
+            boot: String::new(),
             floppy: None,
             hard_disk: None,
             rigid_disk: true,
@@ -176,7 +178,7 @@ impl MenuState {
             consoles: false,
         };
         if let Some(cfg) = cfg {
-            state.boot = cfg.boot;
+            state.boot = cfg.alternate_boot();
             state.floppy = cfg.floppy.as_ref().map(|p| file_name(p));
             state.hard_disk = cfg.hard_disk.as_ref().map(|p| file_name(p));
             state.rigid_disk = !cfg.uses_trident();
@@ -235,7 +237,7 @@ fn menus(st: &MenuState) -> Vec<(&'static str, Vec<Node>)> {
         item(MenuAction::PowerOff, "Power Off", on),
     ];
     if st.selected && st.model.has_alternate_boot() {
-        let devices = st.model.boot_devices().into_iter().map(|b| radio(MenuAction::Boot(b), st.model.boot_label(b), on, st.boot == b)).collect();
+        let devices = st.model.alternate_boots().into_iter().map(|b| radio(MenuAction::Boot(b.key), b.label, on, st.boot == b.key)).collect();
         machine.push(submenu("Alternate Boot", on, devices));
     }
     machine.extend([Node::Separator, item(MenuAction::Configuration, "Settings…", st.selected), item(MenuAction::Remove, "Remove…", st.selected && !on)]);

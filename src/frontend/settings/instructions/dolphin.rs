@@ -4,7 +4,7 @@ pub(super) const CATEGORIES: &[Category] = &[
     Category {
         title: "Alto OS and Mesa",
         setup: "Enable Pup boot. Use a fresh copy of the unpacked pack in Storage and check Build an \
-                SA4000 from the selected Alto pack. Set Power-on keys to None.",
+                SA4000 from the selected Alto pack. Set Alternate boot to Normal.",
         releases: &[
             release(
                 "Alto OS 20/16 • Mesa 6",
@@ -22,7 +22,7 @@ pub(super) const CATEGORIES: &[Category] = &[
         releases: &[
             release(
                 "Klamath 11.0 • September 1984",
-                "Select six 96K boards and alphamesa-ether (BS V). In Othello accept RD0. Press Ctrl-P at \
+                "Select six 96K boards and Alternate boot AlphaMesa Ethernet. In Othello accept RD0. Press Ctrl-P at \
                 NeedsScavenging.\nCreate Physical Volume on RD0. Decline the old bad page table, name it \
                 Pilot, request 3 volumes, decline Alto and diagnostic space. Create Othello 3000 debugger, \
                 Tajo 26000 normal and CoPilot 16021 debugger. Confirm only on a blank pack.\nOpen Dunnock. \
@@ -89,8 +89,8 @@ pub(super) const CATEGORIES: &[Category] = &[
     Category {
         title: "Interlisp-D",
         setup: "Select four 128K boards, Large format and a blank 29 MB SA4000. Enable Pup boot and \
-                Pup FTP, and share archive/eris/Lisp as eris / Lisp. Set Power-on keys to alto-ether \
-                (BS).\n\
+                Pup FTP, and share archive/eris/Lisp as eris / Lisp. Set Alternate boot to Alto \
+                Ethernet.\n\
                 At BCPL Net Executive enter NewOs.boot. Answer Y to install, Y to the long dialog, Y to \
                 ERASE, N to both disks (single 11,368-page Alto partition), Y to 406 cylinders and Y to \
                 14 sectors, then OK, a disk name and N for password. Enter Dunnock as host and Alto as \
@@ -223,7 +223,7 @@ pub(super) const CATEGORIES: &[Category] = &[
             release(
                 "Other archived builds",
                 "D0 media exist for 4.x, 5.0, 5.3 and 6.0. Use a matching D0 germ, microcode and boot file \
-                on a Pilot disk with Power-on keys P. Untested. 6.1 lacks a Dolphin set.",
+                on a Pilot disk with Alternate boot Pilot disk. Untested. 6.1 lacks a Dolphin set.",
             ),
         ],
     },
