@@ -37,6 +37,9 @@ struct Core {
     stop: bool,
     /// Set when the machine's emulation panicked: the message, for the UI.
     crashed: Option<String>,
+    /// Console input waiting its turn; fed as the machine runs, so a
+    /// paused machine gets none of it.
+    typist: console::Typist,
 }
 
 fn panic_text(e: &(dyn std::any::Any + Send)) -> String {
@@ -80,15 +83,19 @@ fn runner(core: Arc<FairMutex<Core>>, beep: Arc<AtomicU32>) {
             g.last_tick = now - (due - budget);
         }
         let (t0, ns0) = g.speed_window;
-        let m = g.machine.as_mut().unwrap();
+        let Core { machine, typist, .. } = &mut *g;
+        let m = machine.as_mut().unwrap();
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            typist.feed(m.as_mut());
             m.run_for_deferred(budget.as_nanos() as u64);
         }));
         if let Err(e) = ran {
             g.crashed = Some(panic_text(e.as_ref()));
-            g.machine = None;
             g.running = false;
             beep.store(0f32.to_bits(), Ordering::Relaxed);
+            let m = g.machine.take().unwrap();
+            drop(g);
+            machine::shutdown_after_panic(m);
             continue;
         }
         beep.store((m.beeper().unwrap_or(0.0) as f32).to_bits(), Ordering::Relaxed);
@@ -260,6 +267,13 @@ enum Pick {
 
 type Confirm = Box<dyn FnOnce(&mut Session)>;
 
+/// A key or mouse button the guest sees held down.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Held {
+    Key(Key),
+    Button(MouseButton),
+}
+
 pub struct Session {
     /// The library machine this is (its id).
     pub id: String,
@@ -287,6 +301,9 @@ pub struct Session {
     last_frame: u64,
     speed: f64,
     captured: bool,
+    /// What the guest has been told is down, to be let go when the window
+    /// stops hearing about it.
+    held: Vec<Held>,
     mods: egui::Modifiers,
     fullscreen: bool,
     sizing: WindowSizing,
@@ -367,6 +384,7 @@ impl Session {
             speed_window: (Instant::now(), 0),
             stop: false,
             crashed: None,
+            typist: console::Typist::default(),
         }));
         let runner = {
             let (core, beep) = (core.clone(), beep.clone());
@@ -392,6 +410,7 @@ impl Session {
             last_frame: u64::MAX,
             speed: 0.0,
             captured: false,
+            held: Vec::new(),
             mods: egui::Modifiers::NONE,
             fullscreen: false,
             sizing: WindowSizing::default(),
@@ -421,7 +440,11 @@ impl Session {
         }
         let machine = match machine::create(&self.cfg) {
             Ok(m) => {
-                self.error = None;
+                // After a failed start or a crash the machine is not paused
+                // by anyone's choice: it comes back running.
+                if self.error.take().is_some() {
+                    self.running = true;
+                }
                 Some(m)
             }
             Err(e) => {
@@ -541,7 +564,10 @@ impl Session {
         match c {
             console::Command::Reset => self.power_on(),
             c => {
-                self.with_machine(|m| console::apply(m, c));
+                let Core { machine, typist, .. } = &mut *self.core.lock();
+                if let Some(m) = machine {
+                    console::apply(m.as_mut(), typist, c);
+                }
             }
         }
     }
@@ -663,6 +689,7 @@ impl Session {
             if self.captured {
                 self.set_capture(&ctx, false);
             }
+            self.release_held();
             self.visible = false;
             self.sizing = WindowSizing::default();
             self.fullscreen = false;
@@ -811,8 +838,28 @@ impl Session {
         ctx.send_viewport_cmd(egui::ViewportCommand::CursorVisible(!on));
     }
 
+    /// Let go of everything the guest sees held down.  No release arrives
+    /// for a key that comes up while the window is not listening (a dialog
+    /// in front, the focus elsewhere, the window hidden), and the guest
+    /// would see it held for good.
+    fn release_held(&mut self) {
+        if self.held.is_empty() {
+            return;
+        }
+        let held = std::mem::take(&mut self.held);
+        self.with_machine(|m| {
+            for h in held {
+                match h {
+                    Held::Key(k) => m.key(k, false),
+                    Held::Button(b) => m.mouse_button(b, false),
+                }
+            }
+        });
+    }
+
     fn input(&mut self, ctx: &egui::Context) {
-        if self.confirm.is_some() || self.dialog.is_open() {
+        if self.confirm.is_some() || self.dialog.is_open() || !self.focused {
+            self.release_held();
             return;
         }
         let (events, mods) = ctx.input(|i| (i.events.clone(), i.modifiers));
@@ -826,13 +873,18 @@ impl Session {
         }
         let mut g = self.core.lock();
         let Some(m) = g.machine.as_mut() else { return };
+        let held = &mut self.held;
+        let mut hold = |h: Held, down: bool| {
+            held.retain(|x| *x != h);
+            if down {
+                held.push(h);
+            }
+        };
         for e in events {
             match e {
-                egui::Event::Key { key, physical_key, pressed, repeat, .. } => {
-                    if repeat {
-                        continue;
-                    }
+                egui::Event::Key { key, physical_key, pressed, repeat: false, .. } => {
                     if let Some(k) = map_key(physical_key.unwrap_or(key)) {
+                        hold(Held::Key(k), pressed);
                         m.key(k, pressed);
                     }
                 }
@@ -846,6 +898,7 @@ impl Session {
                         egui::PointerButton::Middle => MouseButton::Middle,
                         _ => continue,
                     };
+                    hold(Held::Button(b), pressed);
                     m.mouse_button(b, pressed);
                 }
                 _ => {}
@@ -853,6 +906,9 @@ impl Session {
         }
         drop(g);
         if release {
+            // The chord's own keys and any button still down stay with the
+            // host from here.
+            self.release_held();
             self.set_capture(ctx, false);
         }
     }
@@ -1112,6 +1168,133 @@ fn map_key(k: egui::Key) -> Option<Key> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a stand-in machine was asked to do, in order.
+    #[derive(Clone, Debug, PartialEq)]
+    enum Seen {
+        Key(Key, bool),
+        Button(MouseButton, bool),
+        Shutdown,
+    }
+
+    /// A machine that only keeps time and a record; `fail` makes its
+    /// emulation panic.
+    struct Fake {
+        now: u64,
+        fb: crate::video::Framebuffer,
+        seen: Arc<parking_lot::Mutex<Vec<Seen>>>,
+        fail: bool,
+    }
+
+    impl Machine for Fake {
+        fn name(&self) -> &'static str {
+            "fake"
+        }
+        fn run_for(&mut self, ns: u64) {
+            assert!(!self.fail, "emulation failed");
+            self.now += ns;
+        }
+        fn now_ns(&self) -> u64 {
+            self.now
+        }
+        fn framebuffer(&self) -> &crate::video::Framebuffer {
+            &self.fb
+        }
+        fn key(&mut self, key: Key, down: bool) {
+            self.seen.lock().push(Seen::Key(key, down));
+        }
+        fn mouse_move(&mut self, _: i32, _: i32) {}
+        fn mouse_button(&mut self, button: MouseButton, down: bool) {
+            self.seen.lock().push(Seen::Button(button, down));
+        }
+        fn mp_code(&self) -> Option<u16> {
+            None
+        }
+        fn insert_floppy(&mut self, _: Option<&Path>) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn shutdown(&mut self) {
+            self.seen.lock().push(Seen::Shutdown);
+        }
+        fn status(&self) -> String {
+            String::new()
+        }
+        fn reset(&mut self) {}
+    }
+
+    /// A paused session whose machine is a `Fake`, and the fake's record.
+    fn fake_session(name: &str, fail: bool) -> (Session, Arc<parking_lot::Mutex<Vec<Seen>>>) {
+        let mut session = Session::start(name.into(), Config { throttle: false, ..Config::default() });
+        session.set_running(false);
+        let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let fake = Fake { now: 0, fb: crate::video::Framebuffer::new(8, 8), seen: seen.clone(), fail };
+        session.core.lock().machine = Some(Box::new(fake));
+        (session, seen)
+    }
+
+    fn wait_for(what: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !what() {
+            assert!(Instant::now() < deadline, "timed out");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn a_crashed_machine_saves_its_disks_and_reset_brings_it_back_running() {
+        let (mut session, seen) = fake_session("crash-test", true);
+        session.set_running(true);
+        wait_for(|| session.core.lock().crashed.is_some());
+        wait_for(|| *seen.lock() == [Seen::Shutdown]);
+        session.begin_frame(&egui::Context::default(), false);
+        assert!(session.error.as_deref().is_some_and(|e| e.contains("emulation failed")));
+        assert!(!session.running);
+        session.reset();
+        assert!(session.error.is_none() && session.running && session.core.lock().running);
+        session.power_off();
+    }
+
+    #[test]
+    fn console_input_waits_while_the_machine_is_paused() {
+        let (mut session, seen) = fake_session("typist-test", false);
+        session.console(console::Command::Type("aB".into()));
+        session.console(console::Command::Click(MouseButton::Left));
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(session.with_machine(|m| m.now_ns()), Some(0), "a paused machine does not run");
+        assert!(seen.lock().is_empty());
+        session.set_running(true);
+        wait_for(|| seen.lock().len() == 8);
+        let (k, b) = (Seen::Key, Seen::Button);
+        let typed = [k(Key::A, true), k(Key::A, false), k(Key::LShift, true), k(Key::B, true), k(Key::B, false), k(Key::LShift, false)];
+        assert_eq!(seen.lock()[..6], typed);
+        assert_eq!(seen.lock()[6..], [b(MouseButton::Left, true), b(MouseButton::Left, false)]);
+        session.power_off();
+    }
+
+    #[test]
+    fn keys_held_are_released_when_the_window_stops_listening() {
+        let ctx = egui::Context::default();
+        style::install(&ctx);
+        let (mut session, seen) = fake_session("held-test", false);
+        let press = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let frame = |session: &mut Session, focused, events| {
+            let input = egui::RawInput { focused, events, ..Default::default() };
+            ctx.run_ui(input, |ui| session.window(ui)).textures_delta.clear();
+        };
+        // The focus goes elsewhere with keys down: no release will come.
+        frame(&mut session, true, vec![press(egui::Key::AltLeft), press(egui::Key::A)]);
+        assert_eq!(*seen.lock(), [Seen::Key(Key::LAlt, true), Seen::Key(Key::A, true)]);
+        frame(&mut session, false, vec![]);
+        assert_eq!(seen.lock()[2..], [Seen::Key(Key::LAlt, false), Seen::Key(Key::A, false)]);
+        // A question in front of the machine takes the keyboard the same way.
+        frame(&mut session, true, vec![press(egui::Key::B)]);
+        session.confirm = Some(("Sure?".into(), Box::new(|_| {})));
+        frame(&mut session, true, vec![]);
+        assert_eq!(seen.lock()[4..], [Seen::Key(Key::B, true), Seen::Key(Key::B, false)]);
+        frame(&mut session, true, vec![]);
+        assert_eq!(seen.lock().len(), 6, "released once");
+        session.power_off();
+    }
 
     #[test]
     fn pack_drive_rows_follow_their_configuration() {

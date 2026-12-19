@@ -250,6 +250,17 @@ pub trait Machine: Send {
     }
 }
 
+/// Save what a machine whose emulation panicked had on its disks: the
+/// guest's writes up to that point are as good as any, and for the machines
+/// that write a pack back only at shutdown they are the whole session.
+pub fn shutdown_after_panic(mut m: Box<dyn Machine>) {
+    let saved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.shutdown()));
+    if saved.is_err() {
+        // Its state is too far gone to save, or to drop.
+        std::mem::forget(m);
+    }
+}
+
 /// Construct the configured machine.
 pub fn create(cfg: &crate::config::Config) -> std::io::Result<Box<dyn Machine>> {
     match cfg.model {

@@ -1,5 +1,6 @@
 //! Dunnock command-line entry point.
 
+use dunnock::frontend::console::{self, Command};
 use dunnock::config::{BootDevice, Config, DateTime, NetInterface, TodMode};
 use dunnock::input::Key;
 use dunnock::machine::{self, Machine, Model};
@@ -78,21 +79,11 @@ While running (window or headless), commands can be typed on stdin:
   screenshot PATH | reset | status | quit
 ";
 
-struct Script {
-    at: f64,
-    action: Action,
-}
-
-enum Action {
-    Type(String),
-    Tty(String),
-    Key(Key),
-    Floppy(String),
-}
-
-fn parse_at(s: &str) -> Option<(String, f64)> {
-    let i = s.rfind('@')?;
-    Some((s[..i].to_string(), s[i + 1..].parse().ok()?))
+/// `TEXT@SECONDS`: the text and its time in emulated nanoseconds.
+fn parse_at(s: &str) -> Option<(String, u64)> {
+    let (text, at) = s.rsplit_once('@')?;
+    let at: f64 = at.parse().ok()?;
+    (at.is_finite() && at >= 0.0).then(|| (text.to_string(), (at * 1e9) as u64))
 }
 
 fn die(msg: impl std::fmt::Display) -> ! {
@@ -130,7 +121,7 @@ fn main() {
     let mut shot: Option<PathBuf> = None;
     let mut shot_every: Option<f64> = None;
     let mut print_mp = false;
-    let mut script: Vec<Script> = Vec::new();
+    let mut script: Vec<(u64, Command)> = Vec::new();
     let mut save = false;
     let mut rigid_given = false;
     let mut print_config = false;
@@ -317,20 +308,22 @@ fn main() {
             "--print-mp" => print_mp = true,
             "--tty-text" => {
                 let (t, at) = parse_at(&need(&mut i)).unwrap_or_else(|| die("--tty-text TEXT@SECONDS"));
-                script.push(Script { at, action: Action::Tty(t.replace("\\n", "\r")) });
+                script.push((at, Command::Tty(t.replace("\\n", "\n"))));
             }
             "--type-text" | "--typein" => {
                 let (t, at) = parse_at(&need(&mut i)).unwrap_or_else(|| die("--type-text TEXT@SECONDS"));
-                script.push(Script { at, action: Action::Type(t.replace("\\n", "\n")) });
+                script.push((at, Command::Type(t.replace("\\n", "\n"))));
             }
             "--swap" => {
                 let (p, at) = parse_at(&need(&mut i)).unwrap_or_else(|| die("--swap PATH@SECONDS"));
-                script.push(Script { at, action: Action::Floppy(p) });
+                script.push((at, Command::Floppy(p)));
             }
             "--key" => {
                 let (k, at) = parse_at(&need(&mut i)).unwrap_or_else(|| die("--key NAME@SECONDS"));
-                let key = Key::from_name(&k).unwrap_or_else(|| die(format!("unknown key {k}")));
-                script.push(Script { at, action: Action::Key(key) });
+                if Key::from_name(&k).is_none() {
+                    die(format!("unknown key {k}"));
+                }
+                script.push((at, Command::Key(k)));
             }
             other => die(format!("unknown option {other}\n\n{USAGE}")),
         }
@@ -370,7 +363,14 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        run_headless(m.as_mut(), seconds, shot, shot_every, print_mp, realtime, script);
+        // If the emulation panics, what the guest wrote to its disks is
+        // still good: save it before going down.
+        let run = std::panic::AssertUnwindSafe(|| run_headless(m.as_mut(), seconds, shot, shot_every, print_mp, realtime, script));
+        if std::panic::catch_unwind(run).is_err() {
+            eprintln!("dunnock: the emulation failed; saving the disks");
+            machine::shutdown_after_panic(m);
+            std::process::exit(101);
+        }
     } else {
         #[cfg(feature = "gui")]
         {
@@ -394,91 +394,45 @@ fn run_headless(
     shot_every: Option<f64>,
     print_mp: bool,
     realtime: bool,
-    mut script: Vec<Script>,
+    mut script: Vec<(u64, Command)>,
 ) {
-    script.sort_by(|a, b| a.at.partial_cmp(&b.at).unwrap());
+    // Latest first, so the next one due is popped off the end (reversed
+    // first, so that entries for the same time keep their order).
+    script.reverse();
+    script.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     let start = Instant::now();
     let slice = 10_000_000u64; // 10 ms
-    let end = (seconds * 1e9) as u64;
     let mut last_mp = None;
     let consoles = m.consoles();
     let mut next_shot = shot_every.map(|s| (s * 1e9) as u64);
     let mut shot_n = 0;
-    let mut pending: std::collections::VecDeque<(Key, bool)> = Default::default();
-    let mut si = 0;
-    let cmds = dunnock::frontend::console::spawn_stdin();
-    dunnock::frontend::console::catch_signals();
+    let mut typist = console::Typist::default();
+    let cmds = console::spawn_stdin();
+    console::catch_signals();
     let until_quit = seconds <= 0.0;
-    let end = if until_quit { u64::MAX } else { end };
+    let end = if until_quit { u64::MAX } else { (seconds * 1e9) as u64 };
     'outer: while m.now_ns() < end {
-        if dunnock::frontend::console::stop_requested() {
+        if console::stop_requested() {
             eprintln!("dunnock: signal received; saving and exiting");
             break;
         }
         while let Ok(c) = cmds.try_recv() {
-            match c {
-                dunnock::frontend::console::Command::Quit => break 'outer,
-                // With no time limit, stdin is the only way to stop the run:
-                // once it closes, save and exit rather than run forever.
-                dunnock::frontend::console::Command::EndOfInput if until_quit => {
-                    eprintln!("dunnock: end of input; saving and exiting");
-                    break 'outer;
-                }
-                dunnock::frontend::console::Command::Type(t) => script.push(Script { at: m.now_ns() as f64 / 1e9, action: Action::Type(t) }),
-                dunnock::frontend::console::Command::Key(k) => match Key::from_name(&k) {
-                    Some(k) => script.push(Script { at: m.now_ns() as f64 / 1e9, action: Action::Key(k) }),
-                    None => eprintln!("unknown key {k}"),
-                },
-                dunnock::frontend::console::Command::Screenshot(p) => {
-                    m.refresh_display();
-                    if let Err(e) = std::fs::write(&p, m.framebuffer().to_png()) {
-                        eprintln!("screenshot: {e}");
-                    }
-                    eprintln!("[{:.1}s] screenshot {p}  {}", m.now_ns() as f64 / 1e9, m.status());
-                }
-                other => {
-                    dunnock::frontend::console::apply(m, other);
-                }
+            // With no time limit, stdin is the only way to stop the run:
+            // once it closes, save and exit rather than run forever.
+            if matches!(c, Command::EndOfInput) && until_quit {
+                eprintln!("dunnock: end of input; saving and exiting");
+                break 'outer;
             }
-            script.sort_by(|a, b| a.at.partial_cmp(&b.at).unwrap());
-        }
-        let t = m.now_ns();
-        while si < script.len() && (script[si].at * 1e9) as u64 <= t {
-            match &script[si].action {
-                Action::Key(k) => {
-                    pending.push_back((*k, true));
-                    pending.push_back((*k, false));
-                }
-                Action::Tty(s) => m.tty_input(s.as_bytes()),
-                Action::Floppy(p) => {
-                    if let Err(e) = m.insert_floppy(Some(std::path::Path::new(p))) {
-                        eprintln!("floppy {p}: {e}");
-                    }
-                }
-                Action::Type(s) => {
-                    for c in s.chars() {
-                        if let Some((k, shift)) = Key::from_char(c) {
-                            if shift {
-                                pending.push_back((Key::LShift, true));
-                            }
-                            pending.push_back((k, true));
-                            pending.push_back((k, false));
-                            if shift {
-                                pending.push_back((Key::LShift, false));
-                            }
-                        }
-                    }
-                }
+            if !console::apply(m, &mut typist, c) {
+                break 'outer;
             }
-            si += 1;
         }
-        // Feed queued key transitions at a human pace.
-        if let Some((k, d)) = pending.pop_front() {
-            m.key(k, d);
-            m.run_for_deferred(if d { dunnock::frontend::console::KEY_HOLD_NS } else { dunnock::frontend::console::KEY_GAP_NS });
-        } else {
-            m.run_for_deferred(slice);
+        while script.last().is_some_and(|(at, _)| *at <= m.now_ns()) {
+            let (_, c) = script.pop().unwrap();
+            console::apply(m, &mut typist, c);
         }
+        typist.feed(m);
+        m.run_for_deferred(slice);
         if realtime {
             let ahead = std::time::Duration::from_nanos(m.now_ns()).saturating_sub(start.elapsed());
             if !ahead.is_zero() {
@@ -522,4 +476,18 @@ fn run_headless(
         eprintln!("screenshot: {}", p.display());
     }
     m.shutdown();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// "nan" parses as a number; sorting the script by it used to panic.
+    #[test]
+    fn script_times_are_finite_and_not_negative() {
+        assert_eq!(parse_at("a@b@1.5"), Some(("a@b".into(), 1_500_000_000)));
+        for bad in ["x@nan", "x@inf", "x@-1", "x@", "x"] {
+            assert_eq!(parse_at(bad), None, "{bad}");
+        }
+    }
 }

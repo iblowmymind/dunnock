@@ -11,7 +11,8 @@
 //! status           print machine status         quit            save disks and exit
 //! ```
 
-use crate::input::Key;
+use crate::input::{Key, MouseButton};
+use std::collections::VecDeque;
 use crate::machine::Machine;
 use std::io::BufRead;
 use std::sync::mpsc::{channel, Receiver};
@@ -37,9 +38,9 @@ pub enum Command {
     Peek(u32, usize),
     Screenshot(String),
     Mouse(i32, i32),
-    Click(crate::input::MouseButton),
+    Click(MouseButton),
     /// Press (true) or release a mouse button and leave it.
-    Button(crate::input::MouseButton, bool),
+    Button(MouseButton, bool),
     Reset,
     Status,
     Quit,
@@ -82,9 +83,9 @@ pub fn parse(line: &str) -> Option<Command> {
         }
         "click" | "press" | "release" => {
             let b = match arg {
-                "middle" => crate::input::MouseButton::Middle,
-                "right" => crate::input::MouseButton::Right,
-                _ => crate::input::MouseButton::Left,
+                "middle" => MouseButton::Middle,
+                "right" => MouseButton::Right,
+                _ => MouseButton::Left,
             };
             match cmd {
                 "click" => Command::Click(b),
@@ -150,95 +151,115 @@ pub fn catch_signals() {
     }
 }
 
-/// Apply a console command; returns false to quit.
 /// How long scripted keystrokes are held and released.  The guests sample
 /// the keyboard rather than queueing transitions (the 6085's Pilot polls the
 /// keyboard bitmap), so a stroke shorter than a sampling period can be missed
 /// when the machine is busy; these match a brisk human typist.
 pub const KEY_HOLD_NS: u64 = 90_000_000;
 pub const KEY_GAP_NS: u64 = 70_000_000;
+const CLICK_NS: u64 = 100_000_000;
+const BUTTON_GAP_NS: u64 = 50_000_000;
+const MOUSE_STEP_NS: u64 = 10_000_000;
 
-pub fn apply(m: &mut dyn Machine, c: Command) -> bool {
+/// One thing a scripted hand does at the keyboard or mouse.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Input {
+    Key(Key, bool),
+    Raw(u8, bool),
+    Button(MouseButton, bool),
+    Move(i32, i32),
+}
+
+/// Scripted input waiting its turn: each step, and the emulated time the
+/// machine then runs before the next one.  Whoever runs the machine calls
+/// `feed` between slices, so input advances only as the machine does and
+/// nothing here ever runs it.
+#[derive(Default)]
+pub struct Typist {
+    steps: VecDeque<(Input, u64)>,
+    next_at: u64,
+}
+
+impl Typist {
+    fn stroke(&mut self, down: Input, up: Input) {
+        self.steps.extend([(down, KEY_HOLD_NS), (up, KEY_GAP_NS)]);
+    }
+
+    fn text(&mut self, text: &str) {
+        for (k, shift) in text.chars().filter_map(Key::from_char) {
+            if shift {
+                self.steps.push_back((Input::Key(Key::LShift, true), KEY_GAP_NS));
+            }
+            self.stroke(Input::Key(k, true), Input::Key(k, false));
+            if shift {
+                self.steps.push_back((Input::Key(Key::LShift, false), KEY_GAP_NS));
+            }
+        }
+    }
+
+    fn key(&mut self, name: &str, state: Option<bool>) {
+        match (Key::from_name(name), state) {
+            (Some(k), None) => self.stroke(Input::Key(k, true), Input::Key(k, false)),
+            (Some(k), Some(down)) => self.steps.push_back((Input::Key(k, down), KEY_GAP_NS)),
+            (None, _) => eprintln!("unknown key {name}"),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty()
+    }
+
+    /// Do the next step if its time has come.
+    pub fn feed(&mut self, m: &mut dyn Machine) {
+        let now = m.now_ns();
+        // A wait longer than any step asks for means the machine was
+        // replaced and its clock started again.
+        if now < self.next_at && self.next_at - now <= CLICK_NS {
+            return;
+        }
+        let Some((input, wait)) = self.steps.pop_front() else { return };
+        match input {
+            Input::Key(k, down) => m.key(k, down),
+            Input::Raw(code, down) => m.raw_key(code, down),
+            Input::Button(b, down) => m.mouse_button(b, down),
+            Input::Move(dx, dy) => m.mouse_move(dx, dy),
+        }
+        self.next_at = now + wait;
+    }
+}
+
+/// Carry out a console command: input joins `typist`'s queue, the rest
+/// happens at once.  Returns false to quit.
+pub fn apply(m: &mut dyn Machine, typist: &mut Typist, c: Command) -> bool {
     match c {
         Command::Floppy(p) => {
             if let Err(e) = m.insert_floppy(Some(std::path::Path::new(&p))) {
-                eprintln!("floppy: {e}");
+                eprintln!("floppy {p}: {e}");
             }
         }
         Command::Eject => {
             let _ = m.insert_floppy(None);
         }
         Command::Tty(t) => m.tty_input(t.replace('\n', "\r").as_bytes()),
-        Command::Type(t) => {
-            for ch in t.chars() {
-                if let Some((k, shift)) = Key::from_char(ch) {
-                    if shift {
-                        m.key(Key::LShift, true);
-                        m.run_for(KEY_GAP_NS);
-                    }
-                    m.key(k, true);
-                    m.run_for(KEY_HOLD_NS);
-                    m.key(k, false);
-                    m.run_for(KEY_GAP_NS);
-                    if shift {
-                        m.key(Key::LShift, false);
-                        m.run_for(KEY_GAP_NS);
-                    }
-                }
-            }
-        }
-        Command::Key(name) => match Key::from_name(&name) {
-            Some(k) => {
-                m.key(k, true);
-                m.run_for(KEY_HOLD_NS);
-                m.key(k, false);
-                m.run_for(KEY_GAP_NS);
-            }
-            None => eprintln!("unknown key {name}"),
-        },
-        Command::Scan(code) => {
-            m.raw_key(code, true);
-            m.run_for(KEY_HOLD_NS);
-            m.raw_key(code, false);
-            m.run_for(KEY_GAP_NS);
-        }
-        Command::ScanState(code, down) => {
-            m.raw_key(code, down);
-            m.run_for(KEY_GAP_NS);
-        }
-        Command::KeyState(name, down) => match Key::from_name(&name) {
-            Some(k) => {
-                m.key(k, down);
-                m.run_for(KEY_GAP_NS);
-            }
-            None => eprintln!("unknown key {name}"),
-        },
+        Command::Type(t) => typist.text(&t),
+        Command::Key(name) => typist.key(&name, None),
+        Command::KeyState(name, down) => typist.key(&name, Some(down)),
+        Command::Scan(code) => typist.stroke(Input::Raw(code, true), Input::Raw(code, false)),
+        Command::ScanState(code, down) => typist.steps.push_back((Input::Raw(code, down), KEY_GAP_NS)),
         Command::Screenshot(p) => {
             m.refresh_display();
-            if let Err(e) = std::fs::write(&p, m.framebuffer().to_png()) {
-                eprintln!("screenshot: {e}");
+            match std::fs::write(&p, m.framebuffer().to_png()) {
+                Ok(()) => eprintln!("[{:.1}s] screenshot {p}  {}", m.now_ns() as f64 / 1e9, m.status()),
+                Err(e) => eprintln!("screenshot: {e}"),
             }
         }
         Command::Mouse(dx, dy) => {
             // Move in small steps, as a real mouse reports.
             let n = (dx.abs().max(dy.abs()) / 8).max(1);
-            for i in 0..n {
-                let sx = dx * (i + 1) / n - dx * i / n;
-                let sy = dy * (i + 1) / n - dy * i / n;
-                m.mouse_move(sx, sy);
-                m.run_for(10_000_000);
-            }
+            typist.steps.extend((0..n).map(|i| (Input::Move(dx * (i + 1) / n - dx * i / n, dy * (i + 1) / n - dy * i / n), MOUSE_STEP_NS)));
         }
-        Command::Click(b) => {
-            m.mouse_button(b, true);
-            m.run_for(100_000_000);
-            m.mouse_button(b, false);
-            m.run_for(50_000_000);
-        }
-        Command::Button(b, down) => {
-            m.mouse_button(b, down);
-            m.run_for(50_000_000);
-        }
+        Command::Click(b) => typist.steps.extend([(Input::Button(b, true), CLICK_NS), (Input::Button(b, false), BUTTON_GAP_NS)]),
+        Command::Button(b, down) => typist.steps.push_back((Input::Button(b, down), BUTTON_GAP_NS)),
         Command::Reset => m.reset(),
         Command::DumpMemory(p) => m.dump_memory(&p),
         Command::Peek(addr, len) => {
