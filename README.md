@@ -78,10 +78,13 @@ Dunnock offers some new and exciting features:
 - Dorado and Dolphin
 - LPO printing and SPO scanning for 6085 for local laser printing to a 4045 and scanning from a 7650
 - PC Emulation board for 6085, featuring the 80186, boots to DOS 3.10 with VP PC Emulation 2.0
-- NetHub network support (Npcap network support WIP) + Built-in simple XNS and Pup services (boot, file, time, authentication)
+- Networking through a Dodo NetHub or a host Ethernet adapter (Npcap / libpcap) + Built-in simple XNS and Pup services (boot, file, time, authentication)
 - Read/write IMD, DMK and raw floppy disk image support
 
 ## Changelog 
+
+**Unreleased**
+- Add host Ethernet adapters through Npcap (Windows) or libpcap (macOS, Linux) as a fourth network attachment: the machine joins the real Ethernet as a station of its own and sees every frame on it (`--net pcap:ADAPTER`, `--list-adapters`). The library is loaded at run time, so nothing extra is needed to build
 
 **v1.2.0 (12/19/2026)**
 - Add 8010 Trident support (T-80, T-300)
@@ -112,7 +115,6 @@ Dunnock offers some new and exciting features:
 
 ## Roadmap
 
-- Npcap networking
 - NS file, auth (maybe mail and print?) for local services
 - Pup (Grapevine) mail for local services
 - Alto tape controller and Spruce page output

@@ -24,7 +24,9 @@ With no arguments, the machine manager is opened.
   --floppy PATH        floppy image (.imd or .dmk)
   --memory KW          memory in kilowords (128..768..1792 for 8010)
   --host-id ID         Ethernet host address, e.g. 00:00:aa:01:23:45
-  --net SPEC           none | nethub:HOST:PORT | local (see --set localnet.KEY=VALUE)
+  --net SPEC           none | nethub:HOST:PORT | local (see --set localnet.KEY=VALUE) |
+                       pcap:ADAPTER (a host Ethernet adapter through libpcap or Npcap)
+  --list-adapters      list the host Ethernet adapters for --net pcap: and exit
   --tod TIME           host | OFFSET (y mo d h m s with +/-) |
                        YYYY-MM-DD [HH:MM:SS] (fixed)
   --boot-key CODE      hold keyboard scan code at boot
@@ -157,6 +159,18 @@ fn main() {
                 }
                 return;
             }
+            "--list-adapters" => {
+                match dunnock::net::pcap::devices() {
+                    Ok(list) if list.is_empty() => println!("No Ethernet adapters found (capture may need administrator rights)."),
+                    Ok(list) => {
+                        for d in list {
+                            println!("  {:<40} {}", d.name, d.description);
+                        }
+                    }
+                    Err(e) => die(format!("cannot list adapters: {e}")),
+                }
+                return;
+            }
             "-start" | "--start" => cfg.start = true,
             "--type" | "--model" => {
                 let v = need(&mut i);
@@ -198,8 +212,11 @@ fn main() {
                     cfg.net_interface = NetInterface::NetHub;
                     cfg.nethub_host = h.to_string();
                     cfg.nethub_port = p.parse().unwrap_or_else(|_| die(format!("bad port in {v}")));
+                } else if let Some(dev) = v.strip_prefix("pcap:") {
+                    cfg.net_interface = NetInterface::Pcap;
+                    cfg.pcap_device = dev.to_string();
                 } else {
-                    die(format!("--net: expected none, local or nethub:HOST:PORT, not {v}"));
+                    die(format!("--net: expected none, local, nethub:HOST:PORT or pcap:ADAPTER, not {v}"));
                 }
             }
             "--tod" => {

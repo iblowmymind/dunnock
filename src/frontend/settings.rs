@@ -221,6 +221,8 @@ pub struct Settings {
     boot_sel: Option<usize>,
     account_sel: Option<usize>,
     trident_unit: usize,
+    /// The host's Ethernet adapters, listed when the pcap attachment is first shown.
+    adapters: Option<Result<Vec<crate::net::pcap::Device>, String>>,
 }
 
 impl Settings {
@@ -261,6 +263,7 @@ impl Settings {
             boot_sel: None,
             account_sel: None,
             trident_unit: 0,
+            adapters: None,
         }
     }
 
@@ -1098,6 +1101,49 @@ impl Settings {
         });
     }
 
+    /// The adapter choice for the pcap attachment.
+    fn pcap_adapter(&mut self, ui: &mut egui::Ui) {
+        let adapters = self.adapters.get_or_insert_with(crate::net::pcap::devices);
+        let mut refresh = false;
+        widgets::form(ui, "pcap", |ui| {
+            widgets::row(ui, "Adapter", |ui| match adapters {
+                Ok(list) => {
+                    let current = list.iter().find(|d| d.name == self.edit.pcap_device).map(|d| d.label());
+                    let shown = match (&current, self.edit.pcap_device.is_empty()) {
+                        (Some(l), _) => l.clone(),
+                        (None, true) => "Choose an adapter".into(),
+                        (None, false) => format!("{} (not found)", self.edit.pcap_device),
+                    };
+                    egui::ComboBox::from_id_salt("pcap-adapter").width(320.0).selected_text(shown).show_ui(ui, |ui| {
+                        for d in list.iter() {
+                            ui.selectable_value(&mut self.edit.pcap_device, d.name.clone(), d.label());
+                        }
+                    });
+                    refresh = ui.button("Refresh").clicked();
+                }
+                Err(e) => {
+                    ui.add(widgets::text_edit(&mut self.edit.pcap_device));
+                    refresh = ui.button("Retry").clicked();
+                    ui.colored_label(ui.visuals().error_fg_color, e.as_str());
+                }
+            });
+        });
+        if refresh {
+            self.adapters = None;
+        }
+        if matches!(self.edit.model, Model::Alto | Model::Dolphin | Model::Dorado) {
+            widgets::warning(ui, "This machine's 3 Mb Ethernet reaches only the local network services; the adapter is used by the 10 Mb machines.");
+        }
+        widgets::hint(
+            ui,
+            if cfg!(windows) {
+                "The machine joins the adapter's Ethernet as a station of its own, with its own host ID, and sees every frame on it. Needs Npcap. Use a wired adapter: most Wi-Fi adapters drop frames sent from another address."
+            } else {
+                "The machine joins the adapter's Ethernet as a station of its own, with its own host ID, and sees every frame on it. Capturing needs root or capture rights (CAP_NET_RAW on Linux, the BPF group on macOS). Use a wired adapter: most Wi-Fi adapters drop frames sent from another address."
+            },
+        );
+    }
+
     fn network(&mut self, ui: &mut egui::Ui) {
         widgets::card(ui, "Ethernet", |ui| {
             ui.radio_value(&mut self.edit.net_interface, NetInterface::None, "Not attached");
@@ -1113,6 +1159,10 @@ impl Settings {
                 });
             });
             ui.radio_value(&mut self.edit.net_interface, NetInterface::Local, "Local network services");
+            ui.radio_value(&mut self.edit.net_interface, NetInterface::Pcap, if cfg!(windows) { "Host Ethernet adapter (Npcap)" } else { "Host Ethernet adapter (libpcap)" });
+            if self.edit.net_interface == NetInterface::Pcap {
+                self.pcap_adapter(ui);
+            }
         });
         if self.edit.net_interface == NetInterface::Local {
             self.local_services(ui);
@@ -1857,6 +1907,7 @@ pub fn needs_restart(a: &Config, b: &Config) -> bool {
         || a.net_interface != b.net_interface
         || a.nethub_host != b.nethub_host
         || a.nethub_port != b.nethub_port
+        || a.pcap_device != b.pcap_device
         || a.rs232 != b.rs232
         || a.dce != b.dce
         || a.tod_mode != b.tod_mode

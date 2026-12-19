@@ -4,12 +4,15 @@
 //! * none — transmitted frames are discarded;
 //! * Dodo "NetHub" — a TCP connection carrying length-prefixed frames
 //!   (2-byte big-endian length, then the frame), as used by the Dodo XNS
-//!   services emulator and other Xerox emulators.
+//!   services emulator and other Xerox emulators;
+//! * a host Ethernet adapter through libpcap or Npcap (`pcap`).
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::thread;
+
+pub mod pcap;
 
 pub trait PacketLink: Send {
     /// Send one Ethernet frame (destination address first, no preamble or FCS).
@@ -85,13 +88,19 @@ impl PacketLink for NethubLink {
     }
 }
 
-/// Build a link from a configuration string: "" / "none", or "nethub:host:port".
+/// Build a link from a configuration string: "" / "none", "nethub:host:port"
+/// or "pcap:DEVICE".
 pub fn open_link(spec: &str, local: [u8; 6]) -> Box<dyn PacketLink> {
     let s = spec.trim();
     if let Some(rest) = s.strip_prefix("nethub:") {
         match NethubLink::connect(rest, local) {
             Ok(l) => return Box::new(l),
             Err(e) => eprintln!("dunnock: cannot connect to NetHub at {rest}: {e}; network disabled"),
+        }
+    } else if let Some(dev) = s.strip_prefix("pcap:") {
+        match pcap::PcapLink::open(dev, local) {
+            Ok(l) => return Box::new(l),
+            Err(e) => eprintln!("dunnock: cannot open network adapter {dev}: {e}; network disabled"),
         }
     }
     Box::new(NullLink)

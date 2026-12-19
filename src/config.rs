@@ -297,6 +297,9 @@ pub enum NetInterface {
     /// The emulator's own network services (`crate::localnet`), the ones
     /// this machine has turned on in its `[localnet]` section.
     Local,
+    /// A host Ethernet adapter through libpcap or Npcap
+    /// (`Config::pcap_device`).
+    Pcap,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -474,6 +477,8 @@ pub struct Config {
     pub net_interface: NetInterface,
     pub nethub_host: String,
     pub nethub_port: u16,
+    /// The host adapter for `NetInterface::Pcap`, by its pcap name.
+    pub pcap_device: String,
     // [serial]
     /// Host end of the 6085's RS232C port A: "none", "listen:PORT",
     /// "connect:HOST:PORT" or "file:PATH" (output only).
@@ -542,6 +547,7 @@ impl Default for Config {
             net_interface: NetInterface::None,
             nethub_host: "localhost".into(),
             nethub_port: 3333,
+            pcap_device: String::new(),
             rs232: "none".to_string(),
             dce: "printer".to_string(),
             tod_mode: TodMode::Offset,
@@ -786,11 +792,13 @@ impl Config {
                     "none" | "" => NetInterface::None,
                     "nethub" => NetInterface::NetHub,
                     "local" => NetInterface::Local,
+                    "pcap" => NetInterface::Pcap,
                     _ => return Err(bad()),
                 }
             }
             ("network", "nethub_host") => self.nethub_host = v.to_string(),
             ("network", "nethub_port") => self.nethub_port = v.parse().map_err(|_| bad())?,
+            ("network", "pcap_device") => self.pcap_device = v.to_string(),
             ("serial", "rs232") => {
                 crate::serial::Link::check(v).map_err(|e| format!("{section}.{key}: {e}"))?;
                 self.rs232 = v.to_string();
@@ -882,10 +890,12 @@ impl Config {
             NetInterface::None => "none",
             NetInterface::NetHub => "nethub",
             NetInterface::Local => "local",
+            NetInterface::Pcap => "pcap",
         };
         let _ = writeln!(s, "interface = {iface}");
         let _ = writeln!(s, "nethub_host = {}", self.nethub_host);
         let _ = writeln!(s, "nethub_port = {}", self.nethub_port);
+        let _ = writeln!(s, "pcap_device = {}", self.pcap_device);
         let _ = writeln!(s, "\n[serial]");
         let _ = writeln!(s, "rs232 = {}", self.rs232);
         let _ = writeln!(s, "dce = {}", self.dce);
@@ -1049,6 +1059,7 @@ impl Config {
             NetInterface::None => "none".into(),
             NetInterface::NetHub => format!("nethub:{}:{}", self.nethub_host, self.nethub_port),
             NetInterface::Local => "local".into(),
+            NetInterface::Pcap => format!("pcap:{}", self.pcap_device),
         }
     }
 }
@@ -1140,6 +1151,23 @@ mod tests {
         assert_eq!(Path::new(d.option("dolphin.boot_dir").unwrap()), dir.join("boot"));
         assert_eq!(d.option("dorado.alto_add").unwrap(), format!("{},{}", dir.join("Lisp.run").display(), dir.join("My Files/AltoD1MC.eb").display()));
         assert_eq!(d.to_text(), c.to_text());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pcap_attachment_round_trips() {
+        let mut c = Config::default();
+        c.set("network", "interface", "pcap").unwrap();
+        c.set("network", "pcap_device", r"\Device\NPF_{0A1B2C3D-0000-1111-2222-333344445555}").unwrap();
+        assert_eq!(c.net_interface, NetInterface::Pcap);
+        assert_eq!(c.network_spec(), r"pcap:\Device\NPF_{0A1B2C3D-0000-1111-2222-333344445555}");
+        let dir = std::env::temp_dir().join(format!("dunnock-cfg-pcap-{}", std::process::id()));
+        let f = dir.join("t.cfg");
+        c.save(Some(&f)).unwrap();
+        let (d, w) = Config::load(&f);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(d.net_interface, NetInterface::Pcap);
+        assert_eq!(d.pcap_device, c.pcap_device);
         let _ = std::fs::remove_dir_all(dir);
     }
 

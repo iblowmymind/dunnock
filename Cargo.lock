@@ -650,6 +650,7 @@ dependencies = [
  "egui-file-dialog",
  "flate2",
  "futures-lite",
+ "libloading",
  "miniz_oxide 0.8.9",
  "muda",
  "native-dialog",

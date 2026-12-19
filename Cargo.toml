@@ -24,6 +24,7 @@ vt100 = { version = "0.18", optional = true }
 unicode-width = { version = "0.2", optional = true }
 cpal = { version = "0.18", optional = true }
 miniz_oxide = "0.8"
+libloading = "0.8"
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 native-dialog = { version = "0.9.7", optional = true }
