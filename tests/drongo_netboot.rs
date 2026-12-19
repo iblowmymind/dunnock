@@ -87,5 +87,9 @@ fn a_6085_boots_the_network_executive_from_drongo() {
 #[ignore = "needs DUNNOCK_ETHERBOOT_DIR"]
 fn an_8010_boots_the_network_executive_from_drongo() {
     let seen = netboot(Model::Dandelion, 400);
-    assert!(seen.len() > 3, "{seen:?}");
+    // 928 is the germ fetching the boot file over SPP; once the Network
+    // Executive's menu is up, the machine cycles through 920 waiting for
+    // a key (seen with drongo 65f2106; a stalled fetch never shows 920).
+    let germ = seen.iter().position(|&mp| mp == 928).expect("germ never ran");
+    assert!(seen[germ..].contains(&920), "stalled loading the boot file: {seen:?}");
 }
