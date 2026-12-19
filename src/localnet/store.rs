@@ -558,11 +558,21 @@ impl FileStore {
     }
 
     /// Write a stored file and record it.
+    ///
+    /// The version `store_target` proposed may have been taken while the
+    /// file was in transit (another connection storing the same name), so
+    /// it is settled here, under the lock: the first one still free.
     pub fn store(&self, mut e: Entry, data: &[u8], date: &str) -> std::io::Result<Entry> {
+        let mut sh = self.shares.lock().unwrap();
+        let known = |e: &Entry| sh.get(e.share).is_some_and(|l| l.entries.iter().any(|x| x.path == e.path));
+        while known(&e) || e.path.exists() {
+            e.version += 1;
+            e.path.set_file_name(format!("{}!{}", e.name, e.version));
+        }
         if let Some(d) = e.path.parent() {
             std::fs::create_dir_all(d)?;
         }
-        std::fs::write(&e.path, data)?;
+        crate::media::write_atomic(&e.path, data)?;
         if let Some(t) = parse_date(date) {
             if let Ok(f) = std::fs::File::options().write(true).open(&e.path) {
                 let _ = f.set_modified(UNIX_EPOCH + Duration::from_secs(t.max(0) as u64));
@@ -570,7 +580,6 @@ impl FileStore {
         }
         e.size = data.len() as u64;
         e.date = date.to_string();
-        let mut sh = self.shares.lock().unwrap();
         if let Some(l) = sh.get_mut(e.share) {
             l.entries.push(e.clone());
             l.scanned = Some(std::time::Instant::now());
@@ -681,5 +690,27 @@ mod tests {
         assert_eq!((hits[0].version, hits[0].date.as_str()), (2, "02-Jul-86 13:16:20 PDT"));
         assert!(s.store_target(Some("cyan"), &r("<Cedar6.1>Top>x")).is_none());
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// Two connections storing one name are both told the same next
+    /// version; the second to finish used to overwrite the first.
+    #[test]
+    fn stores_in_transit_together_get_versions_of_their_own() {
+        let dir = std::env::temp_dir().join(format!("dunnock-store-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = FileStore::new(vec![Share { server: "Ivy".into(), volume: "User".into(), dir: dir.clone() }]);
+        let r = Request::parse(None, "<User>Notes.txt", None, None).unwrap();
+        let (_, first) = s.store_target(None, &r).unwrap();
+        let (_, second) = s.store_target(None, &r).unwrap();
+        assert_eq!((first.version, second.version), (1, 1));
+        let first = s.store(first, b"first", "").unwrap();
+        let second = s.store(second, b"second", "").unwrap();
+        assert_eq!((first.version, second.version), (1, 2));
+        assert_eq!(std::fs::read(dir.join("Notes.txt!1")).unwrap(), b"first");
+        assert_eq!(std::fs::read(dir.join("Notes.txt!2")).unwrap(), b"second");
+        let all = s.lookup(None, &Request::parse(None, "<User>Notes.txt!*", None, None).unwrap());
+        assert_eq!(all.iter().map(|e| e.version).collect::<Vec<_>>(), [1, 2]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
