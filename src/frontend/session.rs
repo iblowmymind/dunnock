@@ -39,7 +39,7 @@ struct Core {
     crashed: Option<String>,
     /// Console input waiting its turn; fed as the machine runs, so a
     /// paused machine gets none of it.
-    typist: console::Typist,
+    typist: machine::Typist,
 }
 
 fn panic_text(e: &(dyn std::any::Any + Send)) -> String {
@@ -300,6 +300,8 @@ pub struct Session {
     pub requests: Vec<Request>,
     pub beep: Arc<AtomicU32>,
     mp: Option<u16>,
+    /// What the guest said when it stopped itself, for the status bar.
+    halted: Option<String>,
     pixels: Vec<u32>,
     core: Arc<FairMutex<Core>>,
     /// The machine's hold on its disk images, against other machines.
@@ -395,7 +397,7 @@ impl Session {
             speed_window: (Instant::now(), 0),
             stop: false,
             crashed: None,
-            typist: console::Typist::default(),
+            typist: machine::Typist::default(),
         }));
         let runner = {
             let (core, beep) = (core.clone(), beep.clone());
@@ -412,6 +414,7 @@ impl Session {
             requests: Vec::new(),
             beep,
             mp: None,
+            halted: None,
             pixels: Vec::new(),
             core,
             locks: ImageLocks::default(),
@@ -501,6 +504,7 @@ impl Session {
         self.wake_runner();
         self.last_frame = u64::MAX;
         self.mp = None;
+        self.halted = None;
         self.texture = None;
         self.phosphor.clear();
     }
@@ -646,6 +650,7 @@ impl Session {
         }
         let Some(m) = g.machine.as_mut() else { return };
         self.mp = m.mp_code();
+        self.halted = m.halted();
         if headless {
             // No monitor: nothing to show.
             return;
@@ -860,6 +865,7 @@ impl Session {
             // The full error is already in the picture area.
             let status = match (&self.power, self.mp) {
                 (Power::Stopped(_), _) => "Stopped".into(),
+                _ if self.halted.is_some() => self.halted.clone().unwrap_or_default(),
                 (_, Some(mp)) => format!("MP {mp:04}"),
                 (_, None) if self.cfg.model.has_mp() => "MP ----".into(),
                 (Power::Paused, None) => "Paused".into(),

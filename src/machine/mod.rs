@@ -3,6 +3,8 @@
 pub mod alto;
 pub mod altoconv;
 pub mod ctl;
+mod typist;
+pub use typist::{Input, Typist};
 pub mod dandelion;
 pub mod dolphin;
 pub mod dorado;
@@ -229,6 +231,11 @@ pub trait Machine: Send {
     /// the pipe a terminal window exchanges its characters through.
     fn consoles(&self) -> Vec<(&'static str, std::sync::Arc<crate::serial::ConsolePipe>)> {
         Vec::new()
+    }
+    /// What the guest said when it stopped itself (it powered off, or its
+    /// host software gave up); None while it runs.
+    fn halted(&self) -> Option<String> {
+        None
     }
     /// The glass of the machine's scanner, if it has one, for the window
     /// to put pages on.

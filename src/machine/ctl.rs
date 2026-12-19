@@ -6,44 +6,26 @@
 //! `mouse DX DY`, `click l|m|r`, `press`/`release l|m|r`, `shot PNG`,
 //! `save`, `status`, `quit`.
 
-use std::collections::VecDeque;
 use std::io::Write;
 use std::path::Path;
 
-use super::Machine;
+use super::{Input, Machine, Typist};
 use crate::input::{Key, MouseButton};
 
-/// Queue key events typing `text`, starting at `t` ns; returns the end time.
-pub fn queue_text(q: &mut VecDeque<(u64, Key, bool)>, mut t: u64, text: &str, ms: u64) -> u64 {
-    let d = ms * 1_000_000;
+/// Queue `text` for typing: `|` is Return and `^X` is Ctrl-X.
+pub fn queue_text(typist: &mut Typist, text: &str) {
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
-        if c == '^' {
-            let Some((k, _)) = chars.next().and_then(Key::from_char) else { continue };
-            q.push_back((t, Key::LCtrl, true));
-            q.push_back((t + d, k, true));
-            q.push_back((t + 2 * d, k, false));
-            q.push_back((t + 3 * d, Key::LCtrl, false));
-            t += 4 * d;
-            continue;
+        match c {
+            '^' => {
+                if let Some((key, _)) = chars.next().and_then(Key::from_char) {
+                    typist.stroke(key, Some(Key::LCtrl));
+                }
+            }
+            '|' => typist.stroke(Key::Return, None),
+            _ => typist.text(c.encode_utf8(&mut [0; 4])),
         }
-        let Some((k, shift)) = (match c {
-            '|' => Some((Key::Return, false)),
-            _ => Key::from_char(c),
-        }) else {
-            continue;
-        };
-        if shift {
-            q.push_back((t, Key::LShift, true));
-        }
-        q.push_back((t + d, k, true));
-        q.push_back((t + 2 * d, k, false));
-        if shift {
-            q.push_back((t + 3 * d, Key::LShift, false));
-        }
-        t += 4 * d;
     }
-    t
 }
 
 fn button(a: &str) -> Option<MouseButton> {
@@ -71,23 +53,15 @@ pub fn run_with<M: Machine>(
     mut runner: impl FnMut(&mut M, u64),
 ) {
     let _ = std::fs::create_dir_all(dir);
-    let mut typing: VecDeque<(u64, Key, bool)> = VecDeque::new();
-    let mut clicks: VecDeque<(u64, MouseButton)> = VecDeque::new();
+    let mut typist = Typist::default();
     let slice = 1_000_000; // 1 ms
     let mut k = 0u64;
     let started = std::time::Instant::now();
     while m.now_ns() < max_ns {
+        typist.feed(m);
         runner(m, slice);
         k += 1;
         let now = m.now_ns();
-        while typing.front().is_some_and(|e| e.0 <= now) {
-            let (_, key, down) = typing.pop_front().unwrap();
-            m.key(key, down);
-        }
-        while clicks.front().is_some_and(|e| e.0 <= now) {
-            let (_, b) = clicks.pop_front().unwrap();
-            m.mouse_button(b, false);
-        }
         if !k.is_multiple_of(20) {
             continue;
         }
@@ -99,8 +73,7 @@ pub fn run_with<M: Machine>(
                 let (cmd, arg) = line.split_once(' ').unwrap_or((line, ""));
                 let r = match cmd {
                     "type" => {
-                        let from = typing.back().map_or(now, |e| e.0.max(now) + 30_000_000);
-                        queue_text(&mut typing, from, arg, 30);
+                        queue_text(&mut typist, arg);
                         "queued".to_string()
                     }
                     "key" => match arg.split_once(' ').and_then(|(k, s)| Key::from_name(k).map(|k| (k, s == "down"))) {
@@ -119,14 +92,8 @@ pub fn run_with<M: Machine>(
                     },
                     "click" | "press" | "release" => match button(arg) {
                         Some(b) => {
-                            if cmd != "release" {
-                                m.mouse_button(b, true);
-                            } else {
-                                m.mouse_button(b, false);
-                            }
-                            if cmd == "click" {
-                                clicks.push_back((now + 150_000_000, b));
-                            }
+                            typist.extend((cmd != "release").then_some(Input::Button(b, true)));
+                            typist.extend((cmd != "press").then_some(Input::Button(b, false)));
                             "ok".into()
                         }
                         None => "bad button".into(),
@@ -156,7 +123,7 @@ pub fn run_with<M: Machine>(
         }
         if k.is_multiple_of(200) {
             let rate = now as f64 / 1e6 / started.elapsed().as_secs_f64().max(1e-9) / 1000.0;
-            let _ = std::fs::write(dir.join("status"), format!("{} ms ({rate:.2}x) {} typing {}\n", now / 1_000_000, m.status(), typing.len()));
+            let _ = std::fs::write(dir.join("status"), format!("{} ms ({rate:.2}x) {} typing {}\n", now / 1_000_000, m.status(), typist.len()));
         }
     }
 }

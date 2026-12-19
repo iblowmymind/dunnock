@@ -404,6 +404,10 @@ impl crate::machine::Machine for ViewBoard {
         }
     }
 
+    fn halted(&self) -> Option<String> {
+        (self.host.state != State::Running).then(|| self.host.message.clone())
+    }
+
     fn status(&self) -> String {
         let s = match self.host.state {
             State::Running => match self.host.mp {

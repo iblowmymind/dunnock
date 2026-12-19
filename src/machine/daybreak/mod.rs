@@ -1510,7 +1510,11 @@ impl Machine for Daybreak {
         };
         // Eject now; the new disk goes in three seconds later, as an operator would.
         if let Some(mut old) = self.io.fdc.set_disk(None) {
-            old.save_if_modified()?;
+            if let Err(e) = old.save_if_modified() {
+                // Its changes are only in memory: it stays in the drive.
+                self.io.fdc.set_disk(Some(old));
+                return Err(e);
+            }
         }
         self.pending_floppy = new.map(|img| (self.now_ns + 3_000_000_000, img));
         Ok(())

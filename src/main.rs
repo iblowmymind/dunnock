@@ -402,7 +402,7 @@ fn run_headless(
     let consoles = m.consoles();
     let mut next_shot = shot_every.map(|s| (s * 1e9) as u64);
     let mut shot_n = 0;
-    let mut typist = console::Typist::default();
+    let mut typist = machine::Typist::default();
     let cmds = console::spawn_stdin();
     console::catch_signals();
     let until_quit = seconds <= 0.0;
