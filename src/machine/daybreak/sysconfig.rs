@@ -46,11 +46,6 @@ impl DriveType {
     pub fn geometry(&self) -> super::rdc::Geometry {
         super::rdc::Geometry { cylinders: self.cylinders as usize, heads: self.heads as usize, sectors: self.sectors as usize }
     }
-
-    /// Formatted capacity in bytes (512-byte sectors).
-    pub fn capacity(&self) -> u64 {
-        self.heads as u64 * self.sectors as u64 * self.cylinders as u64 * 512
-    }
 }
 
 /// The drives of the System Configuration Utility's lists, in its order,

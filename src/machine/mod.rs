@@ -290,9 +290,7 @@ pub fn disk_types(model: Model) -> Vec<(&'static str, String)> {
         ],
         Model::Daybreak | Model::Duke => daybreak::sysconfig::DRIVE_TYPES
             .iter()
-            .map(|d| {
-                (d.key, format!("{} ({}C/{}H/{}S, {:.1} MB formatted)", d.label, d.cylinders, d.heads, d.sectors, d.capacity() as f64 / 1e6))
-            })
+            .map(|d| (d.key, format!("{} ({}C/{}H/{}S)", d.label, d.cylinders, d.heads, d.sectors)))
             .collect(),
         Model::Dolphin => vec![
             ("sa4000", "29MB Shugart SA4008 (202C/8H/28S)".to_string()),
