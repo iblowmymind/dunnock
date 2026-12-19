@@ -3,7 +3,7 @@
 
 use super::session;
 use crate::config::{Config, NetInterface};
-use crate::machine::{self, Model};
+use crate::machine::{self, Model, SerialPorts};
 use std::path::PathBuf;
 
 type Rows = Vec<(String, String)>;
@@ -101,14 +101,21 @@ pub(super) fn network_rows(c: &Config) -> Rows {
             NetInterface::Pcap => format!("Host adapter {}", c.pcap_device),
         },
     )];
-    if !c.model.has_serial() {
-        return r;
-    }
-    if c.rs232 != "none" {
-        r.push(("Serial".into(), c.rs232.clone()));
-    }
-    if c.dce != "none" {
-        r.push(("Printer".into(), c.dce.clone()));
+    match c.model.serial_ports() {
+        SerialPorts::None => {}
+        SerialPorts::BitLine => {
+            if c.rs232 != "none" {
+                r.push(("Serial".into(), format!("{} at {} baud", c.rs232, c.line_baud)));
+            }
+        }
+        SerialPorts::PortAndPrinter => {
+            if c.rs232 != "none" {
+                r.push(("Serial".into(), c.rs232.clone()));
+            }
+            if c.dce != "none" {
+                r.push(("Printer".into(), c.dce.clone()));
+            }
+        }
     }
     r
 }

@@ -138,6 +138,9 @@ impl Machine for Alto {
     fn save(&mut self) -> Result<(), String> {
         self.cpu.dev.flush()
     }
+    fn consoles(&self) -> Vec<(&'static str, std::sync::Arc<crate::host::serial::ConsolePipe>)> {
+        self.cpu.dev.eia.link().console().map(|p| ("EIA line", p)).into_iter().collect()
+    }
     fn status(&self) -> String {
         format!("task {} mpc {:?}", self.cpu.mir_task, self.cpu.mir_addr)
     }

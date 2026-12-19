@@ -1,9 +1,11 @@
 //! The Alto's devices as the microengine sees them: wakeups, the
 //! task-specific bus sources and functions, and the memory-mapped I/O page
-//! (keyboard 177034-177037B, UTILIN 177030B: mouse buttons and keyset).
+//! (keyboard 177034-177037B, UTILIN 177030B: mouse buttons and keyset;
+//! the EIA line bit, 177700B out and 177701B in, Alto HM 3.3).
 
 use std::io;
 
+use super::cpu::CYCLE_NS;
 use super::disk::Disk;
 use super::display::Display;
 use super::ether::Ether;
@@ -12,6 +14,7 @@ use super::trident::{Trident, T_TRIDENT_RD, T_TRIDENT_WR};
 use crate::config::Config;
 use crate::input::{Key, MouseButton};
 use crate::machine::alto_keyboard;
+use crate::machine::bitline::BitLine;
 use crate::video::Framebuffer;
 
 pub const T_ORBIT: u8 = 1;
@@ -25,6 +28,9 @@ pub struct Devices {
     pub ether: Ether,
     pub orbit: Orbit,
     pub trident: Trident,
+    /// The EIA line: bit 15 of 177700B is the guest's output, of 177701B
+    /// its input (1 = marking).
+    pub eia: BitLine,
     /// Keyboard words 177034-177037B, active low.
     pub kb: [u16; 4],
     /// UTILIN: keyset and mouse buttons, active low.
@@ -42,6 +48,10 @@ impl Devices {
             ether: Ether::new(cfg),
             orbit: Orbit::new(cfg),
             trident: Trident::new(cfg)?,
+            eia: BitLine::new(
+                crate::host::serial::Link::open(&cfg.rs232).map_err(|e| io::Error::other(format!("Serial: {e}")))?,
+                cfg.line_baud,
+            ),
             kb: [0xffff; 4],
             utilin: 0o176777,
             mouse_dx: 0,
@@ -59,6 +69,7 @@ impl Devices {
         self.ether.clock(cycle);
         self.orbit.clock(cycle);
         self.trident.clock(cycle);
+        self.eia.poll(cycle * CYCLE_NS);
     }
 
     pub fn wakeups(&self) -> u16 {
@@ -82,20 +93,23 @@ impl Devices {
         self.display.task_started(task);
     }
 
-    pub fn io_read(&mut self, a: u16) -> u16 {
+    pub fn io_read(&mut self, a: u16, cycle: u64) -> u16 {
         self.last_addr = a;
         match a {
             0o177030..=0o177033 => self.utilin,
             0o177034..=0o177037 => self.kb[(a - 0o177034) as usize],
             0o177024 => self.last_addr,
             0o177025 => 0xffff,
-            // EIA line state: marking (idle).
-            0o177701 => 1,
+            0o177701 => u16::from(self.eia.rx(cycle * CYCLE_NS)),
             _ => 0xffff,
         }
     }
 
-    pub fn io_write(&mut self, _a: u16, _v: u16, _cycle: u64) {}
+    pub fn io_write(&mut self, a: u16, v: u16, cycle: u64) {
+        if a == 0o177700 {
+            self.eia.set_tx(v & 1 != 0, cycle * CYCLE_NS);
+        }
+    }
 
     /// Task-specific bus sources (BS 3 and 4 outside the RAM-related tasks).
     pub fn bus_source(&mut self, task: u8, bs: u8, cycle: u64) -> u16 {
@@ -219,10 +233,24 @@ mod tests {
         d.key(Key::F5, true);
         d.key(Key::F9, true);
         d.mouse_button(MouseButton::Middle, true);
-        assert_eq!(d.io_read(0o177030), 0o176777 & !0o200 & !0o10 & !0o1);
+        assert_eq!(d.io_read(0o177030, 0), 0o176777 & !0o200 & !0o10 & !0o1);
         d.key(Key::F5, false);
         d.key(Key::F9, false);
         d.mouse_button(MouseButton::Middle, false);
-        assert_eq!(d.io_read(0o177033), 0o176777);
+        assert_eq!(d.io_read(0o177033, 0), 0o176777);
+    }
+
+    #[test]
+    fn the_eia_bit_marks_when_idle_and_follows_the_guests_output_frames() {
+        let mut d = Devices::new(&Config::default()).unwrap();
+        assert_eq!(d.io_read(0o177701, 0), 1);
+        // 'U' at 300 baud, one bit every 3333 us = 19608 cycles.
+        let bit = 1_000_000_000 / 300 / CYCLE_NS;
+        d.io_write(0o177700, 0, 100);
+        for i in 0..8 {
+            d.io_write(0o177700, (0x55 >> i) & 1, 100 + bit * (1 + i));
+        }
+        d.io_write(0o177700, 1, 100 + bit * 9);
+        assert_eq!(d.eia.decoded_for_test((100 + bit * 11) * CYCLE_NS), b"U");
     }
 }

@@ -2,6 +2,7 @@
 
 pub mod alto;
 pub mod alto_keyboard;
+pub mod bitline;
 pub mod altoconv;
 pub mod ctl;
 pub mod sched;
@@ -16,6 +17,16 @@ pub mod viewboard;
 
 use crate::input::{Key, MouseButton};
 use crate::video::Framebuffer;
+
+/// The host-attachable serial ports a machine has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SerialPorts {
+    None,
+    /// One line whose bits the guest times itself (`rs232` at `line_baud`).
+    BitLine,
+    /// A serial port (`rs232`) and a printer port (`dce`) on UARTs.
+    PortAndPrinter,
+}
 
 /// Which Xerox workstation to emulate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,10 +135,13 @@ impl Model {
         }
     }
 
-    /// Whether the host can attach to its serial ports (the Dolphin, Dorado
-    /// and Alto have no host serial connection).
-    pub fn has_serial(self) -> bool {
-        !matches!(self, Model::Dolphin | Model::Dorado | Model::Alto)
+    /// Which serial ports the host can attach to.
+    pub fn serial_ports(self) -> SerialPorts {
+        match self {
+            Model::Dorado | Model::Dolphin => SerialPorts::None,
+            Model::Alto => SerialPorts::BitLine,
+            Model::Dandelion | Model::Daybreak | Model::Duke | Model::ViewBoard(_) => SerialPorts::PortAndPrinter,
+        }
     }
 
     /// Whether the machine has a four-digit maintenance panel to show.

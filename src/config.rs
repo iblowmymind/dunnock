@@ -464,6 +464,10 @@ pub struct Config {
     /// printers attach: the 6085's DCE port (8274 channel B), the 8010's
     /// printer port (the IOP's 8251); same choices as `rs232`.
     pub dce: String,
+    /// Baud rate of a bit-timed line (the Alto's EIA bit, the Dolphin's
+    /// RS-232), whose rate only the guest program knows: one of
+    /// `machine::bitline::BAUD_RATES`.
+    pub line_baud: u32,
 
     // [time]
     pub tod_mode: TodMode,
@@ -527,6 +531,7 @@ impl Default for Config {
             pcap_device: String::new(),
             rs232: "none".to_string(),
             dce: "printer".to_string(),
+            line_baud: 300,
             tod_mode: TodMode::Offset,
             tod_offset: ClockOffset::Y2K,
             tod_date_time: DateTime::new(1979, 12, 10, 0, 0, 0),
@@ -780,6 +785,13 @@ impl Config {
                 crate::host::serial::Link::check(v).map_err(|e| format!("{section}.{key}: {e}"))?;
                 self.rs232 = v.to_string();
             }
+            ("serial", "baud") => {
+                let b: u32 = v.parse().map_err(|_| bad())?;
+                if !crate::machine::bitline::BAUD_RATES.contains(&b) {
+                    return Err(bad());
+                }
+                self.line_baud = b;
+            }
             ("serial", "dce") => {
                 crate::host::serial::Link::check(v).map_err(|e| format!("{section}.{key}: {e}"))?;
                 self.dce = v.to_string();
@@ -879,6 +891,7 @@ impl Config {
         let _ = writeln!(s, "\n[serial]");
         let _ = writeln!(s, "rs232 = {}", one_line(&self.rs232));
         let _ = writeln!(s, "dce = {}", one_line(&self.dce));
+        let _ = writeln!(s, "baud = {}", self.line_baud);
         let _ = writeln!(s, "\n[time]");
         let _ = writeln!(s, "mode = {}", self.tod_mode.key());
         let _ = writeln!(s, "offset = {}", self.tod_offset);
@@ -1184,6 +1197,8 @@ mod tests {
         assert!(!c.display.preserve_aspect_ratio);
         assert!(c.set("display", "scale", "NaN").is_err());
         c.set("display", "scale", "1.25").unwrap();
+        assert!(c.set("serial", "baud", "1234").is_err());
+        c.set("serial", "baud", "1200").unwrap();
         c.display.free_stretch = true;
         c.display.linear = true;
         c.display.status_bar = false;
@@ -1208,6 +1223,7 @@ mod tests {
         assert_eq!(Path::new(d.option("alto.disk1").unwrap()), dir.join("drive1.dsk"));
         assert_eq!(Path::new(d.option("dolphin.boot_dir").unwrap()), dir.join("boot"));
         assert_eq!(d.option("dorado.alto_add").unwrap(), format!("{},{}", dir.join("Lisp.run").display(), dir.join("My Files/AltoD1MC.eb").display()));
+        assert_eq!(d.line_baud, 1200);
         assert_eq!(d.to_text(), c.to_text());
         let _ = std::fs::remove_dir_all(dir);
     }

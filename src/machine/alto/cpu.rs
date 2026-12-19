@@ -207,7 +207,7 @@ impl Cpu {
             if self.system != SystemType::AltoI && (0o177740..0o177760).contains(&a) {
                 return self.bank[(a - 0o177740) as usize] | 0o177760;
             }
-            return self.dev.io_read(a);
+            return self.dev.io_read(a, self.cycle);
         }
         // An unpopulated XM bank must not alias bank zero.
         self.mem.get(p as usize).copied().unwrap_or(0xffff)

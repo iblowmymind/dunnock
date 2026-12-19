@@ -6,7 +6,7 @@ use crate::config::{ClockOffset, Config, DateTime, NetInterface, TodMode};
 use crate::machine::alto::SystemType;
 use crate::machine::daybreak::sysconfig::{self, Kind};
 use crate::machine::dandelion::trident;
-use crate::machine::{self, Model};
+use crate::machine::{self, Model, SerialPorts};
 use super::session::file_name;
 use super::{style, widgets};
 use eframe::egui;
@@ -1076,13 +1076,18 @@ impl Settings {
         if self.edit.net_interface == NetInterface::Local {
             self.local_services(ui);
         }
-        if !self.edit.model.has_serial() {
+        let d = self.edit.model == Model::Dandelion;
+        let ports = self.edit.model.serial_ports();
+        if ports == SerialPorts::None {
             return;
         }
-        let d = self.edit.model == Model::Dandelion;
         widgets::card(ui, "Serial ports", |ui| {
             widgets::form(ui, "serial", |ui| {
-                for (label, v) in [("Serial", &mut self.edit.rs232), ("Printer", &mut self.edit.dce)] {
+                let rows: &mut [(&str, &mut String)] = match ports {
+                    SerialPorts::PortAndPrinter => &mut [("Serial", &mut self.edit.rs232), ("Printer", &mut self.edit.dce)],
+                    SerialPorts::BitLine | SerialPorts::None => &mut [("Serial", &mut self.edit.rs232)],
+                };
+                for (label, v) in rows.iter_mut() {
                     widgets::row(ui, label, |ui| {
                         ui.add(widgets::text_edit(v));
                         if crate::host::serial::Link::check(v).is_err() {
@@ -1090,8 +1095,20 @@ impl Settings {
                         }
                     });
                 }
+                if ports == SerialPorts::BitLine {
+                    widgets::row(ui, "Baud", |ui| {
+                        egui::ComboBox::from_id_salt("line_baud").selected_text(self.edit.line_baud.to_string()).show_ui(ui, |ui| {
+                            for b in crate::machine::bitline::BAUD_RATES {
+                                ui.selectable_value(&mut self.edit.line_baud, b, b.to_string());
+                            }
+                        });
+                    });
+                }
             });
             widgets::hint(ui, "none, console, printer[:PAPER], 4045[:PAPER], listen:PORT, connect:HOST:PORT or file:PATH");
+            if ports == SerialPorts::BitLine {
+                widgets::hint(ui, "The program times this line's bits itself: set Baud to the rate it uses (EIAStream's default is 300).");
+            }
             if d {
                 widgets::hint(ui, "For TTY Services operation (an 8000 server without a monitor), set Printer to console.");
             }
@@ -1819,6 +1836,7 @@ pub fn needs_restart(a: &Config, b: &Config) -> bool {
         || a.pcap_device != b.pcap_device
         || a.rs232 != b.rs232
         || a.dce != b.dce
+        || a.line_baud != b.line_baud
         || a.tod_mode != b.tod_mode
         || a.tod_offset != b.tod_offset
         || a.tod_date_time != b.tod_date_time
