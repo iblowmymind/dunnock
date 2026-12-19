@@ -180,6 +180,9 @@ pub struct Session {
     core: Arc<FairMutex<Core>>,
     /// The machine's hold on its disk images, against other machines.
     locks: ImageLocks,
+    /// The packs the running machine was made with.  `cfg` may since have
+    /// been given others in Settings, to take effect at the next reset.
+    packs: Vec<PathBuf>,
     runner: Option<std::thread::JoinHandle<()>>,
     message: Option<(String, Instant)>,
     phosphor: Vec<f32>,
@@ -243,6 +246,7 @@ impl Session {
             pixels: Vec::new(),
             core,
             locks: ImageLocks::default(),
+            packs: Vec::new(),
             runner,
             message: None,
             phosphor: Vec::new(),
@@ -292,6 +296,7 @@ impl Session {
         }
         // The old machine's images are free again; take the new one's.
         self.locks = ImageLocks::default();
+        self.packs = self.cfg.packs();
         let created = ImageLocks::acquire(self.cfg.images()).and_then(|locks| {
             self.locks = locks;
             machine::create(&self.cfg).map_err(|e| e.to_string())
@@ -417,19 +422,20 @@ impl Session {
     /// Put `floppy` in the drive (None ejects), unless another running
     /// machine has that image; the configuration follows the drive.
     fn set_floppy(&mut self, floppy: Option<PathBuf>) -> Result<(), String> {
-        let wanted = Config { floppy, ..self.cfg.clone() };
+        let with = |floppy: &Option<PathBuf>| self.packs.iter().chain(floppy).cloned().collect::<Vec<_>>();
+        let (wanted, current) = (with(&floppy), with(&self.cfg.floppy));
         // A lock is per holder, so the old hold goes before the new one is
         // taken, and comes back if the new one is refused.
         self.locks = ImageLocks::default();
-        let loaded = ImageLocks::acquire(wanted.images()).and_then(|locks| {
+        let loaded = ImageLocks::acquire(wanted).and_then(|locks| {
             self.locks = locks;
-            self.with_machine(|m| m.insert_floppy(wanted.floppy.as_deref())).unwrap_or(Ok(())).map_err(|e| e.to_string())
+            self.with_machine(|m| m.insert_floppy(floppy.as_deref())).unwrap_or(Ok(())).map_err(|e| e.to_string())
         });
         if loaded.is_ok() {
-            self.cfg.floppy = wanted.floppy;
+            self.cfg.floppy = floppy;
         } else {
             self.locks = ImageLocks::default();
-            self.locks = ImageLocks::acquire(self.cfg.images()).unwrap_or_default();
+            self.locks = ImageLocks::acquire(current).unwrap_or_default();
         }
         loaded
     }
@@ -449,6 +455,13 @@ impl Session {
     pub fn console(&mut self, c: console::Command) {
         match c {
             console::Command::Reset => self.power_on(),
+            // The drive's door is the session's: it knows who else has the disk.
+            console::Command::Floppy(path) => {
+                if let Err(e) = self.set_floppy(Some(PathBuf::from(&path))) {
+                    eprintln!("floppy {path}: {e}");
+                }
+            }
+            console::Command::Eject => drop(self.set_floppy(None)),
             c => {
                 let Core { machine, typist, .. } = &mut *self.core.lock();
                 if let Some(m) = machine {

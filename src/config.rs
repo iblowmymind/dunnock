@@ -947,11 +947,17 @@ impl Config {
         [&mut self.hard_disk, &mut self.floppy, &mut self.eeprom, &mut self.boot_rom].into_iter().chain(self.trident_disks.iter_mut()).flatten()
     }
 
-    /// The disk images the machine writes to: its rigid disk, packs and
-    /// floppy (see `media::ImageLocks`).
-    pub fn images(&self) -> Vec<PathBuf> {
+    /// The disk images a machine made from this configuration writes to,
+    /// apart from its floppy: the rigid disk and the packs, which stay in
+    /// until it is reset (see `media::ImageLocks`).
+    pub fn packs(&self) -> Vec<PathBuf> {
         let packs = self.options.iter().filter(|(key, value)| (key.starts_with("alto.trident") || *key == "alto.disk1") && !value.is_empty());
-        [&self.hard_disk, &self.floppy].into_iter().chain(&self.trident_disks).flatten().cloned().chain(packs.map(|(_, value)| PathBuf::from(value))).collect()
+        std::iter::once(&self.hard_disk).chain(&self.trident_disks).flatten().cloned().chain(packs.map(|(_, value)| PathBuf::from(value))).collect()
+    }
+
+    /// Every disk image the machine writes to: the packs and the floppy.
+    pub fn images(&self) -> Vec<PathBuf> {
+        self.packs().into_iter().chain(self.floppy.clone()).collect()
     }
 
     /// Whether the machine uses the 8010's large-disk (Trident) controller.

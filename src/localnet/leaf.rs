@@ -560,6 +560,14 @@ impl Leaf {
         ));
         let _ = allocate;
         let mut conns = self.conns.lock().unwrap();
+        // An Open that is neither the next packet nor the last one again
+        // starts a connection over: the guest restarted and is using the
+        // same socket.  Its old connection, files and sequence numbers go;
+        // held against them, the Open would be answered Restart for ever.
+        let in_sequence = |c: &Conn| send_seq == c.recv_seq || send_seq.wrapping_add(1) == c.recv_seq;
+        if control == SEQUIN_OPEN && conns.get(&key).is_some_and(|c| !in_sequence(c)) {
+            conns.remove(&key);
+        }
         let conn = conns.entry(key).or_default();
         match control {
             SEQUIN_OPEN | SEQUIN_CLOSE | SEQUIN_DATA => {
@@ -697,6 +705,39 @@ mod tests {
             .handle_op(&mut conn, OP_CLOSE, &close_req, close_op)
             .remove(0);
         assert_eq!(close, generic_answer(OP_CLOSE, handle));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A guest that restarted and opened its connection again from the
+    /// same socket was answered Restart for ever: the server still held
+    /// the old connection's sequence numbers (and its open files).
+    #[test]
+    fn an_open_from_a_restarted_guest_starts_the_connection_over() {
+        let base = std::env::temp_dir().join(format!("dunnock-leaf-reopen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("A.TXT"), b"abc").unwrap();
+        let share = super::super::store::Share { server: "phylum".into(), volume: "LISP".into(), dir: base.clone() };
+        let leaf = Leaf::new(Arc::new(FileStore::new(vec![share])), Some("phylum".into()));
+        let (tx, sent) = std::sync::mpsc::channel();
+        let (net, _) = super::super::start_pup_services(super::super::Output::Ethernet3(tx), 0, Default::default(), 0, 0, false);
+        let me = PupAddr { net: 0, host: 0o100, socket: 0o4321 };
+        let packet = |control: u8, seq: u8, data: Vec<u8>| {
+            let id = (control as u32) << 8 | seq as u32;
+            leaf.packet(&net, 1, &Pup { ptype: PTYPE, id, dst: PupAddr { net: 0, host: 1, socket: SOCKET }, src: me, data });
+            // What the server answered: the Sequin control of each packet.
+            sent.try_iter().map(|frame: Vec<u16>| (frame[5] >> 8) as u8).collect::<Vec<_>>()
+        };
+        let open_file = || open_request_mode("<LISP>A.TXT", 0o100000 + 0o400 + 0o3000);
+        assert_eq!(packet(SEQUIN_OPEN, 0, open_file()), [SEQUIN_DATA]);
+        assert_eq!(packet(SEQUIN_DATA, 1, open_file()), [SEQUIN_DATA]);
+        let key = (me.net, me.host, me.socket);
+        assert_eq!(leaf.conns.lock().unwrap()[&key].handles.len(), 2);
+        // After a restart the guest opens again, from sequence 0.
+        assert_eq!(packet(SEQUIN_OPEN, 0, open_file()), [SEQUIN_DATA]);
+        let conns = leaf.conns.lock().unwrap();
+        assert_eq!((conns[&key].recv_seq, conns[&key].handles.len()), (1, 1));
+        drop(conns);
         let _ = std::fs::remove_dir_all(&base);
     }
 

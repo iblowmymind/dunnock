@@ -5,7 +5,6 @@
 use eframe::egui::{self, Color32, FontId, Key, Pos2, Rect, Sense, Vec2};
 use std::num::NonZeroU16;
 
-
 pub struct Terminal {
     pub parser: vt100::Parser,
     /// Counts changes to what the terminal holds (`feed`, `resize`), for

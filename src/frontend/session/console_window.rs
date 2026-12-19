@@ -31,6 +31,13 @@ impl ConsoleWindow {
         true
     }
 
+    /// What a key sends, in the modes the guest last set (cursor keys,
+    /// bracketed paste).
+    fn bytes_for(&self, input: &terminal::Input) -> Vec<u8> {
+        let screen = self.terminal.parser.screen();
+        input.serial_bytes(screen.application_cursor(), screen.bracketed_paste())
+    }
+
     pub fn window(&mut self, ctx: &egui::Context, machine: &str, id: &str) {
         let vid = egui::ViewportId::from_hash_of(("console", id, self.port));
         let builder = egui::ViewportBuilder::default()
@@ -47,9 +54,26 @@ impl ConsoleWindow {
             menu::edit_window_bar(root);
             egui::CentralPanel::default().frame(egui::Frame::NONE.fill(egui::Color32::from_rgb(15, 17, 20))).show(root, |ui| {
                 for input in self.view.show(ui, &mut self.terminal) {
-                    self.pipe.type_bytes(&input.serial_bytes(false, false));
+                    self.pipe.type_bytes(&self.bytes_for(&input));
                 }
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The window sent every key as if the guest had asked for nothing:
+    /// arrow keys in cursor mode whatever mode the guest had set.
+    #[test]
+    fn keys_follow_the_modes_the_guest_set() {
+        let mut window = ConsoleWindow::new("port", Arc::new(ConsolePipe::default()));
+        let up = |window: &ConsoleWindow| window.bytes_for(&terminal::Input::Up);
+        assert_eq!(up(&window), b"\x1b[A");
+        // DECCKM on: application cursor keys.
+        window.terminal.feed(b"\x1b[?1h");
+        assert_eq!(up(&window), b"\x1bOA");
     }
 }

@@ -103,8 +103,16 @@ fn a_second_machine_cannot_start_on_a_disk_in_use() {
     let mut third = Session::start("lock-third".into(), Config { model: Model::Daybreak, throttle: false, ..Config::default() });
     first.set_floppy(Some(floppy.clone())).unwrap();
     assert!(third.set_floppy(Some(floppy.clone())).is_err() && third.cfg.floppy.is_none());
+    third.console(console::Command::Floppy(floppy.display().to_string()));
+    assert!(third.cfg.floppy.is_none(), "the console's floppy command is refused too");
     first.set_floppy(None).unwrap();
     third.set_floppy(Some(floppy)).unwrap();
+    // Another disk chosen in Settings waits for a reset: until then the
+    // machine still runs on, and holds, the one it started with.
+    first.apply_settings(Config { hard_disk: Some(dir.join("later.dsk")), ..cfg() });
+    first.set_floppy(None).unwrap();
+    second.reset();
+    assert!(second.error().is_some(), "the disk in use is still held");
     // Power off frees the disk: the second machine starts on a reset.
     first.power_off();
     second.reset();
