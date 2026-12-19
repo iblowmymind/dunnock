@@ -281,25 +281,25 @@ pub fn key_label(model: Model, key: Key) -> Option<&'static str> {
 pub fn disk_types(model: Model) -> Vec<(&'static str, String)> {
     match model {
         Model::Dandelion => vec![
-            ("sa1004", "10MB Shugart SA1004 (256 cyl, 4 heads)".to_string()),
-            ("sa4008", "29MB Shugart SA4008 disk console (202 cyl, 8 heads, 28 sectors)".to_string()),
-            ("q2040", "42MB Quantum Q2040 (512 cyl, 8 heads)".to_string()),
-            ("q2080", "80MB Quantum Q2080 (1172 cyl, 7 heads)".to_string()),
-            ("t80", "80MB Trident T-80, large-disk controller (815 cyl, 5 heads, 30 sectors)".to_string()),
-            ("t300", "300MB Trident T-300, large-disk controller (815 cyl, 19 heads, 30 sectors)".to_string()),
+            ("sa1004", "10MB Shugart SA1004 (256C/4H/16S)".to_string()),
+            ("sa4008", "29MB Shugart SA4008 (202C/8H/28S)".to_string()),
+            ("q2040", "42MB Quantum Q2040 (512C/8H/16S)".to_string()),
+            ("q2080", "80MB Quantum Q2080 (1172C/7H/16S)".to_string()),
+            ("t80", "80MB Trident T-80 (815C/5H/30S)".to_string()),
+            ("t300", "300MB Trident T-300 (815C/19H/30S)".to_string()),
         ],
         Model::Daybreak | Model::Duke => daybreak::sysconfig::DRIVE_TYPES
             .iter()
             .map(|d| {
-                (d.key, format!("{} ({} cyl, {} heads, {} sectors, {:.1} MB formatted)", d.label, d.cylinders, d.heads, d.sectors, d.capacity() as f64 / 1e6))
+                (d.key, format!("{} ({}C/{}H/{}S, {:.1} MB formatted)", d.label, d.cylinders, d.heads, d.sectors, d.capacity() as f64 / 1e6))
             })
             .collect(),
         Model::Dolphin => vec![
-            ("sa4000", "29MB Shugart SA4000 (202 cyl, 8 heads, 28 sectors), blank".to_string()),
+            ("sa4000", "29MB Shugart SA4008 (202C/8H/28S)".to_string()),
         ],
         Model::Dorado => dorado::devices::disk_types(),
         Model::Alto => alto::disk::disk_types(),
-        Model::ViewBoard1 | Model::ViewBoard2 | Model::ViewBoard3 => viewboard::DISK_SIZES.iter().map(|&mb| (viewboard::disk_key(mb), format!("{mb} MB BTYDSK01.DSK virtual disk ({} cylinders)", mb * 64))).collect(),
+        Model::ViewBoard1 | Model::ViewBoard2 | Model::ViewBoard3 => viewboard::DISK_SIZES.iter().map(|&mb| (viewboard::disk_key(mb), format!("{mb}MB virtual disk ({}C)", mb * 64))).collect(),
     }
 }
 
