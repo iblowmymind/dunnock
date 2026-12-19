@@ -137,7 +137,9 @@ mod tests {
         assert!(decapsulate(&other).is_none());
     }
 
-    struct Wire(Arc<Mutex<(Vec<Vec<u8>>, VecDeque<Vec<u8>>)>>);
+    /// Frames sent, and frames waiting to be received.
+    type Frames = (Vec<Vec<u8>>, VecDeque<Vec<u8>>);
+    struct Wire(Arc<Mutex<Frames>>);
     impl PacketLink for Wire {
         fn send(&mut self, f: &[u8]) {
             self.0.lock().unwrap().0.push(f.to_vec());
