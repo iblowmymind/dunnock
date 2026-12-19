@@ -74,7 +74,7 @@ Dunnock offers some new and exciting features:
 - Fixes for loading the Cedar microcode on the 8010
 - RS-232 serial support
 - 6085 and 6085-2
-- XGV-PC ViewBoard I, II (ISA) and III (Micro Channel), with the PC side (TCALLEE) re-implemented: virtual disk, floppies, Ethernet, keyboard, mouse, display, serial and parallel
+- XGV-PC ViewBoard I/II (ISA)/III (Micro Channel) with PC services
 - Dorado and Dolphin
 - LPO printing and SPO scanning for 6085 for local laser printing to a 4045 and scanning from a 7650
 - PC Emulation board for 6085, featuring the 80186, boots to DOS 3.10 with VP PC Emulation 2.0
@@ -83,14 +83,11 @@ Dunnock offers some new and exciting features:
 
 ## Changelog 
 
-**Unreleased**
-- Add host Ethernet adapters through Npcap (Windows) or libpcap (macOS, Linux) as a fourth network attachment: the machine joins the real Ethernet as a station of its own and sees every frame on it (`--net pcap:ADAPTER`, `--list-adapters`). The library is loaded at run time, so nothing extra is needed to build
-- The Alto, Dolphin and Dorado use host adapters too: their 3 Mb Ethernet is carried in 10 Mb frames of type BEEF as ContrAlto and the IFS server carry it, so they reach those and each other
-
 **v1.2.0 (12/19/2026)**
 - Add 8010 Trident support (T-80, T-300)
 - Add 8010 Serial console support and emulator built-in console - this coupled with Trident lets the 8000 Services 11.2 software boot and run! (Connectivity currently untested; File, Mail, Print etc. services not included in media)
 - Add XGV-PC hardware (ViewBoard I, II, III) and XGV-PC software + integrations - must be installed over network as Floppy #2 is missing from the set
+- Host ethernet (Npcap/libpcap) support for 3Mb/10Mb ethernets (3Mb is wrapped in 10Mb like ContrAlto)
 
 **v1.1.1 (12/16/2026)**
 - Add Leaf file service for Interpress file access (under Pup)

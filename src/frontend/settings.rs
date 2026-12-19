@@ -928,7 +928,7 @@ impl Settings {
         if model == Model::Dandelion {
             widgets::card(ui, "Disk controller", |ui| {
                 ui.radio_value(&mut self.edit.trident_controller, false, "Rigid disk (10/29/42/80 MB)");
-                ui.radio_value(&mut self.edit.trident_controller, true, "Trident disk(s) (80/300 MB)");
+                ui.radio_value(&mut self.edit.trident_controller, true, "Trident disks (80/300 MB)");
             });
         }
         if self.edit.uses_trident() {
@@ -1132,14 +1132,14 @@ impl Settings {
             self.adapters = None;
         }
         if matches!(self.edit.model, Model::Alto | Model::Dolphin | Model::Dorado) {
-            widgets::hint(ui, "The 3 Mb Ethernet is carried in 10 Mb frames of type BEEF, as ContrAlto and the IFS server carry it: this machine reaches them and other 3 Mb machines on the adapter, not the 10 Mb ones.");
+            widgets::hint(ui, "3 Mb Ethernet is carried in 10 Mb frames. (like ContrAlto and the LCM IFS server)");
         }
         widgets::hint(
             ui,
             if cfg!(windows) {
-                "The machine joins the adapter's Ethernet as a station of its own, with its own host ID, and sees every frame on it. Needs Npcap. Use a wired adapter: most Wi-Fi adapters drop frames sent from another address."
+                "Needs Npcap and an Ethernet connection. (unreliable on Wi-Fi)"
             } else {
-                "The machine joins the adapter's Ethernet as a station of its own, with its own host ID, and sees every frame on it. Capturing needs root or capture rights (CAP_NET_RAW on Linux, the BPF group on macOS). Use a wired adapter: most Wi-Fi adapters drop frames sent from another address."
+                "Needs capture rights and an Ethernet connection. (CAP_NET_RAW on Linux, ChmodBPF on macOS; unreliable on Wi-Fi)"
             },
         );
     }
@@ -1159,7 +1159,7 @@ impl Settings {
                 });
             });
             ui.radio_value(&mut self.edit.net_interface, NetInterface::Local, "Local network services");
-            ui.radio_value(&mut self.edit.net_interface, NetInterface::Pcap, if cfg!(windows) { "Host Ethernet adapter (Npcap)" } else { "Host Ethernet adapter (libpcap)" });
+            ui.radio_value(&mut self.edit.net_interface, NetInterface::Pcap, "Host Ethernet adapter");
             if self.edit.net_interface == NetInterface::Pcap {
                 self.pcap_adapter(ui);
             }
