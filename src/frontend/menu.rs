@@ -67,6 +67,8 @@ pub enum MenuAction {
     Remove,
     /// Open the serial console windows again.
     Consoles,
+    /// Open the colour monitor's window again.
+    ColourMonitor,
     /// Make an Alto pack into a Dorado or Dolphin disk (a utility, there
     /// whatever the machine).
     ConvertAltoPack(crate::machine::altoconv::AltoDisk),
@@ -158,6 +160,8 @@ pub(crate) struct MenuState {
     pub scanner: Option<Option<String>>,
     /// The machine has serial ports set to `console`.
     pub consoles: bool,
+    /// The machine has a colour monitor.
+    pub colour: bool,
 }
 
 impl MenuState {
@@ -179,6 +183,7 @@ impl MenuState {
             display: DisplaySettings::default(),
             scanner: None,
             consoles: false,
+            colour: false,
         };
         if let Some(cfg) = cfg {
             state.boot = cfg.alternate_boot();
@@ -264,6 +269,7 @@ fn menus(st: &MenuState) -> Vec<(&'static str, Vec<Node>)> {
         item(MenuAction::FullScreen, if st.fullscreen { "Exit Full Screen" } else { "Enter Full Screen" }, on),
         item(MenuAction::Screenshot, "Save Screenshot…", on),
         item(MenuAction::Consoles, "Serial Consoles", on && st.consoles),
+        item(MenuAction::ColourMonitor, "Colour Monitor", on && st.colour),
         item(MenuAction::DisplaySettings, "Display Settings…", st.selected),
     ];
 

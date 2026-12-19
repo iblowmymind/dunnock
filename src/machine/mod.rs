@@ -209,6 +209,10 @@ pub trait Machine: Send {
     /// Current emulated time in nanoseconds.
     fn now_ns(&self) -> u64;
     fn framebuffer(&self) -> &Framebuffer;
+    /// A colour monitor beside the main display, when one is fitted.
+    fn colour_framebuffer(&self) -> Option<&Framebuffer> {
+        None
+    }
     /// Bring the framebuffer up to date (machines that render lazily).
     fn refresh_display(&mut self) {}
     fn key(&mut self, key: Key, down: bool);

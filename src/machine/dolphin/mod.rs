@@ -9,6 +9,7 @@
 
 pub mod altofs;
 pub mod altopack;
+pub mod cdc;
 pub mod cpu;
 pub mod disasm;
 pub mod ether3;
@@ -75,6 +76,10 @@ pub trait Controller: Send {
     }
     /// The picture, for a display controller.
     fn framebuffer(&self) -> Option<&Framebuffer> {
+        None
+    }
+    /// The picture, for a colour display controller (a second monitor).
+    fn colour_framebuffer(&self) -> Option<&Framebuffer> {
         None
     }
     /// Write persistent state (disk packs) back to its files.
@@ -304,6 +309,8 @@ pub struct Settings {
     /// Keyboard-boot selection, as KB0 (0 bits = keys down), or None for
     /// the default boot of the initial microcode.
     pub boot_keys: Option<u16>,
+    /// A CDC colour display controller is fitted (`dolphin.colour`).
+    pub colour: bool,
 }
 
 /// The power-on keyboard boot (Dolphin::select_boot).
@@ -362,7 +369,8 @@ impl Settings {
                     .ok_or("dolphin.boot must be default, alto-disk, alto-disk-2, pilot-disk, alto-ether, pilot-ether, alphamesa-ether or storage-test")?,
             ),
         };
-        Ok(Settings { storage_boards, card_kwords, crystal_mhz, terminal, boot_keys })
+        let colour = opt("colour").as_deref() == Some("true");
+        Ok(Settings { storage_boards, card_kwords, crystal_mhz, terminal, boot_keys, colour })
     }
 }
 
@@ -429,6 +437,10 @@ impl Dolphin {
             // The RDC is fitted whether or not a pack is mounted.
             Box::new(rdc::Rdc::new(disk)),
         ];
+        let mut boards = boards;
+        if set.colour {
+            boards.push(Box::new(cdc::Cdc::default()));
+        }
         let mut d = Dolphin::with_parts(rom, &vec![set.card_kwords; set.storage_boards], boards);
         d.cycle_ps = (4.0e6 / set.crystal_mhz).round() as u64;
         d.cpu.rs232 = crate::machine::bitline::BitLine::new(
@@ -567,6 +579,9 @@ impl Machine for Dolphin {
     }
     fn framebuffer(&self) -> &Framebuffer {
         self.bus.boards.iter().find_map(|b| b.framebuffer()).unwrap_or(&self.fb)
+    }
+    fn colour_framebuffer(&self) -> Option<&Framebuffer> {
+        self.bus.boards.iter().find_map(|b| b.colour_framebuffer())
     }
     fn key(&mut self, key: Key, down: bool) {
         self.host_input(HostInput::Key(key, down));

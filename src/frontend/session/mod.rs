@@ -19,9 +19,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod colour_monitor;
 mod console_window;
 mod pack_drive;
 
+use colour_monitor::ColourMonitor;
 use console_window::ConsoleWindow;
 pub(crate) use pack_drive::trident_type;
 pub use pack_drive::{PackDrive, PackRow};
@@ -243,6 +245,8 @@ pub struct Session {
     shot: Option<Vec<u8>>,
     /// Terminal windows on the serial ports set to `console`.
     consoles: Vec<ConsoleWindow>,
+    /// The second monitor, with a colour display controller.
+    colour: ColourMonitor,
     /// The glass of the machine's scanner, if it has one.
     scanner: Option<Arc<crate::host::scan::Glass>>,
 }
@@ -306,6 +310,7 @@ impl Session {
             raise: true,
             shot: None,
             consoles: Vec::new(),
+            colour: ColourMonitor::default(),
             scanner: None,
         };
         s.power_on();
@@ -600,6 +605,7 @@ impl Session {
         }
         self.last_frame = frame;
         m.refresh_display();
+        self.colour.capture(ctx, m.colour_framebuffer(), &self.id);
         let fb = m.framebuffer();
         let (w, h) = (fb.width, fb.height);
         let mut rows = 0..h;
@@ -663,6 +669,7 @@ impl Session {
             // Keep the consoles fed while the guest runs.
             ctx.request_repaint_after(std::time::Duration::from_millis(if output { 16 } else { 50 }));
         }
+        self.colour.ui(ctx, &name, &self.id);
         if !self.visible {
             return;
         }
@@ -930,6 +937,7 @@ impl Session {
             display: self.cfg.display,
             scanner: self.scanner.as_ref().map(|glass| glass.page().map(|p| p.name)),
             consoles: !self.consoles.is_empty(),
+            colour: self.colour.fitted(),
         }
     }
 
@@ -938,6 +946,7 @@ impl Session {
         let old_display = self.cfg.display;
         match a {
             MenuAction::StartStop => self.set_running(!self.running()),
+            MenuAction::ColourMonitor => self.colour.open = true,
             MenuAction::Consoles => {
                 for c in &mut self.consoles {
                     c.open = true;

@@ -689,6 +689,7 @@ impl Settings {
         let mut crystal = get(opts, "crystal_mhz", "40");
         let mut kw = get(opts, "storage_card_kwords", "96");
         let mut terminal = get(opts, "terminal", "lf");
+        let mut colour = get(opts, "colour", "false") == "true";
         widgets::card(ui, "Processor", |ui| {
             widgets::form(ui, "d0sys", |ui| {
                 widgets::row(ui, "Memory boards", |ui| {
@@ -724,11 +725,18 @@ impl Settings {
                     });
                 });
             });
+            ui.checkbox(&mut colour, "CDC colour display (640x481, a second window)");
+            widgets::hint(ui, "Needs microcode with the colour task, such as AMesa or Cedar built with it.");
         });
         opts.insert("dolphin.storage_boards".into(), boards);
         opts.insert("dolphin.storage_card_kwords".into(), kw);
         opts.insert("dolphin.crystal_mhz".into(), crystal);
         opts.insert("dolphin.terminal".into(), terminal);
+        if colour {
+            opts.insert("dolphin.colour".into(), "true".into());
+        } else {
+            opts.remove("dolphin.colour");
+        }
         self.alternate_boot_card(ui, |_, _| {}, "Takes effect at the next reset.");
     }
 

@@ -27,6 +27,9 @@ pub(super) fn system_rows(c: &Config) -> Rows {
             let kw: usize = o("storage_card_kwords", "96").parse().unwrap_or(96);
             r.push(("Memory".into(), format!("{} KW", boards * kw)));
             r.push(("Crystal".into(), format!("{} MHz", o("crystal_mhz", "40"))));
+            if o("colour", "false") == "true" {
+                r.push(("Colour display".into(), "CDC, 640 × 481".into()));
+            }
         }
         Model::Dorado => {
             let mw = c.options.get("dorado.memory_mw").cloned().unwrap_or_else(|| "1".into());
