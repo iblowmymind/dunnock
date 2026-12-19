@@ -113,7 +113,7 @@ impl Sa4000 {
         if initial.is_empty() || !initial.len().is_multiple_of(2) || initial.len() > (HEADS - 1) * SECTORS * 512 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid InitialAltoD0 boot file length"));
         }
-        let words: Vec<_> = initial.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        let words: Vec<_> = initial.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
         let mut disk = Self::formatted();
         disk.install_boot_file(&words);
         disk.install_alto_partition(1, pack).map_err(io::Error::other)?;

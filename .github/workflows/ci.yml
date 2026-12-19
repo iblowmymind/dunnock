@@ -33,18 +33,35 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux build dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-3-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libasound2-dev pkg-config
+      # The boot tests run the emulators for many emulated seconds: release mode.
+      - run: cargo test --locked --release --all-targets --jobs 2
+      - name: Headless build (no GUI)
+        run: cargo build --locked --release --no-default-features --jobs 2
+
+  # A job of its own: a new Rust release brings new lints, and one of
+  # those must not keep the tests from running.  The policy is in
+  # Cargo.toml ([lints]).
+  lints:
+    name: Lints
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Linux build dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-3-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libasound2-dev pkg-config
-      # The lint policy is in Cargo.toml ([lints]).
-      - name: Lints
-        run: cargo clippy --locked --all-targets --jobs 2 -- -D warnings
-      # The boot tests run the emulators for many emulated seconds: release mode.
-      - run: cargo test --locked --release --all-targets --jobs 2
-      - name: Headless build (no GUI)
-        run: cargo build --locked --release --no-default-features --jobs 2
+      - run: cargo clippy --locked --all-targets --jobs 2 -- -D warnings
 
   build:
     name: Build (${{ matrix.os }})

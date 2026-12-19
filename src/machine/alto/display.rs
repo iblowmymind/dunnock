@@ -161,7 +161,7 @@ impl Display {
         let ink = if self.white { WHITE } else { BLACK };
         if self.lowres {
             let row = &mut self.fb.pixels[y * WIDTH..(y + 1) * WIDTH];
-            for (b, pair) in row.chunks_exact_mut(2).enumerate() {
+            for (b, pair) in row.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                 let set = self.linebuf[b / 16] & (0x8000 >> (b % 16)) != 0;
                 pair.fill(if set { ink } else { ink ^ WHITE });
             }

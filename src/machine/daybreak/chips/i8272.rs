@@ -707,7 +707,7 @@ impl I8272 {
         let fill = self.cmd[5];
         let mfm = self.cmd[0] & 0x40 != 0;
         let mut sectors = Vec::with_capacity(bytes / 4);
-        for id in self.exec[..bytes - bytes % 4].chunks_exact(4) {
+        for id in self.exec[..bytes - bytes % 4].as_chunks::<4>().0.iter() {
             sectors.push(Sector {
                 c: id[0],
                 h: id[1],

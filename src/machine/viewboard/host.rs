@@ -2161,9 +2161,9 @@ impl Host {
             let fresh = if internal {
                 // The board scans real word 0 on: compare the raw bytes.
                 let raw = &b.ram[y * stride * 2..(y + 1) * stride * 2];
-                let same = cached.iter().zip(raw.chunks_exact(2)).all(|(c, r)| c.to_be_bytes() == [r[0], r[1]]);
+                let same = cached.iter().zip(raw.as_chunks::<2>().0.iter()).all(|(c, r)| c.to_be_bytes() == [r[0], r[1]]);
                 if !same {
-                    for (c, r) in cached.iter_mut().zip(raw.chunks_exact(2)) {
+                    for (c, r) in cached.iter_mut().zip(raw.as_chunks::<2>().0.iter()) {
                         *c = u16::from_be_bytes([r[0], r[1]]);
                     }
                 }

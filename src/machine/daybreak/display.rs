@@ -172,7 +172,7 @@ impl Display {
                     border
                 }
             };
-            for (i, pixels) in row.chunks_exact_mut(8).enumerate() {
+            for (i, pixels) in row.as_chunks_mut::<8>().0.iter_mut().enumerate() {
                 let byte = (byte_at(i * 8) & pass) ^ xor;
                 pixels.copy_from_slice(&MONO[byte as usize]);
             }

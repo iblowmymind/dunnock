@@ -24,7 +24,7 @@ pub fn boot_rom_from_eproms(hi: &[u8], lo: &[u8]) -> Vec<u64> {
 }
 
 fn words_be(data: &[u8]) -> Vec<u16> {
-    data.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect()
+    data.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect()
 }
 
 /// Microinstructions and RM initial values from a MicroD .mb file.

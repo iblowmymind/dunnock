@@ -240,7 +240,7 @@ impl TridentPack {
                 for head in 0..h {
                     for s in 0..SECTORS {
                         let page = (cyl * h + head) * SECTORS + s;
-                        for (b, w) in sec.chunks_exact_mut(2).zip(sector(cyl, head, s, page)) {
+                        for (b, w) in sec.as_chunks_mut::<2>().0.iter_mut().zip(sector(cyl, head, s, page)) {
                             b.copy_from_slice(&w.to_le_bytes());
                         }
                         f.write_all(&sec)?;
