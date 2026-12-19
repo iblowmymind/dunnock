@@ -398,6 +398,7 @@ impl Session {
         {
             let mut g = self.core.lock();
             g.machine = machine;
+            g.ran = false;
             g.running = self.running();
             g.crashed = None;
             g.restart_timing = true;

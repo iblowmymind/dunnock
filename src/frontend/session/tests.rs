@@ -78,7 +78,12 @@ fn fake_session_with_disk(name: &str, fail: bool) -> (Session, Arc<parking_lot::
     let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let unsavable = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let fake = Fake { now: 0, fb: crate::video::Framebuffer::new(8, 8), seen: seen.clone(), fail, unsavable: unsavable.clone() };
-    session.core.lock().machine = Some(Box::new(fake));
+    {
+        // In place of the real machine, which had run: the fake has not.
+        let mut core = session.core.lock();
+        core.machine = Some(Box::new(fake));
+        core.ran = false;
+    }
     (session, seen, unsavable)
 }
 
