@@ -818,6 +818,14 @@ impl Settings {
                     self.edit.options.insert("alto.memory_banks".into(), banks.to_string());
                 });
             });
+            let mut alternate = self.edit.option("alto.memory_switch") == Some("alternate");
+            if ui.checkbox(&mut alternate, "Memory configuration switch in the alternate position").changed() {
+                if alternate {
+                    self.edit.options.insert("alto.memory_switch".into(), "alternate".into());
+                } else {
+                    self.edit.options.remove("alto.memory_switch");
+                }
+            }
             widgets::hint(ui, "The 2K ROM includes Mesa 5.0. Use 3K RAM for Smalltalk-80 and later Mesa microcode.");
         });
         system.store(&mut self.edit);

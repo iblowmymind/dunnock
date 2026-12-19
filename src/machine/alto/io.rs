@@ -58,7 +58,11 @@ impl Devices {
             ),
             hytype: (cfg.option("alto.hytype") == Some("true")).then(HyType::default),
             kb: [0xffff; 4],
-            utilin: 0o176777,
+            // Bit 6 is the memory configuration switch (HM 5.6): 0 normal,
+            // 1 alternate.  The alternate position exchanges the first two
+            // 32K of memory, which fault-free memory cannot show, so only
+            // the bit is modelled.
+            utilin: if cfg.option("alto.memory_switch") == Some("alternate") { 0o177777 } else { 0o176777 },
             mouse_dx: 0,
             mouse_dy: 0,
             last_addr: 0,
@@ -268,6 +272,14 @@ mod tests {
         d.io_write(0o177016, 0, 0);
         d.clock(10_000_000_000 / CYCLE_NS, &mut []);
         assert_eq!(d.hytype.as_mut().unwrap().take_pages_for_test().len(), 1);
+    }
+
+    #[test]
+    fn the_memory_configuration_switch_reads_in_utilin_bit_6() {
+        let mut cfg = Config::default();
+        assert_eq!(Devices::new(&cfg).unwrap().io_read(0o177030, 0) & 0o1000, 0, "normal");
+        cfg.options.insert("alto.memory_switch".into(), "alternate".into());
+        assert_ne!(Devices::new(&cfg).unwrap().io_read(0o177030, 0) & 0o1000, 0, "alternate");
     }
 
     #[test]
