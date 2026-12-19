@@ -129,6 +129,14 @@ fn the_configuration_follows_a_floppy_saved_under_another_name() {
     session.begin_frame(&ctx, false);
     session.follow_floppy();
     assert_eq!(session.cfg.floppy, Some("games-2.imd".into()));
+    // A floppy changed between the look at the drive and the following
+    // is not mistaken for the old one saved under another name.
+    session.begin_frame(&ctx, false);
+    session.set_floppy(Some("other.imd".into())).unwrap();
+    session.follow_floppy();
+    assert_eq!(session.cfg.floppy, Some("other.imd".into()));
+    session.cfg.floppy = Some("games-2.imd".into());
+    session.save_config();
     let (saved, _) = Config::load(&path);
     assert!(saved.floppy.is_some_and(|f| f.ends_with("games-2.imd")));
     std::fs::remove_file(path).unwrap();

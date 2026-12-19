@@ -375,10 +375,11 @@ pub fn new_disk(model: Model, kind: &str, path: &std::path::Path, host_id: u64) 
     if path.exists() {
         return Err(format!("{} already exists", path.display()));
     }
+    // The pack's sequence number: when it was made.
+    let seq = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as u32).unwrap_or(1);
     match model {
         Model::Dandelion => {
             if let Some(t) = dandelion::trident::TridentType::from_key(kind) {
-                let seq = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as u32).unwrap_or(1);
                 dandelion::trident::TridentPack::diag_formatted(t, host_id, seq, path).map_err(|e| e.to_string())?;
                 return Ok(format!("8010 {} pack for the large-disk (TriDLion) controller, formatted with physical volume Rd0", t.label()));
             }
@@ -389,14 +390,12 @@ pub fn new_disk(model: Model, kind: &str, path: &std::path::Path, host_id: u64) 
                 "sa4008" => dandelion::disk::DriveType::Sa4008,
                 _ => return Err(format!("unknown 8010 disk type {kind} (sa1004, sa4008, q2040, q2080, t80, t300)")),
             };
-            let seq = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as u32).unwrap_or(1);
             let mut d = dandelion::format::diag_formatted(t, host_id, seq, path);
             d.save().map_err(|e| e.to_string())?;
             Ok(format!("8010 {kind} pack, formatted with physical volume Rd0"))
         }
         Model::Daybreak | Model::Duke => {
             let t = daybreak::sysconfig::drive_type(kind).ok_or_else(|| format!("unknown 6085 disk type {kind} (see --list-disk-types)"))?;
-            let seq = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as u32).unwrap_or(1);
             let duke = model == Model::Duke;
             let mut d = daybreak::format::diag_formatted(t, host_id, seq, duke, path);
             d.save().map_err(|e| e.to_string())?;

@@ -509,6 +509,8 @@ impl Session {
             self.locks = locks;
             self.with_machine(|m| m.insert_floppy(floppy.as_deref())).unwrap_or(Ok(())).map_err(|e| e.to_string())
         });
+        // What was seen in the drive before this is no longer what is in it.
+        self.floppy_file = None;
         if loaded.is_ok() {
             self.cfg.floppy = floppy;
         } else {
