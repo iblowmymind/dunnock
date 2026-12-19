@@ -28,8 +28,9 @@
 //! Doovke answers Write Data and Format Track as invalid commands.  Here they
 //! are implemented (Write Data with write-protect -> ST1.NW, Format Track
 //! building a fresh track of SC sectors from the DMA-supplied C/H/R/N
-//! IDs).  Read Track, Read/Write Deleted Data and Scan remain invalid as in
-//! the reference.
+//! IDs), and so are the rest of the 8272's data commands: Read Deleted
+//! Data and the deleted-mark handling of Read Data (control mark, SK),
+//! Write Deleted Data, Read Track and the three Scans.
 //!
 //! # DMA
 //! On the board the FDC is serviced by 80186 DMA channel 0, with DACK'
@@ -81,6 +82,57 @@ enum ExecKind {
     Read,
     Write,
     Format,
+    Scan(ScanKind),
+}
+
+/// What a Scan looks for: each disk byte against the processor's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScanKind {
+    Equal,
+    LowOrEqual,
+    HighOrEqual,
+}
+
+impl ScanKind {
+    fn satisfied(self, disk: u8, cpu: u8) -> bool {
+        disk == 0xFF
+            || cpu == 0xFF
+            || match self {
+                ScanKind::Equal => disk == cpu,
+                ScanKind::LowOrEqual => disk <= cpu,
+                ScanKind::HighOrEqual => disk >= cpu,
+            }
+    }
+}
+
+// Status register 1 and 2 bits.
+const ST1_ND: u8 = 0x04;
+const ST2_CM: u8 = 0x40;
+const ST2_SH: u8 = 0x08;
+const ST2_SN: u8 = 0x04;
+
+/// Gather the data of sectors `range` of `track` for a read into `out`,
+/// noting after each sector the bytes so far and the sectors passed
+/// (`marks`).  A sector whose data mark is not the one the command reads
+/// (`deleted`) is passed over with `skip`, else read and the read stops
+/// there.  Returns whether such a sector was met (CM).
+fn gather(track: &Track, range: std::ops::RangeInclusive<u32>, deleted: bool, skip: bool, out: &mut Vec<u8>, marks: &mut Vec<(usize, u32)>) -> bool {
+    let mut met = false;
+    for rr in range {
+        let Some(i) = u8::try_from(rr).ok().and_then(|rr| track.find(rr)) else { continue };
+        let s = &track.sectors[i];
+        let passed = marks.last().map_or(0, |m| m.1) + 1;
+        let other_mark = s.deleted != deleted;
+        met |= other_mark;
+        if !(other_mark && skip) {
+            out.extend_from_slice(&s.data);
+        }
+        marks.push((out.len(), passed));
+        if other_mark && !skip {
+            break;
+        }
+    }
+    met
 }
 
 /// The track at (c, h) as the controller sees it at the selected data rate:
@@ -143,6 +195,15 @@ pub struct I8272 {
     pend_eot: u8,
     pend_unit: u8,
     pend_mt: bool,
+    /// Write Deleted Data: sectors written get the deleted mark.
+    pend_deleted: bool,
+    /// Scan: the sector step (STP).
+    pend_step: u8,
+    /// Result ST1/ST2 bits the execution found (ND, CM, SH, SN).
+    exec_st1: u8,
+    exec_st2: u8,
+    /// After each sector of the transfer: bytes so far, sectors passed.
+    exec_marks: Vec<(usize, u32)>,
 
     /// The diskette in drive 0, if any.
     pub disk: Option<FloppyImage>,
@@ -235,6 +296,11 @@ impl I8272 {
             pend_eot: 0,
             pend_unit: 0,
             pend_mt: false,
+            pend_deleted: false,
+            pend_step: 1,
+            exec_st1: 0,
+            exec_st2: 0,
+            exec_marks: Vec::new(),
             disk: None,
             st3_ready_needs_media: false,
             command_count: 0,
@@ -464,8 +530,14 @@ impl I8272 {
                 self.start_result(1);
             }
             0x0A => self.read_id(unit, head),
-            0x06 => self.read_sectors(unit, head, dma),
-            0x05 => self.write_sectors(unit, head, dma),
+            0x06 => self.read_sectors(unit, head, false, dma),
+            0x0C => self.read_sectors(unit, head, true, dma),
+            0x02 => self.read_track(unit, head, dma),
+            0x05 => self.write_sectors(unit, head, false, dma),
+            0x09 => self.write_sectors(unit, head, true, dma),
+            0x11 => self.scan(unit, head, ScanKind::Equal, dma),
+            0x19 => self.scan(unit, head, ScanKind::LowOrEqual, dma),
+            0x1D => self.scan(unit, head, ScanKind::HighOrEqual, dma),
             0x0D => self.format_track(unit, head, dma),
             _ => {
                 self.st0 = 0x80;
@@ -518,6 +590,10 @@ impl I8272 {
         self.pend_eot = self.cmd[6];
         self.pend_unit = unit;
         self.pend_mt = self.cmd[0] & 0x80 != 0;
+        self.pend_deleted = false;
+        self.exec_st1 = 0;
+        self.exec_st2 = 0;
+        self.exec_marks.clear();
     }
 
     /// Abnormal termination with the command's C/H/R/N.
@@ -527,28 +603,54 @@ impl I8272 {
         self.complete(usize::MAX);
     }
 
-    fn read_sectors(&mut self, unit: u8, head: u8, dma: Option<&mut dyn FdcDma>) {
+    /// Read Data or Read Deleted Data (`deleted`): the sectors R..EOT, then
+    /// with MT those of the other head.  A sector with the other data mark
+    /// sets CM and ends the read after it, or with SK is passed over.
+    fn read_sectors(&mut self, unit: u8, head: u8, deleted: bool, dma: Option<&mut dyn FdcDma>) {
         self.latch_rw(unit, head);
+        let skip = self.cmd[0] & 0x20 != 0;
         let (c, r, eot) = (self.pend_c as usize, self.pend_r, self.pend_eot);
         let Some(disk) = self.disk.as_ref() else { return };
         let Some(track) = rated(disk, c, head as usize, self.high_rate) else {
             return self.abnormal(0x01); // missing address mark
         };
         self.exec.clear();
-        for rr in sector_range(r, eot) {
-            if let Some(i) = u8::try_from(rr).ok().and_then(|rr| track.find(rr)) {
-                self.exec.extend_from_slice(&track.sectors[i].data);
-            }
-        }
-        if self.pend_mt {
+        let mut met = gather(track, sector_range(r, eot), deleted, skip, &mut self.exec, &mut self.exec_marks);
+        if self.pend_mt && !(met && !skip) {
             if let Some(other) = rated(disk, c, (head ^ 1) as usize, self.high_rate) {
-                for rr in sector_range(1, eot) {
-                    if let Some(i) = other.find(rr as u8) {
-                        self.exec.extend_from_slice(&other.sectors[i].data);
-                    }
-                }
+                met |= gather(other, sector_range(1, eot), deleted, skip, &mut self.exec, &mut self.exec_marks);
             }
         }
+        if met {
+            self.exec_st2 = ST2_CM;
+        }
+        self.start_read(dma);
+    }
+
+    /// Read Track: from the index, the first EOT sectors in the order they
+    /// lie, whatever their R; ND if none of their IDs matched R.
+    fn read_track(&mut self, unit: u8, head: u8, dma: Option<&mut dyn FdcDma>) {
+        self.latch_rw(unit, head);
+        self.pend_mt = false;
+        let Some(disk) = self.disk.as_ref() else { return };
+        let Some(track) = rated(disk, self.pend_c as usize, head as usize, self.high_rate) else {
+            return self.abnormal(0x01);
+        };
+        self.exec.clear();
+        let mut matched = false;
+        for (k, s) in track.sectors.iter().take(self.pend_eot.max(1) as usize).enumerate() {
+            matched |= s.r == self.pend_r;
+            self.exec.extend_from_slice(&s.data);
+            self.exec_marks.push((self.exec.len(), k as u32 + 1));
+        }
+        if !matched {
+            self.exec_st1 = ST1_ND;
+        }
+        self.start_read(dma);
+    }
+
+    /// Hand a gathered read to DMA, or leave it for programmed I/O.
+    fn start_read(&mut self, dma: Option<&mut dyn FdcDma>) {
         self.exec_kind = ExecKind::Read;
         self.exec_idx = 0;
         self.phase = Phase::Execution;
@@ -560,11 +662,12 @@ impl I8272 {
         }
     }
 
-    /// End of a Read: result C/H/R is the sector after the last transferred.
+    /// End of a Read: result C/H/R is the sector after the last one passed.
     fn finish_read(&mut self, bytes: usize) {
-        let (c, h, r) = self.next_chr(bytes);
+        let secs = self.exec_marks.iter().find(|m| m.0 >= bytes.max(1)).or(self.exec_marks.last()).map_or(1, |m| m.1 as usize);
+        let (c, h, r) = self.next_chr_after(secs);
         self.st0 = (self.pend_h << 2) | self.pend_unit;
-        self.set_rw_result(0, c, h, r);
+        self.set_rw_result(self.exec_st1, c, h, r);
         self.exec.clear();
         self.exec_idx = 0;
         self.complete(bytes);
@@ -572,8 +675,12 @@ impl I8272 {
 
     fn next_chr(&self, bytes: usize) -> (u8, u8, u8) {
         let sec_bytes = 128usize << (self.pend_n & 7);
-        let secs = bytes.div_ceil(sec_bytes).max(1);
-        let mut rr = self.pend_r as usize + secs;
+        self.next_chr_after(bytes.div_ceil(sec_bytes))
+    }
+
+    /// C/H/R of the sector `secs` after R (end-of-track rollover by MT).
+    fn next_chr_after(&self, secs: usize) -> (u8, u8, u8) {
+        let mut rr = self.pend_r as usize + secs.max(1);
         let (mut cc, mut hh) = (self.pend_c, self.pend_h);
         if rr > self.pend_eot as usize {
             rr = 1;
@@ -592,15 +699,17 @@ impl I8272 {
     }
 
     fn set_rw_result(&mut self, st1: u8, c: u8, h: u8, r: u8) {
-        self.result = [self.st0, st1, 0, c, h, r, self.pend_n];
+        self.result = [self.st0, st1, self.exec_st2, c, h, r, self.pend_n];
     }
 
     fn write_protected(&self) -> bool {
         self.disk.as_ref().is_some_and(|d| d.write_protected)
     }
 
-    fn write_sectors(&mut self, unit: u8, head: u8, dma: Option<&mut dyn FdcDma>) {
+    /// Write Data or Write Deleted Data (`deleted`).
+    fn write_sectors(&mut self, unit: u8, head: u8, deleted: bool, dma: Option<&mut dyn FdcDma>) {
         self.latch_rw(unit, head);
+        self.pend_deleted = deleted;
         if self.write_protected() {
             return self.abnormal(0x02); // not writable
         }
@@ -661,6 +770,7 @@ impl I8272 {
         match self.exec_kind {
             ExecKind::Write => self.commit_write(bytes),
             ExecKind::Format => self.commit_format(bytes),
+            ExecKind::Scan(kind) => self.commit_scan(kind, bytes),
             ExecKind::Read => {}
         }
         self.exec.clear();
@@ -672,6 +782,7 @@ impl I8272 {
         let (c, head) = (self.pend_c as usize, self.pend_h as usize);
         let (r, eot, mt) = (self.pend_r, self.pend_eot, self.pend_mt);
         let mut off = 0;
+        let deleted = self.pend_deleted;
         if let Some(disk) = self.disk.as_mut() {
             let mut put = |t: Option<&mut Track>, range: std::ops::RangeInclusive<u32>| {
                 let Some(t) = t else { return };
@@ -684,7 +795,7 @@ impl I8272 {
                     let n = s.data.len().min(bytes - off);
                     s.data[..n].copy_from_slice(&self.exec[off..off + n]);
                     s.data[n..].fill(0);
-                    s.deleted = false;
+                    s.deleted = deleted;
                     s.crc_error = false;
                     off += s.data.len();
                 }
@@ -700,6 +811,59 @@ impl I8272 {
         let (cc, hh, rr) = self.next_chr(bytes);
         self.st0 = (self.pend_h << 2) | self.pend_unit;
         self.set_rw_result(0, cc, hh, rr);
+    }
+
+    /// Scan Equal, Low or Equal, High or Equal: the processor supplies a
+    /// sector's worth of bytes to compare with each of sectors R, R+STP, ...
+    /// up to EOT; the scan ends at the first sector that satisfies it (SH
+    /// if every byte was equal) or sets SN when none does.
+    fn scan(&mut self, unit: u8, head: u8, kind: ScanKind, dma: Option<&mut dyn FdcDma>) {
+        self.latch_rw(unit, head);
+        self.pend_step = self.cmd[8].clamp(1, 2);
+        let Some(disk) = self.disk.as_ref() else { return };
+        let Some(track) = rated(disk, self.pend_c as usize, head as usize, self.high_rate) else {
+            return self.abnormal(0x01);
+        };
+        let total: usize = self.scan_sectors(track).map(|i| track.sectors[i].data.len()).sum();
+        self.exec.clear();
+        self.exec.resize(total, 0xFF);
+        self.exec_kind = ExecKind::Scan(kind);
+        self.exec_idx = 0;
+        self.phase = Phase::Execution;
+        if let Some(dma) = dma {
+            let got = dma.memory_to_disk(&mut self.exec).min(total);
+            self.finish_to_disk(got);
+        }
+    }
+
+    /// Indexes of the sectors a Scan compares.
+    fn scan_sectors<'t>(&self, track: &'t Track) -> impl Iterator<Item = usize> + 't {
+        sector_range(self.pend_r, self.pend_eot).step_by(self.pend_step as usize).filter_map(|rr| u8::try_from(rr).ok().and_then(|rr| track.find(rr)))
+    }
+
+    fn commit_scan(&mut self, kind: ScanKind, bytes: usize) {
+        let mut st2 = ST2_SN;
+        let mut r = self.pend_r;
+        if let Some(track) = self.disk.as_ref().and_then(|d| rated(d, self.pend_c as usize, self.pend_h as usize, self.high_rate)) {
+            let mut off = 0;
+            for i in self.scan_sectors(track) {
+                let s = &track.sectors[i];
+                if off >= bytes {
+                    break;
+                }
+                let cpu = &self.exec[off..(off + s.data.len()).min(bytes)];
+                off += s.data.len();
+                r = s.r;
+                let pairs = || s.data.iter().zip(cpu);
+                if pairs().all(|(&d, &c)| kind.satisfied(d, c)) {
+                    st2 = if pairs().all(|(&d, &c)| d == c || d == 0xFF || c == 0xFF) { ST2_SH } else { 0 };
+                    break;
+                }
+            }
+        }
+        self.exec_st2 = st2;
+        self.st0 = (self.pend_h << 2) | self.pend_unit;
+        self.set_rw_result(0, self.pend_c, self.pend_h, r);
     }
 
     fn commit_format(&mut self, bytes: usize) {
@@ -1176,5 +1340,81 @@ mod tests {
         let t = f.disk.as_ref().unwrap().track(3, 0).unwrap();
         assert_eq!(t.sectors[t.find(2).unwrap()].data[511], 0x99);
         assert_eq!(t.sectors[t.find(3).unwrap()].data[0], tag(3, 0, 3));
+    }
+
+    /// Read Data with every byte of what a DMA takes, its result bytes.
+    fn read_all(f: &mut I8272, command: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let mut dma = Dma { mem: Vec::new(), count: 0 };
+        cmd(f, command, Some(&mut dma));
+        (dma.mem, results(f))
+    }
+
+    /// Deleted Data commands used to be invalid: a sector marked deleted
+    /// read as ordinary data and could not be written.
+    #[test]
+    fn a_deleted_sector_ends_read_data_with_control_mark_or_is_skipped_with_sk() {
+        let mut f = I8272::new();
+        f.set_disk(Some(disk()));
+        let mut dma = Dma { mem: vec![0xDD; 512], count: 512 };
+        cmd(&mut f, &[0x49, 0x00, 5, 0, 4, 2, 4, 0x2A, 0xFF], Some(&mut dma));
+        assert_eq!(results(&mut f), vec![0x00, 0, 0, 6, 0, 1, 2], "Write Deleted Data; past EOT is the next cylinder");
+        assert!(f.disk.as_ref().unwrap().track(5, 0).unwrap().sectors[3].deleted);
+
+        let (data, res) = read_all(&mut f, &[0x46, 0x00, 5, 0, 3, 2, 6, 0x2A, 0xFF]);
+        assert_eq!(data.len(), 1024, "R3, then the deleted R4 and stop");
+        assert_eq!(data[512], 0xDD);
+        assert_eq!(res, vec![0x00, 0, ST2_CM, 5, 0, 5, 2]);
+
+        let (data, res) = read_all(&mut f, &[0x66, 0x00, 5, 0, 3, 2, 6, 0x2A, 0xFF]);
+        assert_eq!(data.len(), 1536, "SK passes over R4");
+        assert_eq!(data[512], tag(5, 0, 5));
+        assert_eq!(res, vec![0x00, 0, ST2_CM, 6, 0, 1, 2]);
+
+        let (data, res) = read_all(&mut f, &[0x4C, 0x00, 5, 0, 4, 2, 4, 0x2A, 0xFF]);
+        assert_eq!(data, vec![0xDD; 512], "Read Deleted Data");
+        assert_eq!(res, vec![0x00, 0, 0, 6, 0, 1, 2]);
+        let (_, res) = read_all(&mut f, &[0x4C, 0x00, 5, 0, 5, 2, 5, 0x2A, 0xFF]);
+        assert_eq!(res[2], ST2_CM, "an ordinary sector is the other mark for Read Deleted");
+    }
+
+    #[test]
+    fn read_track_reads_the_first_eot_sectors_in_track_order() {
+        let mut f = I8272::new();
+        f.set_disk(Some(disk()));
+        let (data, res) = read_all(&mut f, &[0x42, 0x04, 7, 1, 1, 2, 3, 0x2A, 0xFF]);
+        assert_eq!(data.len(), 1536);
+        assert_eq!([data[0], data[512], data[1024]], [tag(7, 1, 1), tag(7, 1, 2), tag(7, 1, 3)]);
+        assert_eq!(res, vec![0x04, 0, 0, 8, 1, 1, 2]);
+        let (data, res) = read_all(&mut f, &[0x42, 0x04, 7, 1, 0x20, 2, 2, 0x2A, 0xFF]);
+        assert_eq!(data.len(), 1024, "reads on when no ID matches R");
+        assert_eq!(res[1], ST1_ND);
+    }
+
+    /// Scans used to be invalid commands.
+    #[test]
+    fn scans_find_the_first_sector_that_satisfies_them() {
+        let mut f = I8272::new();
+        f.set_disk(Some(disk()));
+        let scan = |f: &mut I8272, op: u8, cpu: Vec<u8>, step: u8| {
+            let n = cpu.len();
+            let mut dma = Dma { mem: cpu, count: n };
+            cmd(f, &[op, 0x00, 5, 0, 1, 2, 9, 0x2A, step], Some(&mut dma));
+            results(f)
+        };
+        // Equal: a sector's worth of R3's bytes, offered for each sector.
+        let r3: Vec<u8> = std::iter::repeat_n(tag(5, 0, 3), 512).collect();
+        let all: Vec<u8> = (0..9).flat_map(|_| r3.clone()).collect();
+        assert_eq!(scan(&mut f, 0x51, all.clone(), 1), vec![0x00, 0, ST2_SH, 5, 0, 3, 2]);
+        // With STP 2 only R1, R3, R5 ... are compared.
+        assert_eq!(scan(&mut f, 0x51, all.clone(), 2), vec![0x00, 0, ST2_SH, 5, 0, 3, 2]);
+        // Nothing equal: not satisfied.
+        let none = vec![0x00; 9 * 512];
+        assert_eq!(scan(&mut f, 0x51, none.clone(), 1)[2], ST2_SN);
+        // Low or equal: R1's bytes are below R3's, satisfied but not equal.
+        assert_eq!(scan(&mut f, 0x59, all.clone(), 1), vec![0x00, 0, 0, 5, 0, 1, 2]);
+        // High or equal against zeros: R1 at once.
+        assert_eq!(scan(&mut f, 0x5D, none, 1), vec![0x00, 0, 0, 5, 0, 1, 2]);
+        // FF from the processor matches anything.
+        assert_eq!(scan(&mut f, 0x51, vec![0xFF; 9 * 512], 1), vec![0x00, 0, ST2_SH, 5, 0, 1, 2]);
     }
 }
