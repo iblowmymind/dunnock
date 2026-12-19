@@ -1132,7 +1132,7 @@ impl Settings {
             self.adapters = None;
         }
         if matches!(self.edit.model, Model::Alto | Model::Dolphin | Model::Dorado) {
-            widgets::warning(ui, "This machine's 3 Mb Ethernet reaches only the local network services; the adapter is used by the 10 Mb machines.");
+            widgets::hint(ui, "The 3 Mb Ethernet is carried in 10 Mb frames of type BEEF, as ContrAlto and the IFS server carry it: this machine reaches them and other 3 Mb machines on the adapter, not the 10 Mb ones.");
         }
         widgets::hint(
             ui,

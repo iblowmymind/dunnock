@@ -470,6 +470,29 @@ impl Controller for Ether3 {
     }
 }
 
+/// The 3 Mb host number of the machine `cfg` describes: the low byte of its
+/// host ID, but 100 for 0 (broadcast), 1 (the built-in server) and 377.
+pub fn machine_host(cfg: &crate::config::Config) -> u8 {
+    match (cfg.host_id & 0o377) as u8 {
+        0 | 0o1 | 0o377 => 0o100,
+        h => h,
+    }
+}
+
+/// What is on the other end of the machine's 3 Mb wire: a host Ethernet
+/// adapter carrying it as ContrAlto does when the machine is attached to
+/// one, else the built-in Pup host (silent unless the local network
+/// services are chosen).  `dir` is the boot server's folder.
+pub fn node_for(cfg: &crate::config::Config, dir: PathBuf) -> Box<dyn Ether3Node> {
+    if cfg.net_interface == crate::config::NetInterface::Pcap {
+        match crate::net::ether3::HostEther3::open(&cfg.pcap_device, machine_host(cfg)) {
+            Ok(n) => return Box::new(n),
+            Err(e) => eprintln!("dunnock: cannot open network adapter {}: {e}; network disabled", cfg.pcap_device),
+        }
+    }
+    Box::new(BootServer::for_machine(cfg, dir))
+}
+
 /// A machine's own File server folders from before the shared local
 /// services (`<prefix>.file_share.<n>.name` and `.dir`, or the single
 /// `<prefix>.file_server_dir`), for moving them to the shared ones.

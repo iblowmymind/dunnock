@@ -12,6 +12,7 @@ use std::net::TcpStream;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::thread;
 
+pub mod ether3;
 pub mod pcap;
 
 pub trait PacketLink: Send {

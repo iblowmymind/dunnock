@@ -15,15 +15,17 @@
 //! listening, with one extra word for the CRC; the microcode filters by
 //! destination as on the real machine.  The other end of the wire is the
 //! built-in Pup host (boot server and FTP server) of the shared local
-//! network services, when the machine's Ethernet is set to them; otherwise
-//! the wire is silent.
+//! network services, when the machine's Ethernet is set to them; a host
+//! Ethernet adapter, carrying the 3 Mb packets as ContrAlto does
+//! (`crate::net::ether3`), when it is set to one; otherwise the wire is
+//! silent.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
 use super::cpu::CYCLE_NS;
 use crate::config::Config;
-use crate::machine::dolphin::ether3::{BootServer, Ether3Node};
+use crate::machine::dolphin::ether3::Ether3Node;
 
 /// One 16-bit word at 3 Mb/s.
 const WORD_NS: u64 = 5_400;
@@ -72,11 +74,9 @@ impl Ether {
             .get("alto.boot_dir")
             .map(PathBuf::from)
             .unwrap_or_default();
-        let host = (cfg.host_id & 0o377) as u8;
         // 0 is broadcast, 1 the built-in server, 377 unusable.
-        let host = if host == 0 || host == 1 || host == 0o377 { 0o100 } else { host };
-        let server = BootServer::for_machine(cfg, dir);
-        Ether::with_node(host, Box::new(server))
+        let host = crate::machine::dolphin::ether3::machine_host(cfg);
+        Ether::with_node(host, crate::machine::dolphin::ether3::node_for(cfg, dir))
     }
 
     pub fn with_node(host: u8, node: Box<dyn Ether3Node>) -> Ether {

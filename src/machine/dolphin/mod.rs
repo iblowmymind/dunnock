@@ -426,10 +426,8 @@ impl Dolphin {
             None => None,
         };
         let boot_dir = cfg.option("dolphin.boot_dir").filter(|s| !s.is_empty()).map(Into::into).unwrap_or_default();
-        let server = ether3::BootServer::for_machine(cfg, boot_dir);
-        let host = (cfg.host_id & 0o377) as u8;
         let boards: Vec<Box<dyn Controller>> = vec![
-            Box::new(ether3::Ether3::new(if host == 0 || host == 0o1 || host == 0o377 { 0o100 } else { host }, Box::new(server))),
+            Box::new(ether3::Ether3::new(ether3::machine_host(cfg), ether3::node_for(cfg, boot_dir))),
             Box::new(utvfc::Utvfc::new(set.terminal)),
             // The RDC is fitted whether or not a pack is mounted.
             Box::new(rdc::Rdc::new(disk)),

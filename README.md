@@ -85,6 +85,7 @@ Dunnock offers some new and exciting features:
 
 **Unreleased**
 - Add host Ethernet adapters through Npcap (Windows) or libpcap (macOS, Linux) as a fourth network attachment: the machine joins the real Ethernet as a station of its own and sees every frame on it (`--net pcap:ADAPTER`, `--list-adapters`). The library is loaded at run time, so nothing extra is needed to build
+- The Alto, Dolphin and Dorado use host adapters too: their 3 Mb Ethernet is carried in 10 Mb frames of type BEEF as ContrAlto and the IFS server carry it, so they reach those and each other
 
 **v1.2.0 (12/19/2026)**
 - Add 8010 Trident support (T-80, T-300)

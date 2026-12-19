@@ -16,9 +16,8 @@ pub fn attach(cpu: &mut Cpu, cfg: &Config) -> std::io::Result<()> {
     let dir = cfg.option("dorado.boot_dir").filter(|s| !s.is_empty()).map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("D1BOOTDIR").map(Into::into))
         .unwrap_or_default();
-    let host = (cfg.host_id & 0o377) as u8;
-    let server = crate::machine::dolphin::ether3::BootServer::for_machine(cfg, dir);
-    cpu.io.push(Box::new(super::ether::Ether::with_server(host, server)));
+    use crate::machine::dolphin::ether3::{machine_host, node_for};
+    cpu.io.push(Box::new(super::ether::Ether::new(machine_host(cfg), node_for(cfg, dir))));
     let o = |k: &str, d: &str| cfg.options.get(&format!("dorado.{k}")).cloned().unwrap_or_else(|| d.to_string());
     let dc = DisplayConfig { dispm: o("dispm", "false") == "true", lf_monitor: o("monitor", "alto") == "lf" };
     cpu.io.push(Box::new(Display::with_config(dc)));
