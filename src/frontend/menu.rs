@@ -67,6 +67,9 @@ pub enum MenuAction {
     Remove,
     /// Open the serial console windows again.
     Consoles,
+    /// Make an Alto pack into a Dorado or Dolphin disk (a utility, there
+    /// whatever the machine).
+    ConvertAltoPack(crate::machine::altoconv::AltoDisk),
 }
 
 impl MenuAction {
@@ -342,6 +345,8 @@ fn storage(st: &MenuState) -> Vec<Node> {
         nodes.push(item(MenuAction::ScanRemove, "Remove Page", page.is_some()));
     }
     nodes.push(Node::Separator);
+    let conversions = crate::machine::altoconv::AltoDisk::ALL.into_iter().map(|d| item(MenuAction::ConvertAltoPack(d), d.menu_label(), true)).collect();
+    nodes.push(submenu("Convert Alto Pack", true, conversions));
     nodes.push(item(MenuAction::StorageSettings, "Storage Settings…", st.selected));
     nodes
 }

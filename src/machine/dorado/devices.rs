@@ -6,9 +6,8 @@ use std::path::Path;
 use super::cpu::Cpu;
 use crate::config::Config;
 use crate::input::{Key, MouseButton};
-use super::disk::{DiskController, DiskDrive, DriveKind};
+use super::disk::{DiskController, DiskDrive};
 use super::display::{Display, DisplayConfig};
-use crate::machine::dolphin::altopack::AltoPack;
 use crate::video::Framebuffer;
 
 pub fn attach(cpu: &mut Cpu, cfg: &Config) -> std::io::Result<()> {
@@ -33,57 +32,10 @@ pub fn attach(cpu: &mut Cpu, cfg: &Config) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Open a Trident image; an Alto Diablo pack (.dsk/.bfs) is copied into a
-/// T-300 image beside it (`<name>.dorado`, created on first use) as Alto
-/// partition `partition` (dorado.alto_partition, default 19), mapped the
-/// way AltoDiabloDisk.mc does, as CopyDisk onto that partition would.
-/// AltoMesaDorado boots partition 19 by default (AEm0.mc 155-156,
-/// AltoDiabloDisk.mc 96); the 1981 DSemu in SmalltalkDorado.eb knows only
-/// partitions 1-5 and boots 5 unless a digit key picks another.  An image
-/// made earlier gets the pack copied into a newly chosen partition if that
-/// partition is still empty; nothing already on the disk is overwritten.
-fn open_drive(p: &Path, cfg: &Config) -> Result<DiskDrive, String> {
-    // A Dorado image is opened as itself, even named .dsk (as New Disk
-    // names every disk); other .dsk/.bfs files are Alto packs to import.
-    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    if super::disk::is_image(p) || !matches!(ext.as_str(), "dsk" | "bfs" | "diablo" | "disk") {
-        return DiskDrive::load(p);
-    }
-    let img = p.with_extension("dorado");
-    let top = DriveKind::T300.heads() as u16;
-    let env_part = std::env::var("D1ALTOPART").ok();
-    let selection = env_part.as_deref().or_else(|| cfg.option("dorado.alto_partition")).unwrap_or("19").trim();
-    let partitions = if selection == "all" {
-        1..=top
-    } else {
-        let n = selection.parse::<u16>().ok().filter(|n| (1..=top).contains(n)).ok_or("invalid Dorado Alto partition")?;
-        n..=n
-    };
-    // Only the legacy harness requests a rebuild on every run. Settings
-    // describe the initial import and must preserve the guest's changes.
-    let rebuild = ["D1ALTODEL", "D1ALTOADD", "D1ALTOVMEM", "D1ALTOLS", "D1ALTODISKS", "D1ALTOPART"].iter().any(|v| std::env::var_os(v).is_some());
-    let existing = img.try_exists().map_err(|e| e.to_string())?;
-    let mut disk = if existing && !rebuild {
-        DiskDrive::load(&img)?
-    } else {
-        DiskDrive::new(DriveKind::T300, super::disk::Format::STANDARD)
-    };
-    if *partitions.end() as usize > disk.heads {
-        return Err(format!("{} has only {} heads", img.display(), disk.heads));
-    }
-    let empty: Vec<_> = partitions.filter(|&n| disk.diablo_partition_empty(n)).collect();
-    if !empty.is_empty() {
-        let pack = AltoPack::prepare(p, cfg, "dorado")?;
-        for n in empty {
-            disk.import_diablo(n, 0, &pack)?;
-        }
-        if existing && !rebuild {
-            disk.flush()?;
-        } else {
-            disk.save_import(&img, rebuild)?;
-        }
-    }
-    Ok(disk)
+/// Open a Trident image. (Alto packs are made into one with Storage ▸
+/// Convert Alto Pack; see `crate::machine::altoconv`.)
+fn open_drive(p: &Path, _cfg: &Config) -> Result<DiskDrive, String> {
+    DiskDrive::load(p)
 }
 
 pub fn display(cpu: &mut Cpu) -> Option<&mut Display> {

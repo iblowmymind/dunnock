@@ -54,8 +54,8 @@ disks:
                        ID (--host-id), as SECURE.EXE does, and exit
   --alto-pack N PACK DISK
                        1100: install a 12- or 14-sector Alto pack into partition
-                       N (1 or 2) of SA4000 DISK. For a new disk use --hd PACK
-                       --set dolphin.import_alto=true (creates PACK.sa4000).
+                       N (1 or 2) of SA4000 DISK. For a new disk use Storage >
+                       Convert Alto Pack in the window.
 
 headless / automation:
   --headless           no window

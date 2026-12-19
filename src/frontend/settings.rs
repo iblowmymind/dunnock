@@ -184,7 +184,6 @@ enum Pick {
     DlionTrident(usize, Option<&'static str>),
     BootFolder(&'static str),
     PupFile(usize),
-    AltoFile(&'static str),
     Floppy,
     Eeprom,
     /// A folder for a machine's Pup File server (the machine's option
@@ -416,18 +415,6 @@ impl Settings {
                     crate::localnet::services::set_boot_rows(&mut self.edit.options, &rows);
                 }
             }
-            Pick::AltoFile(prefix) => {
-                let name = path.display().to_string();
-                if name.contains(',') {
-                    self.error = Some("File path cannot contain commas.".into());
-                    return;
-                }
-                let list = self.edit.options.entry(format!("{prefix}.alto_add")).or_default();
-                if !list.is_empty() {
-                    list.push(',');
-                }
-                list.push_str(&name);
-            }
             Pick::RigidNew(kind) => match machine::new_disk(self.edit.model, kind, &path, self.edit.host_id) {
                 Ok(_) if machine::is_trident_disk_type(self.edit.model, kind) => {
                     // A Trident pack goes on the large-disk controller.
@@ -436,7 +423,6 @@ impl Settings {
                     self.edit.trident_disks[unit] = Some(path);
                 }
                 Ok(_) => {
-                    self.edit.options.remove("dolphin.import_alto");
                     self.edit.hard_disk = Some(path);
                     self.edit.daybreak.disk_auto = true;
                 }
@@ -821,46 +807,6 @@ impl Settings {
         });
     }
 
-    fn alto_import(&mut self, ui: &mut egui::Ui, prefix: &'static str) {
-        widgets::card(ui, "Alto pack import", |ui| {
-            if prefix == "dolphin" {
-                let mut import = self.edit.option("dolphin.import_alto") == Some("true");
-                if ui.checkbox(&mut import, "Build an SA4000 from the selected Alto pack").changed() {
-                    self.edit.options.insert("dolphin.import_alto".into(), import.to_string());
-                }
-                if !import {
-                    return;
-                }
-                widgets::hint(ui, "The first boot creates a .sa4000 disk beside the pack (InitialAltoD0, partition 1). Later boots reuse it.");
-            } else {
-                let mut two = self.edit.option("dorado.alto_disks") == Some("2");
-                if ui.checkbox(&mut two, "Extend the Alto file system onto a second drive").changed() {
-                    self.edit.options.insert("dorado.alto_disks".into(), if two { "2" } else { "1" }.into());
-                }
-            }
-            widgets::hint(ui, "These options apply only to empty partitions. Leave them blank to copy the whole pack.");
-            widgets::form(ui, "altoimport", |ui| {
-                for (key, label, hint) in [
-                    ("keep", "Keep only", "Comma-separated Alto names"),
-                    ("del", "Remove", "Comma-separated Alto names"),
-                    ("add", "Add files", "Comma-separated paths"),
-                    ("vmem", "Lisp.VirtualMem", "Pages or max"),
-                ] {
-                    widgets::row(ui, label, |ui| {
-                        let option = format!("{prefix}.alto_{key}");
-                        let mut value = self.edit.option(&option).unwrap_or_default().to_owned();
-                        if ui.add(widgets::text_edit(&mut value).hint_text(hint)).changed() {
-                            self.edit.options.insert(option, value);
-                        }
-                        if key == "add" && ui.button("Choose…").clicked() {
-                            self.open(Pick::AltoFile(prefix));
-                        }
-                    });
-                }
-            });
-        });
-    }
-
     fn storage(&mut self, ui: &mut egui::Ui) {
         let show_path = |ui: &mut egui::Ui, p: Option<&str>| match p {
             Some(path) if !path.is_empty() => {
@@ -916,24 +862,6 @@ impl Settings {
                         self.viewboard_binding(ui, &path);
                     }
                 }
-                if model == Model::Dorado {
-                    widgets::divider(ui, style::GAP);
-                    let opts = &mut self.edit.options;
-                    let mut part = opts.get("dorado.alto_partition").cloned().unwrap_or_else(|| "19".into());
-                    widgets::form(ui, "d1part", |ui| {
-                        widgets::row(ui, "Alto pack partition", |ui| {
-                            let label = if part == "all" { "All empty partitions".to_owned() } else { format!("Partition {part}") };
-                            egui::ComboBox::from_id_salt("d1altopart").width(200.0).selected_text(label).show_ui(ui, |ui| {
-                                ui.selectable_value(&mut part, "all".to_owned(), "All empty partitions");
-                                for n in 1..=19 {
-                                    ui.selectable_value(&mut part, n.to_string(), format!("Partition {n}"));
-                                }
-                            });
-                        });
-                    });
-                    widgets::hint(ui, "Alto packs (.dsk/.bfs) chosen as the rigid disk are copied into this partition of a new T-300 disk. For AltoMesaDorado and DoradoLispMC use partition 19, Smalltalk-80 uses partition 5.");
-                    opts.insert("dorado.alto_partition".into(), part);
-                }
             });
         }
         match model {
@@ -950,8 +878,6 @@ impl Settings {
                 });
                 widgets::hint(ui, "For a two-drive CopyDisk dump, choose the dump as the rigid disk and leave drive 1 empty.");
             }),
-            Model::Dolphin => self.alto_import(ui, "dolphin"),
-            Model::Dorado => self.alto_import(ui, "dorado"),
             _ => {}
         }
         if model == Model::Alto {

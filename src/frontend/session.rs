@@ -525,7 +525,7 @@ impl Session {
         restart
     }
 
-    fn note(&mut self, msg: impl Into<String>) {
+    pub(crate) fn note(&mut self, msg: impl Into<String>) {
         self.message = Some((msg.into(), Instant::now()));
     }
 
@@ -956,7 +956,7 @@ impl Session {
             MenuAction::Keyboard => self.keyboard_open = true,
             MenuAction::About => self.requests.push(Request::About),
             MenuAction::Start => self.show(),
-            MenuAction::Import | MenuAction::Remove => self.requests.push(Request::Menu(a)),
+            MenuAction::Import | MenuAction::Remove | MenuAction::ConvertAltoPack(_) => self.requests.push(Request::Menu(a)),
             MenuAction::ScanPlace => self.open(Pick::ScanPage),
             MenuAction::ScanRemove => {
                 crate::scan::place(None);

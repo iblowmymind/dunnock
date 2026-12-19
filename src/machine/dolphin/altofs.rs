@@ -52,61 +52,6 @@ pub struct DirEntry {
 const FILE_TIME: u32 = 2_667_686_400;
 
 impl AltoPack {
-    /// Apply import options to an in-memory copy, before creating a native
-    /// disk. The Dorado harness still accepts the original D1ALTO variables.
-    pub fn prepare(path: &std::path::Path, cfg: &crate::config::Config, model: &str) -> Result<Self, String> {
-        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut pack = Self::parse(&bytes)?;
-        let option = |key: &str| {
-            cfg.option(&format!("{model}.alto_{key}")).filter(|s| !s.trim().is_empty()).map(str::to_owned).or_else(|| {
-                if model != "dorado" {
-                    return None;
-                }
-                std::env::var(format!("D1ALTO{}", key.to_ascii_uppercase())).ok()
-            })
-        };
-        if model == "dorado" && option("disks").as_deref() == Some("2") {
-            pack.add_second_disk()?;
-        }
-        if let Some(keep) = option("keep") {
-            let keep: Vec<_> = keep.split(',').map(|s| s.trim().trim_end_matches('.').to_ascii_lowercase()).collect();
-            for entry in pack.directory()? {
-                let name = entry.name.trim_end_matches('.').to_ascii_lowercase();
-                if name != "sysdir" && name != "diskdescriptor" && !keep.contains(&name) {
-                    pack.delete_file(&entry.name)?;
-                }
-            }
-        }
-        if let Some(del) = option("del") {
-            for name in del.split(',').map(str::trim).filter(|n| !n.is_empty()) {
-                pack.delete_file(name)?;
-            }
-        }
-        if let Some(files) = option("add") {
-            for file in files.split(',').map(str::trim).filter(|f| !f.is_empty()) {
-                let base = std::path::Path::new(file).file_name().and_then(|s| s.to_str()).ok_or_else(|| format!("invalid file name: {file}"))?;
-                let name = base.split('!').next().unwrap_or(base);
-                let data = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
-                pack.add_file(name.strip_suffix(".1").unwrap_or(name), &data)?;
-            }
-        }
-        if model == "dorado" && std::env::var_os("D1ALTOLS").is_some() {
-            for e in pack.directory()? {
-                eprintln!("{:6} {}", pack.chain(&e.fp)?.len(), e.name);
-            }
-            eprintln!("free pages: {}", pack.free_pages()?);
-        }
-        if let Some(v) = option("vmem") {
-            let n = if v == "max" {
-                pack.largest_free_runs(2)?.saturating_sub(2).min(pack.free_pages()?.saturating_sub(200))
-            } else {
-                v.parse().ok().filter(|&n| n <= pack.pages()).ok_or_else(|| format!("invalid Lisp.VirtualMem page count: {v}"))?
-            };
-            pack.add_file("Lisp.VirtualMem", &vec![0u8; n * 512])?;
-        }
-        Ok(pack)
-    }
-
     fn label(&self, v: usize) -> &[u16] {
         &self.pages[v][LABEL..LABEL + 8]
     }

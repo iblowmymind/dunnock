@@ -115,30 +115,17 @@ impl Sa4000 {
         file.write_all(&out)
     }
 
-    /// Prepare a new, separate disk for the boot PROM. Never re-import over
-    /// changes made by the guest on a previous run.
-    pub fn from_alto(path: &Path, cfg: &crate::config::Config) -> io::Result<Self> {
-        let image = path.with_added_extension("sa4000");
-        if image.try_exists()? {
-            return Self::load(&image);
-        }
-        let pack = super::altopack::AltoPack::prepare(path, cfg, "dolphin").map_err(io::Error::other)?;
-        let initial = crate::localnet::presets::startup_file(cfg, "InitialAltoD0.eb")?;
-        let bytes = std::fs::read(initial)?;
-        if bytes.is_empty() || bytes.len() % 2 != 0 || bytes.len() > (HEADS - 1) * SECTORS * 512 {
+    /// A new pack holding Alto pack `pack` as Alto partition 1, with the
+    /// InitialAltoD0 microcode `initial` (the boot file's bytes) on
+    /// cylinder 0 for the boot PROM.
+    pub fn from_alto_pack(pack: &super::altopack::AltoPack, initial: &[u8]) -> io::Result<Self> {
+        if initial.is_empty() || initial.len() % 2 != 0 || initial.len() > (HEADS - 1) * SECTORS * 512 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid InitialAltoD0 boot file length"));
         }
-        let words: Vec<_> = bytes.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        let words: Vec<_> = initial.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
         let mut disk = Self::formatted();
         disk.install_boot_file(&words);
-        disk.install_alto_partition(1, &pack).map_err(io::Error::other)?;
-        let file = std::fs::File::create_new(&image)?;
-        if let Err(err) = disk.write_image(file) {
-            let _ = std::fs::remove_file(&image);
-            return Err(err);
-        }
-        disk.set_path(&image);
-        disk.dirty = false;
+        disk.install_alto_partition(1, pack).map_err(io::Error::other)?;
         Ok(disk)
     }
 

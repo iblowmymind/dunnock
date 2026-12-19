@@ -13,6 +13,7 @@ use super::{icons::Icon, style, widgets};
 use crate::config::{Config, NetInterface};
 use crate::frontend::console;
 use crate::library::{Library, Profile};
+use crate::machine::altoconv::AltoDisk;
 use crate::machine::{self, Model};
 use eframe::egui;
 use super::file_dialog::FileDialog;
@@ -60,6 +61,13 @@ struct NewMachine {
     focus: bool,
 }
 
+/// Where Convert Alto Pack is: choosing the pack, or where to save the disk.
+/// Each carries the machine window it was asked from, to tell it the result.
+enum Convert {
+    Pack(AltoDisk, Option<String>),
+    Output(AltoDisk, PathBuf, Option<String>),
+}
+
 /// A question the manager is waiting on.
 enum Ask {
     Remove(String),
@@ -79,6 +87,11 @@ struct App {
     /// the macOS menu).
     active: Option<String>,
     dialog: FileDialog,
+    /// Storage ▸ Convert Alto Pack: its file pickers, the step it is at, and
+    /// the conversion running.
+    convert_dialog: FileDialog,
+    convert: Option<Convert>,
+    convert_job: Option<(Option<String>, std::thread::JoinHandle<Result<String, String>>)>,
     /// Quit once the question has been answered.
     quitting: bool,
     cmds: std::sync::mpsc::Receiver<console::Command>,
@@ -112,6 +125,9 @@ impl App {
             message: None,
             active: None,
             dialog: FileDialog::new(),
+            convert_dialog: FileDialog::new(),
+            convert: None,
+            convert_job: None,
             quitting: false,
             cmds: console::spawn_stdin(),
             _audio: start_audio(beeps.clone()),
@@ -424,6 +440,10 @@ impl App {
             (MenuAction::Import, _) => self.tool(ctx, Tool::Import),
             (MenuAction::ShowManager, _) => self.request(ctx, "", Request::ShowManager),
             (MenuAction::About, _) => self.about_open = true,
+            (MenuAction::ConvertAltoPack(disk), target) => {
+                let from = target.map(|i| self.sessions[i].id.clone());
+                self.convert_pack(disk, from);
+            }
             (MenuAction::Exit, _) => self.quit(ctx),
             (MenuAction::Remove, None) => self.tool(ctx, Tool::Remove),
             (MenuAction::Configuration, Some(i)) => {
@@ -695,7 +715,74 @@ impl App {
         let _ = ctx;
     }
 
+    /// Storage ▸ Convert Alto Pack: first pick the pack.
+    fn convert_pack(&mut self, disk: AltoDisk, from: Option<String>) {
+        if self.convert.is_some() || self.convert_dialog.is_open() {
+            return;
+        }
+        if self.convert_job.is_some() {
+            self.tell(from.as_deref(), "A conversion is already running".into());
+            return;
+        }
+        self.convert_dialog = FileDialog::new().title("Alto Pack to Convert");
+        self.convert_dialog.pick_file();
+        self.convert = Some(Convert::Pack(disk, from));
+    }
+
+    /// Show `msg` in machine window `from`, if it is still open, and in the manager.
+    fn tell(&mut self, from: Option<&str>, msg: String) {
+        if let Some(i) = from.and_then(|id| self.session_index(id)) {
+            self.sessions[i].note(msg.clone());
+        }
+        self.note(msg);
+    }
+
+    /// Convert Alto Pack's pickers, then the conversion, on its own thread
+    /// (a T-300 image is large), and its outcome.
+    fn convert_steps(&mut self, ctx: &egui::Context) {
+        self.convert_dialog.update(ctx);
+        let picked = self.convert_dialog.take_picked();
+        if picked.is_none() && self.convert_dialog.is_open() {
+            return;
+        }
+        match (self.convert.take(), picked) {
+            (Some(Convert::Pack(disk, from)), Some(pack)) => {
+                let dir = pack.parent().map(PathBuf::from).unwrap_or_default();
+                let stem = pack.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "pack".into());
+                let name = format!("{stem}-{}.img", match disk {
+                    AltoDisk::T300 => "t300",
+                    AltoDisk::T80 => "t80",
+                    AltoDisk::Sa4000 => "sa4000",
+                });
+                self.convert_dialog = FileDialog::new().title(&format!("Save {} Disk", disk.name())).initial_directory(dir).default_file_name(&name);
+                self.convert_dialog.save_file();
+                self.convert = Some(Convert::Output(disk, pack, from));
+            }
+            (Some(Convert::Output(disk, pack, from)), Some(out)) => {
+                // The selected machine first, for the Dolphin's microcode.
+                let mut machines: Vec<Config> = self.profile().map(|p| p.config.clone()).into_iter().collect();
+                machines.extend(self.library.profiles.iter().map(|p| p.config.clone()));
+                self.tell(from.as_deref(), format!("Converting {} to a {}…", session::file_name(&pack), disk.name()));
+                self.convert_job = Some((from, std::thread::spawn(move || machine::altoconv::convert(&pack, disk, &out, &machines))));
+            }
+            // Cancelled.
+            _ => {}
+        }
+        if self.convert_job.as_ref().is_some_and(|(_, job)| job.is_finished()) {
+            let (from, job) = self.convert_job.take().unwrap();
+            let msg = match job.join() {
+                Ok(Ok(done)) => done,
+                Ok(Err(e)) => format!("Cannot convert: {e}"),
+                Err(_) => "Cannot convert: the conversion failed".into(),
+            };
+            self.tell(from.as_deref(), msg);
+        } else if self.convert_job.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+
     fn dialogs(&mut self, ctx: &egui::Context) {
+        self.convert_steps(ctx);
         // Import.
         self.dialog.update(ctx);
         if let Some(path) = self.dialog.take_picked() {

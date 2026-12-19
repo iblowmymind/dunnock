@@ -3,12 +3,12 @@ use super::{release, Category};
 pub(super) const CATEGORIES: &[Category] = &[
     Category {
         title: "Alto OS and Mesa",
-        setup: "Enable Pup boot. Use a fresh copy of the unpacked pack in Storage and check Build an \
-                SA4000 from the selected Alto pack. Set Alternate boot to Normal.",
+        setup: "Enable Pup boot. Make the unpacked pack into a disk with Storage → Convert Alto Pack → \
+                SA4000 for Dolphin, choose that disk in Storage and set Alternate boot to Normal.",
         releases: &[
             release(
                 "Alto OS 20/16 • Mesa 6",
-                "Copy Mesa6-14.bfs!4 as Mesa6-14.bfs. Start to import it. At Executive 12 enter ? to list \
+                "Copy Mesa6-14.bfs!4 as Mesa6-14.bfs and convert it. Start. At Executive 12 enter ? to list \
                 files, bravo for the editor or compiler charIOPack for Mesa.",
             )
                 .network("1100-alto")

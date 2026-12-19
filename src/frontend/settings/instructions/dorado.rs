@@ -7,15 +7,15 @@ pub(super) const CATEGORIES: &[Category] = &[
         releases: &[
             release(
                 "Alto OS 20/16 • Mesa 6",
-                "In Storage choose a fresh Mesa6-14.bfs copy from Indigo BasicDisks, partition 19. Start \
-                to create the Trident image. At Executive 12 enter ? or compiler charIOPack.",
+                "Convert Mesa6-14.bfs from Indigo BasicDisks with Storage → Convert Alto Pack → T-300 for \
+                Dorado and choose the disk in Storage. At Executive 12 enter ? or compiler charIOPack.",
             )
                 .network("1132-alto")
                 .trees("--shallow --match 'Mesa6-14.bfs!*' indigo/basicdisks"),
             release(
                 "Alto disk packs",
-                "Select a copy of games, bcpl, nonprog or diag in Storage. Leave the pack in partition 19 \
-                and start. Music and Animation launch their own programs. bravox54 stops in Swat.",
+                "Convert games, bcpl, nonprog or diag to a T-300 for Dorado (Storage → Convert Alto Pack) \
+                and choose it in Storage. Music and Animation launch their own programs. bravox54 stops in Swat.",
             )
                 .network("1132-alto"),
         ],
@@ -176,11 +176,11 @@ pub(super) const CATEGORIES: &[Category] = &[
     Category {
         title: "Smalltalk",
         setup: "Enable Pup boot. Put your DSemu Ethernet image in the Boot folder as SmalltalkDorado.eb \
-                (Pup 3111). Select Power-on key S.",
+                (Pup 3111). Set Alternate boot to Smalltalk.",
         releases: &[
             release(
                 "76 • XM",
-                "Import xmsmall.dsk into partition 5. At Executive 12 type Bootfrom xmsmall.boot. Point at \
+                "Convert xmsmall.dsk to a T-80 for Dorado (partition 5) and choose it in Storage. At Executive 12 type Bootfrom xmsmall.boot. Point at \
                 a workspace and try 3+4 followed by F4.",
             )
                 .media(&[
@@ -189,7 +189,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 .network("1132-smalltalk"),
             release(
                 "76 • Release and QuickSilver",
-                "On a partition 5 Alto pack containing the image, try Bootfrom release.boot or Bootfrom \
+                "On a T-80 converted from an Alto pack containing the image, try Bootfrom release.boot or Bootfrom \
                 QuickSilver.boot. Untested.",
             )
                 .network("1132-smalltalk"),
@@ -213,7 +213,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 .network("1132-alto"),
             release(
                 "TestDorado",
-                "Choose Power-on key T. TestDorado.eb from Pup 3114 stops at 6702.",
+                "Set Alternate boot to Test. TestDorado.eb from Pup 3114 stops at 6702.",
             )
                 .network("1132-test"),
         ],

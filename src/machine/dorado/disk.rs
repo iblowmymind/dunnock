@@ -536,7 +536,8 @@ impl DiskDrive {
 
     /// Both Diablo drives share one Trident head. A blank boot page alone
     /// doesn't imply the rest of the partition is available for import.
-    pub(super) fn diablo_partition_empty(&self, partition: u16) -> bool {
+    #[cfg(test)]
+    pub(crate) fn diablo_partition_empty(&self, partition: u16) -> bool {
         let first = DIABLO_CYL_OFFSET as usize;
         let end = (first + 2 * DIABLO_CYLINDERS as usize).min(self.cylinders);
         let head = partition as usize - 1;

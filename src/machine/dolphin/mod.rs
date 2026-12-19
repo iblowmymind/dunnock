@@ -419,9 +419,6 @@ impl Dolphin {
         let dir = crate::config::rom_dir().join("1100");
         let rom = load_boot_rom(&dir)?;
         let disk = match &cfg.hard_disk {
-            Some(p) if cfg.option("dolphin.import_alto") == Some("true") => {
-                Some(rdc::Sa4000::from_alto(p, cfg)?)
-            }
             Some(p) => Some(rdc::Sa4000::load(p).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", p.display())))?),
             None => None,
         };
