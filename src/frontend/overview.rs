@@ -34,6 +34,9 @@ pub(super) fn system_rows(c: &Config) -> Rows {
         Model::Dorado => {
             let mw = c.options.get("dorado.memory_mw").cloned().unwrap_or_else(|| "1".into());
             r.push(("Memory".into(), format!("{mw} MW")));
+            if c.options.get("dorado.dispm").map(String::as_str) == Some("true") {
+                r.push(("Colour display".into(), "DispM, 525-line monitor".into()));
+            }
         }
         Model::Alto => {
             let system = machine::alto::SystemType::from_config(c);

@@ -60,17 +60,30 @@ pub fn display(cpu: &mut Cpu) -> Option<&mut Display> {
     cpu.io.iter_mut().find_map(|d| d.as_any().downcast_mut::<Display>())
 }
 
-/// Copy the display's picture into `fb` if a new field was drawn.
-pub fn copy_framebuffer(cpu: &mut Cpu, fb: &mut Framebuffer) {
+/// Copy the display's pictures into `fb` (the terminal) and `colour` (the
+/// colour monitor, with DispM) where a new field was drawn.
+pub fn copy_framebuffer(cpu: &mut Cpu, fb: &mut Framebuffer, colour: &mut Option<Framebuffer>) {
     if let Some(d) = display(cpu) {
-        let src = d.framebuffer();
-        if src.frames != fb.frames || src.width != fb.width || src.height != fb.height {
-            fb.width = src.width;
-            fb.height = src.height;
-            fb.pixels.clear();
-            fb.pixels.extend_from_slice(&src.pixels);
-            fb.frames = src.frames;
+        copy_picture(d.framebuffer(), fb);
+        match (d.colour_framebuffer(), colour.as_mut()) {
+            (Some(src), Some(dst)) => copy_picture(src, dst),
+            (Some(src), None) => {
+                let mut fb = Framebuffer::new(src.width, src.height);
+                copy_picture(src, &mut fb);
+                *colour = Some(fb);
+            }
+            (None, _) => *colour = None,
         }
+    }
+}
+
+fn copy_picture(src: &Framebuffer, fb: &mut Framebuffer) {
+    if src.frames != fb.frames || src.width != fb.width || src.height != fb.height {
+        fb.width = src.width;
+        fb.height = src.height;
+        fb.pixels.clear();
+        fb.pixels.extend_from_slice(&src.pixels);
+        fb.frames = src.frames;
     }
 }
 

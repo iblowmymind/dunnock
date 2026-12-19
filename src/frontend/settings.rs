@@ -793,9 +793,9 @@ impl Settings {
         widgets::card(ui, "Display", |ui| {
             widgets::form(ui, "d1disp", |ui| {
                 widgets::row(ui, "Boards", |ui| {
-                    egui::ComboBox::from_id_salt("d1dispm").width(240.0).selected_text(if dispm == "true" { "DispY + DispM" } else { "DispY" }).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("d1dispm").width(240.0).selected_text(if dispm == "true" { "DispY + DispM (colour)" } else { "DispY" }).show_ui(ui, |ui| {
                         ui.selectable_value(&mut dispm, "false".to_string(), "DispY only");
-                        ui.selectable_value(&mut dispm, "true".to_string(), "DispY + DispM");
+                        ui.selectable_value(&mut dispm, "true".to_string(), "DispY + DispM (colour monitor, a second window)");
                     });
                 });
                 widgets::row(ui, "Monitor", |ui| {

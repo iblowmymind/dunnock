@@ -75,9 +75,29 @@
 //! give 30 frames/s), the DWT spacing N, the FIFO "available" threshold,
 //! the DispM PROM waveforms (blank widths 130 and 370 are inferred from the
 //! microcode's margin constants, A/DisplayMain.mc 230-243), the DWTFlag bit
-//! that marks a munch, and the time-based FIFO consumption model.  Colour
-//! (Mixer, BMap, CMap, PixelClk) is accepted and ignored; when DispM drives
-//! the terminal the framebuffer shows the terminal, not the DispY channels.
+//! that marks a munch, and the time-based FIFO consumption model.  When
+//! DispM drives the terminal the framebuffer shows the terminal, and the
+//! DispY channels drive the colour monitor (`colour_framebuffer`).
+//!
+//! Colour (DispM present; C = Alto/ColorDisplay.mc from the PARC archive,
+//! Cedar = ColorDisplayDorado.mesa and ColorDisplayHeadDorado.mesa):
+//! * Registers: PixelClk 360, Mixer 361, CMap 362, BMap 365 (output);
+//!   MapInLo 361 bits 0:3 = colour monitor type, 17 = 525-line standard,
+//!   16 = high resolution (A/DisplayDefs.mc 141-156; HM 163; Cedar head 388-404).
+//! * The three maps take the HRam's RAM commands (HM 139).  Mixer: 1024 x 24
+//!   bits loaded as 12-bit halves, address in IOB 5:14 and the half select in
+//!   IOB 15 as a low-order extension of the address counter (HM 141); the
+//!   low half holds red 4:7 and blue, the high half green and red 0:3
+//!   (Cedar AEntry, loaded low then high: C ProcessAMap).  BMap and CMap:
+//!   256 x 8, address and data in IOB 8:15 (Cedar BCDatum).
+//! * Modes (NLCB 5) = scan control word >> 6 (C NonNilControlBlock): A8B2 1,
+//!   BBypass 2, ABypass 4 (Cedar's aChannelOnly: B is off), 24Bit 10
+//!   (A/DisplayDefs.mc 216-219).  Mixer address = AItem 0:7,,BItem 0:1
+//!   (A8B2) or AItem 0:5,,BItem 0:3; a bypassed B addresses the BMap, ORed
+//!   into blue; 24Bit: A items alternate AMap (red, first) and CMap (green,
+//!   ORed), B at half rate addresses the BMap (HM 41-45).
+//! * PixelClk: 312.5 * (241 - M) / (16 - D) KHz, M = bits 4:11, D = 12:15
+//!   (HM 77; Cedar's 525-line value M 130B, D 14B gives the 11.95 MHz of C).
 
 use super::cpu::CYCLE_NS;
 use super::io::Device;
@@ -124,6 +144,14 @@ pub struct DisplayConfig {
 enum Kind {
     Y,
     M,
+}
+
+/// What a DispY board's video drives (it sets the margin offsets, HM 61-68).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Video {
+    SevenWire,
+    /// The colour monitor, through DispM's maps.
+    Colour,
 }
 
 #[derive(Clone)]
@@ -193,6 +221,163 @@ impl ChanLine {
     }
 }
 
+/// A RAM loaded by output commands (HM 139): Keep' (bit 0 clear) holds it
+/// for the Dorado, LoadAddr (bit 2) loads the address, Write' (bit 1 clear)
+/// writes and steps the address.  A command acts only if the RAM was
+/// already held, so the first one just grabs it.
+#[derive(Clone, Copy, Debug)]
+struct RamPort {
+    addr: usize,
+    held: bool,
+}
+
+impl RamPort {
+    fn new() -> RamPort {
+        RamPort { addr: 0, held: true }
+    }
+
+    /// Apply one command; the address it writes, if it writes.
+    fn command(&mut self, v: u16, mask: usize) -> Option<usize> {
+        let was_held = self.held;
+        self.held = v & 0o100000 == 0;
+        if !was_held {
+            return None;
+        }
+        if v & 0o20000 != 0 {
+            self.addr = v as usize & mask;
+        }
+        if v & 0o40000 != 0 {
+            return None;
+        }
+        let a = self.addr;
+        self.addr = (a + 1) & mask;
+        Some(a)
+    }
+}
+
+/// MapInLo monitor type of the 525-line 640 x 480 colour monitor (Cedar 402).
+const MONITOR_STANDARD: u16 = 0o17;
+
+/// Pixel clock period for a PixelClk word, if it names a frequency.
+fn pixel_clock_ps(v: u16) -> Option<u64> {
+    let m = u64::from((v >> 4) & 0xFF);
+    let d = u64::from(v & 0xF);
+    // f = 312.5 KHz * (241 - M) / (16 - D); period = 3_200_000 ps * (16 - D) / (241 - M).
+    (m < 241).then(|| 3_200_000 * (16 - d) / (241 - m))
+}
+
+/// How the colour maps combine the two channels' items (NLCB Modes).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mixing {
+    /// The items address the Mixer (and, when B is bypassed, the BMap).
+    Mapped { split: Split, b: BRoute },
+    /// 24Bit: A items alternate between the AMap (red) and the CMap
+    /// (green), B items at half rate address the BMap (blue).
+    TrueColour,
+}
+
+/// Which item bits make the Mixer address.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Split {
+    /// AItem 0:7,,BItem 0:1.
+    A8B2,
+    /// AItem 0:5,,BItem 0:3.
+    A6B4,
+}
+
+/// Where B items go.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum BRoute {
+    Mixer,
+    /// Through the BMap, ORed into blue.
+    Bypass,
+    /// B is off (ABypass, Cedar's aChannelOnly).
+    Off,
+}
+
+impl Mixing {
+    fn decode(modes: u16) -> Mixing {
+        if modes & 0o10 != 0 {
+            return Mixing::TrueColour;
+        }
+        let split = if modes & 1 != 0 { Split::A8B2 } else { Split::A6B4 };
+        let b = if modes & 4 != 0 {
+            BRoute::Off
+        } else if modes & 2 != 0 {
+            BRoute::Bypass
+        } else {
+            BRoute::Mixer
+        };
+        Mixing::Mapped { split, b }
+    }
+}
+
+/// The DispM colour maps.
+struct ColourMaps {
+    /// Mixer halves: [2a] = red 4:7,,blue; [2a + 1] = green,,red 0:3.
+    mixer: Vec<u16>,
+    bmap: [u8; 256],
+    cmap: [u8; 256],
+    mixer_port: RamPort,
+    bmap_port: RamPort,
+    cmap_port: RamPort,
+}
+
+impl ColourMaps {
+    fn new() -> ColourMaps {
+        ColourMaps {
+            mixer: vec![0; 2048],
+            bmap: [0; 256],
+            cmap: [0; 256],
+            mixer_port: RamPort::new(),
+            bmap_port: RamPort::new(),
+            cmap_port: RamPort::new(),
+        }
+    }
+
+    fn mixer_cmd(&mut self, v: u16) {
+        if let Some(a) = self.mixer_port.command(v, 0o3777) {
+            self.mixer[a] = v & 0o7777;
+        }
+    }
+
+    fn bmap_cmd(&mut self, v: u16) {
+        if let Some(a) = self.bmap_port.command(v, 0xFF) {
+            self.bmap[a] = v as u8;
+        }
+    }
+
+    fn cmap_cmd(&mut self, v: u16) {
+        if let Some(a) = self.cmap_port.command(v, 0xFF) {
+            self.cmap[a] = v as u8;
+        }
+    }
+
+    /// Red, green, blue of Mixer word `a`.
+    fn mixer_rgb(&self, a: usize) -> (u8, u8, u8) {
+        let lo = self.mixer[2 * (a & 0x3FF)];
+        let hi = self.mixer[2 * (a & 0x3FF) + 1];
+        let red = ((hi & 0xF) << 4) | ((lo >> 8) & 0xF);
+        (red as u8, (hi >> 4) as u8, lo as u8)
+    }
+}
+
+/// The colour monitor: its maps and its picture.
+struct Colour {
+    maps: ColourMaps,
+    fb: Framebuffer,
+}
+
+impl Colour {
+    fn new() -> Colour {
+        Colour { maps: ColourMaps::new(), fb: Framebuffer::new(640, 480) }
+    }
+}
+
+fn rgb(r: u8, g: u8, b: u8) -> u32 {
+    (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)
+}
+
 struct Board {
     kind: Kind,
     nch: usize,
@@ -226,12 +411,12 @@ struct Board {
     row: Option<usize>,
     // DispY only.
     hram: [u8; 1024],
-    hram_addr: usize,
-    hram_keep: bool,
+    hram_port: RamPort,
     minimixer: [u8; 256],
     muf_addr: u8,
     muf_bit: bool,
     lf: bool,
+    video: Video,
 }
 
 impl Board {
@@ -264,12 +449,12 @@ impl Board {
             last_vis_count: 0,
             row: None,
             hram: [0; 1024],
-            hram_addr: 0,
-            hram_keep: true,
+            hram_port: RamPort::new(),
             minimixer: [0; 256],
             muf_addr: 0,
             muf_bit: false,
             lf,
+            video: Video::SevenWire,
         };
         b.set_offsets();
         if kind == Kind::M {
@@ -303,10 +488,16 @@ impl Board {
     fn set_offsets(&mut self) {
         let b = self.blank_px();
         match self.kind {
-            Kind::Y => {
-                self.marg_off = 68 - b;
-                self.cursor_off = 221 + b;
-            }
+            Kind::Y => match self.video {
+                Video::SevenWire => {
+                    self.marg_off = 68 - b;
+                    self.cursor_off = 221 + b;
+                }
+                Video::Colour => {
+                    self.marg_off = 63 - b;
+                    self.cursor_off = 226 + b;
+                }
+            },
             Kind::M => {
                 self.marg_off = 130 - b;
                 self.cursor_off = 190 + b;
@@ -349,18 +540,10 @@ impl Board {
     }
 
     fn ram_cmd(&mut self, v: u16, now_ps: u64) {
-        let was_keep = self.hram_keep;
-        self.hram_keep = v & 0o100000 == 0;
-        if was_keep {
-            if v & 0o20000 != 0 {
-                self.hram_addr = (v & 0x3FF) as usize;
-            }
-            if v & 0o40000 == 0 {
-                self.hram[self.hram_addr] = (v & 7) as u8;
-                self.hram_addr = (self.hram_addr + 1) & 0x3FF;
-            }
+        if let Some(a) = self.hram_port.command(v, 0x3FF) {
+            self.hram[a] = (v & 7) as u8;
         }
-        if self.hram_keep {
+        if self.hram_port.held {
             self.stop_timing();
         } else {
             self.start_timing(now_ps);
@@ -404,7 +587,7 @@ impl Board {
             c.next_wcb = false;
         }
         if self.kind == Kind::Y {
-            self.hram_keep = true;
+            self.hram_port.held = true;
             self.stop_timing();
         }
     }
@@ -514,6 +697,60 @@ impl Board {
         e
     }
 
+    /// Channel `c`'s item at pixel clock `x` of the line, left-aligned in
+    /// 8 bits, and whether the channel is on there.
+    fn item(&self, l: &ChanLine, c: usize, x: i64) -> (u8, bool) {
+        let x0 = l.marg + self.marg_off;
+        if l.size == 0 || x < x0 || x >= x0 + l.width {
+            return (0, false);
+        }
+        let bit = ((x - x0) as u32 / l.res) * l.size;
+        let word = self.ch[c].fifo[l.ptr.wrapping_add((bit / 16) as u8) as usize];
+        let v = (word >> (16 - l.size - bit % 16)) & ((1 << l.size) - 1);
+        (((v as u32) << (8 - l.size)) as u8, true)
+    }
+
+    /// Render the line that just ended into row `row` of the colour
+    /// monitor, through the DispM colour maps.
+    fn render_colour(&self, maps: &ColourMaps, fb: &mut Framebuffer, row: usize) {
+        if row >= fb.height {
+            return;
+        }
+        let a = ChanLine::decode(&self.clcb, 0);
+        let b = ChanLine::decode(&self.clcb, 1);
+        let out = &mut fb.pixels[row * fb.width..(row + 1) * fb.width];
+        match Mixing::decode(self.clcb[5]) {
+            Mixing::TrueColour => {
+                let a0 = a.marg + self.marg_off;
+                for (p, px) in out.iter_mut().enumerate() {
+                    // The first A item of the line is red, the next green.
+                    let x = 2 * p as i64;
+                    let x = x - (x - a0).rem_euclid(2);
+                    let (r, _) = self.item(&a, 0, x);
+                    let (g, _) = self.item(&a, 0, x + 1);
+                    let (bl, _) = self.item(&b, 1, x);
+                    let (mr, mg, mb) = maps.mixer_rgb(usize::from(r) << 2);
+                    *px = rgb(mr, mg | maps.cmap[usize::from(g)], mb | maps.bmap[usize::from(bl)]);
+                }
+            }
+            Mixing::Mapped { split, b: route } => {
+                for (x, px) in out.iter_mut().enumerate() {
+                    let x = x as i64;
+                    let (ai, _) = self.item(&a, 0, x);
+                    let (bi, _) = self.item(&b, 1, x);
+                    let bm = if route == BRoute::Mixer { bi } else { 0 };
+                    let addr = match split {
+                        Split::A8B2 => (usize::from(ai) << 2) | usize::from(bm >> 6),
+                        Split::A6B4 => (usize::from(ai >> 2) << 4) | usize::from(bm >> 4),
+                    };
+                    let (r, g, bl) = maps.mixer_rgb(addr);
+                    let bl = if route == BRoute::Bypass { bl | maps.bmap[usize::from(bi)] } else { bl };
+                    *px = rgb(r, g, bl);
+                }
+            }
+        }
+    }
+
     /// Render the line that just ended into row `row`.
     fn render(&self, fb: &mut Framebuffer, row: usize) {
         if row >= fb.height {
@@ -524,17 +761,7 @@ impl Board {
         let pol = lines.iter().any(|l| l.pol);
         let cursor = ((self.clcb[0o17] & 0xFF) << 8) | (self.clcb[0o16] & 0xFF);
         let cx = neg12(self.clcb[0o15]) - self.cursor_off;
-        let item = |c: usize, x: i64| -> (u8, bool) {
-            let l = &lines[c];
-            let x0 = l.marg + self.marg_off;
-            if l.size == 0 || x < x0 || x >= x0 + l.width {
-                return (0, false);
-            }
-            let bit = ((x - x0) as u32 / l.res) * l.size;
-            let word = self.ch[c].fifo[l.ptr.wrapping_add((bit / 16) as u8) as usize];
-            let v = (word >> (16 - l.size - bit % 16)) & ((1 << l.size) - 1);
-            (((v as u32) << (8 - l.size)) as u8, true)
-        };
+        let item = |c: usize, x: i64| self.item(&lines[c], c, x);
         let out = &mut fb.pixels[row * fb.width..row * fb.width + w];
         for (x, px) in out.iter_mut().enumerate() {
             let x = x as i64;
@@ -675,6 +902,8 @@ pub struct Display {
     m: Option<Board>,
     term: Terminal,
     fb: Framebuffer,
+    /// With DispM: the colour monitor the DispY channels drive.
+    colour: Option<Colour>,
     now: u64,
 }
 
@@ -691,10 +920,15 @@ impl Display {
     }
 
     pub fn with_config(cfg: DisplayConfig) -> Display {
-        let y = Board::new(Kind::Y, cfg.lf_monitor);
+        let mut y = Board::new(Kind::Y, cfg.lf_monitor);
+        if cfg.dispm {
+            y.video = Video::Colour;
+            y.set_offsets();
+        }
         let m = if cfg.dispm { Some(Board::new(Kind::M, cfg.lf_monitor)) } else { None };
         let (w, h) = if cfg.lf_monitor { (1072, 860) } else { (656, 838) };
-        Display { cfg, y, m, term: Terminal::new(), fb: Framebuffer::new(w, h), now: 0 }
+        let colour = if cfg.dispm { Some(Colour::new()) } else { None };
+        Display { cfg, y, m, term: Terminal::new(), fb: Framebuffer::new(w, h), colour, now: 0 }
     }
 
     pub fn config(&self) -> DisplayConfig {
@@ -706,6 +940,11 @@ impl Display {
     /// AEmu's 606 x 808 bitmap is at x = 16*htab, y = 24).
     pub fn framebuffer(&self) -> &Framebuffer {
         &self.fb
+    }
+
+    /// The colour monitor's picture, when DispM is fitted.
+    pub fn colour_framebuffer(&self) -> Option<&Framebuffer> {
+        self.colour.as_ref().map(|c| &c.fb)
     }
 
     /// Scan lines generated by the terminal's board.
@@ -816,9 +1055,13 @@ impl Display {
         let t = b.next_epoch_ps;
         b.next_epoch_ps = t + b.line_ps();
         b.lines += 1;
-        if is_term && b.have_line && !b.shut_ht {
+        if b.have_line && !b.shut_ht {
             if let Some(row) = b.row {
-                b.render(&mut self.fb, row);
+                match (is_term, self.colour.as_mut()) {
+                    (true, _) => b.render(&mut self.fb, row),
+                    (false, Some(c)) if which == 0 => b.render_colour(&c.maps, &mut c.fb, row),
+                    (false, _) => {}
+                }
             }
         }
         b.clcb = b.nlcb;
@@ -835,13 +1078,21 @@ impl Display {
                 b.last_vis_count = b.vis_count;
                 b.vis_count = 0;
                 b.parity = (vcw & 1) as usize;
-                if is_term {
-                    self.fb.frames += 1;
-                    let (w, h) = (b.vis_px.max(16) as usize, 2 * b.last_vis_count);
-                    if h > 0 && (w != self.fb.width || h != self.fb.height) {
-                        let frames = self.fb.frames;
-                        self.fb = Framebuffer::new(w, h);
-                        self.fb.frames = frames;
+                let fb = match (is_term, self.colour.as_mut()) {
+                    (true, _) => Some(&mut self.fb),
+                    (false, Some(c)) if which == 0 => Some(&mut c.fb),
+                    (false, _) => None,
+                };
+                if let Some(fb) = fb {
+                    fb.frames += 1;
+                    let w = b.vis_px.max(16) as usize;
+                    // 24Bit mode spends two pixel clocks on each picture pixel.
+                    let w = if !is_term && Mixing::decode(b.clcb[5]) == Mixing::TrueColour { w / 2 } else { w };
+                    let h = 2 * b.last_vis_count;
+                    if h > 0 && (w != fb.width || h != fb.height) {
+                        let frames = fb.frames;
+                        *fb = Framebuffer::new(w, h);
+                        fb.frames = frames;
                     }
                 }
             }
@@ -881,7 +1132,7 @@ impl Device for Display {
                 Some(d | self.y.muf_bit as u16)
             }
             0o360 if self.m.is_some() => Some(data | 0o40000),
-            0o361 if self.m.is_some() => Some(0),
+            0o361 if self.m.is_some() => Some(MONITOR_STANDARD << 12),
             _ => None,
         }
     }
@@ -892,6 +1143,29 @@ impl Device for Display {
         }
         self.tick(now);
         let now_ps = now * PS_PER_CYCLE;
+        if let Some(c) = self.colour.as_mut() {
+            match tioa {
+                0o360 => {
+                    if let Some(ps) = pixel_clock_ps(v) {
+                        self.y.pixel_ps = ps;
+                    }
+                    return true;
+                }
+                0o361 => {
+                    c.maps.mixer_cmd(v);
+                    return true;
+                }
+                0o362 => {
+                    c.maps.cmap_cmd(v);
+                    return true;
+                }
+                0o365 => {
+                    c.maps.bmap_cmd(v);
+                    return true;
+                }
+                _ => {}
+            }
+        }
         let Some(b) = self.board_for(tioa) else { return false };
         match tioa & 7 {
             7 => b.statics(v),
@@ -910,7 +1184,7 @@ impl Device for Display {
             }
             3 => b.wt_flag(v),
             2 if b.kind == Kind::Y => b.minimixer[(v >> 8) as usize] = (v & 0xF) as u8,
-            // Colour maps, Mixer, PixelClk and unused addresses: ignored.
+            // Unused addresses (and the colour registers without DispM): ignored.
             _ => {}
         }
         true
@@ -1323,5 +1597,144 @@ mod tests {
         assert!(d.framebuffer().frames >= 2);
         assert_eq!(d.framebuffer().height, 40);
         assert_eq!(d.framebuffer().width, 656);
+    }
+
+    const PIXELCLK: u8 = 0o360;
+    const MIXER: u8 = 0o361;
+    const CMAP: u8 = 0o362;
+    const BMAP: u8 = 0o365;
+
+    fn colour_display() -> Display {
+        Display::with_config(DisplayConfig { dispm: true, lf_monitor: false })
+    }
+
+    /// Load Mixer words the way C's ProcessAMap does: grab, load the
+    /// address (low half), write low then high halves, release.
+    fn load_mixer(d: &mut Display, entries: &[(u16, u32)]) {
+        for &(a, rgb) in entries {
+            let (r, g, b) = ((rgb >> 16) as u16 & 0xFF, (rgb >> 8) as u16 & 0xFF, rgb as u16 & 0xFF);
+            d.output(MIXER, 0o60000 | (a << 1), 0);
+            d.output(MIXER, 0o60000 | (a << 1), 0);
+            d.output(MIXER, ((r & 0xF) << 8) | b, 0);
+            d.output(MIXER, (g << 4) | (r >> 4), 0);
+        }
+        d.output(MIXER, 0o140000, 0);
+    }
+
+    fn load_map(d: &mut Display, tioa: u8, entries: &[(u16, u16)]) {
+        for &(a, v) in entries {
+            d.output(tioa, 0o60000 | a, 0);
+            d.output(tioa, 0o60000 | a, 0);
+            d.output(tioa, v, 0);
+        }
+        d.output(tioa, 0o140000, 0);
+    }
+
+    /// NLCB words for channel `c` starting at the left edge of the picture
+    /// with `width` pixels (the colour margin rule, HM 61-68).
+    fn colour_channel(b: &mut Board, c: usize, width: i64, scan: u16) {
+        let base = 1 + 8 * c;
+        let marg = -b.marg_off;
+        b.clcb[base] = ((0x1000 - marg) & 0xFFF) as u16;
+        b.clcb[base + 1] = ((0x1000 - (width + 255)) & 0xFFF) as u16;
+        b.clcb[base + 2] = 0;
+        b.clcb[base + 3] = scan;
+    }
+
+    #[test]
+    fn a_mixer_word_loads_as_two_halves_and_reads_back_as_red_green_blue() {
+        let mut d = colour_display();
+        load_mixer(&mut d, &[(5, 0x123456), (6, 0xABCDEF)]);
+        let maps = &d.colour.as_ref().unwrap().maps;
+        assert_eq!(maps.mixer_rgb(5), (0x12, 0x34, 0x56));
+        assert_eq!(maps.mixer_rgb(6), (0xAB, 0xCD, 0xEF));
+        assert!(!maps.mixer_port.held, "released to the video system");
+    }
+
+    #[test]
+    fn the_pixel_clock_sets_the_colour_line_rate_and_the_monitor_reads_standard() {
+        let mut d = colour_display();
+        // Cedar's 525-line clock: M = 130B, D = 14B, 11.95 MHz.
+        d.output(PIXELCLK, (0o130 << 4) | 0o14, 0);
+        assert_eq!(d.y.pixel_ps, 83_660);
+        assert_eq!(d.input(0o361, 0).map(|v| v >> 12), Some(0o17));
+        // Without DispM the register is not there.
+        let mut mono = Display::new();
+        mono.output(PIXELCLK, (0o130 << 4) | 0o14, 0);
+        assert_eq!(mono.y.pixel_ps, ALTO_PIXEL_PS);
+    }
+
+    #[test]
+    fn a6b4_items_address_the_mixer_with_six_bits_of_a_and_four_of_b() {
+        let mut d = colour_display();
+        // Cedar SetColor for 4-bit A and B: index = A << 6 | B.
+        load_mixer(&mut d, &[(0o1 << 6 | 0xF, 0xFF0000), (0o2 << 6, 0x00FF00)]);
+        let y = &mut d.y;
+        colour_channel(y, 0, 4, 4 | (3 << 4));
+        colour_channel(y, 1, 4, 4 | (3 << 4));
+        y.clcb[5] = 0; // A6B4, B into the Mixer
+        y.ch[0].fifo[0] = 0x1200;
+        y.ch[1].fifo[0] = 0xF000;
+        let c = d.colour.as_mut().unwrap();
+        d.y.render_colour(&c.maps, &mut c.fb, 3);
+        assert_eq!(&c.fb.pixels[3 * 640..3 * 640 + 3], &[0xFF0000, 0x00FF00, 0]);
+    }
+
+    #[test]
+    fn a_bypassed_b_channel_ors_the_bmap_into_blue() {
+        let mut d = colour_display();
+        load_mixer(&mut d, &[(0x80 << 2, 0x400000)]);
+        load_map(&mut d, BMAP, &[(0x30, 0x07)]);
+        let y = &mut d.y;
+        colour_channel(y, 0, 1, 8 | (3 << 4));
+        colour_channel(y, 1, 1, 8 | (3 << 4));
+        y.clcb[5] = 0o3; // A8B2, BBypass
+        y.ch[0].fifo[0] = 0x8000;
+        y.ch[1].fifo[0] = 0x3000;
+        let c = d.colour.as_mut().unwrap();
+        d.y.render_colour(&c.maps, &mut c.fb, 0);
+        assert_eq!(c.fb.pixels[0], 0x400007);
+    }
+
+    #[test]
+    fn twenty_four_bit_mode_takes_red_and_green_from_a_and_blue_from_b() {
+        let mut d = colour_display();
+        // Cedar SetR: AMap index = red << 2; SetG/SetB fill the CMap/BMap.
+        load_mixer(&mut d, &[(0x11 << 2, 0x110000), (0x33 << 2, 0x330000)]);
+        load_map(&mut d, CMAP, &[(0x22, 0x22), (0x44, 0x44)]);
+        load_map(&mut d, BMAP, &[(0x55, 0x55), (0x66, 0x66)]);
+        let y = &mut d.y;
+        colour_channel(y, 0, 4, 8 | (3 << 4));
+        colour_channel(y, 1, 4, 8 | (2 << 4));
+        y.clcb[5] = 0o12; // 24Bit | BBypass
+        y.ch[0].fifo[0] = 0x1122;
+        y.ch[0].fifo[1] = 0x3344;
+        y.ch[1].fifo[0] = 0x5566;
+        let c = d.colour.as_mut().unwrap();
+        d.y.render_colour(&c.maps, &mut c.fb, 0);
+        assert_eq!(&c.fb.pixels[..3], &[0x112255, 0x334466, 0]);
+    }
+
+    #[test]
+    fn with_dispm_a_field_on_dispy_shows_on_the_colour_monitor_not_the_terminal() {
+        let mut d = colour_display();
+        load_mixer(&mut d, &[(0x80 << 2, 0x0000FF)]);
+        init_hram(&mut d, 0, 760, 656, 14, 70);
+        d.output(STATICS, 0, 0);
+        let marg = -d.y.marg_off;
+        d.output(NLCB, 0, 0);
+        d.output(NLCB, 0o010000 | ((0x1000 - marg) & 0xFFF) as u16, 0);
+        d.output(NLCB, 0o020000 | ((0x1000 - (1 + 255)) & 0xFFF) as u16, 0);
+        d.output(NLCB, 0o030000, 0);
+        d.output(NLCB, 0o040000 | 8 | (3 << 4), 0);
+        d.output(NLCB, 0o050000 | 0o5, 0); // A8B2, B off
+        d.y.ch[0].fifo[0] = 0x8000;
+        // The first epoch loads the line, the second draws it.
+        for _ in 0..2 {
+            let e = d.y.next_epoch_ps.div_ceil(PS_PER_CYCLE);
+            d.tick(e);
+        }
+        assert_eq!(d.colour_framebuffer().map(|fb| fb.pixels[0]), Some(0x0000FF));
+        assert!(d.framebuffer().pixels.iter().all(|&p| p == d.framebuffer().pixels[0]), "terminal untouched");
     }
 }

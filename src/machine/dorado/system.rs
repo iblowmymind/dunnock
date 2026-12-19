@@ -103,6 +103,8 @@ pub struct Dorado {
     pub cpu: Cpu,
     boot: Boot,
     fb: Framebuffer,
+    /// The colour monitor's picture (DispM fitted).
+    colour_fb: Option<Framebuffer>,
     now_ns: u64,
     /// Keys held for Initial, and when to let them go.
     held: Vec<Key>,
@@ -156,6 +158,7 @@ impl Dorado {
             cpu,
             boot,
             fb: Framebuffer::new(656, 838),
+            colour_fb: None,
             now_ns: 0,
             held: Vec::new(),
             release_at: 0,
@@ -298,7 +301,7 @@ impl Dorado {
     /// Bring the clock and picture up to date after stepping the CPU directly.
     pub fn sync_time(&mut self) {
         self.now_ns = self.cpu.cycle * CYCLE_NS;
-        super::devices::copy_framebuffer(&mut self.cpu, &mut self.fb);
+        super::devices::copy_framebuffer(&mut self.cpu, &mut self.fb, &mut self.colour_fb);
         self.baseboard();
     }
 }
@@ -322,8 +325,11 @@ impl Machine for Dorado {
     fn framebuffer(&self) -> &Framebuffer {
         &self.fb
     }
+    fn colour_framebuffer(&self) -> Option<&Framebuffer> {
+        self.colour_fb.as_ref()
+    }
     fn refresh_display(&mut self) {
-        super::devices::copy_framebuffer(&mut self.cpu, &mut self.fb);
+        super::devices::copy_framebuffer(&mut self.cpu, &mut self.fb, &mut self.colour_fb);
     }
     fn reconnect(&mut self, old: &crate::config::Config, new: &crate::config::Config) -> Result<(), String> {
         super::devices::reconnect(&mut self.cpu, old, new);
