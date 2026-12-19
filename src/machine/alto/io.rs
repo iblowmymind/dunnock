@@ -9,7 +9,7 @@ use std::io;
 use super::cpu::CYCLE_NS;
 use super::disk::Disk;
 use super::display::Display;
-use super::ether::Ether;
+use super::ether::{Board, Ether};
 use super::hytype::{self, HyType};
 use super::orbit::Orbit;
 use super::trident::{Trident, T_TRIDENT_RD, T_TRIDENT_WR};
@@ -28,6 +28,9 @@ pub struct Devices {
     pub display: Display,
     pub disk: Disk,
     pub ether: Ether,
+    /// The gateway's extra Ethernet boards (`alto.extra_ethernets`), on
+    /// tasks 2 and 3.
+    pub extra_ethers: Vec<Ether>,
     pub orbit: Orbit,
     pub trident: Trident,
     /// The EIA line: bit 15 of 177700B is the guest's output, of 177701B
@@ -50,6 +53,7 @@ impl Devices {
             display: Display::new(),
             disk: Disk::new(cfg)?,
             ether: Ether::new(cfg),
+            extra_ethers: Self::extra_ethers(cfg)?,
             orbit: Orbit::new(cfg),
             trident: Trident::new(cfg)?,
             eia: BitLine::new(
@@ -69,13 +73,52 @@ impl Devices {
         })
     }
 
+    /// The extra Ethernet boards the configuration asks for.  The third
+    /// board's task is the Trident's write task, so the two exclude each
+    /// other.
+    fn extra_ethers(cfg: &Config) -> io::Result<Vec<Ether>> {
+        let boards: &[Board] = match cfg.option("alto.extra_ethernets") {
+            None | Some("" | "0") => &[],
+            Some("1") => &[Board::Second],
+            Some("2") => &[Board::Second, Board::Third],
+            Some(n) => return Err(io::Error::other(format!("Extra Ethernet boards: {n} is not 0, 1 or 2"))),
+        };
+        let trident = (0..super::trident::MAX_DRIVES).any(|i| cfg.option(&format!("alto.trident{i}")).is_some());
+        if boards.contains(&Board::Third) && trident {
+            return Err(io::Error::other(
+                "The third Ethernet board runs on task 3, the Trident controller's: remove the Trident drives or use one extra board",
+            ));
+        }
+        boards
+            .iter()
+            .map(|&b| {
+                let key = format!("alto.ether{}.adapter", b.task());
+                Ether::extra(b, cfg, cfg.option(&key).filter(|a| !a.is_empty()))
+            })
+            .collect()
+    }
+
+    /// The Ethernet board whose task is `task`, if any.
+    pub fn ether_for(&mut self, task: u8) -> Option<&mut Ether> {
+        if task == T_ETHER {
+            return Some(&mut self.ether);
+        }
+        self.extra_ethers.iter_mut().find(|e| e.board.task() == task)
+    }
+
     pub fn clock(&mut self, cycle: u64, _mem: &mut [u16]) {
         self.display.clock();
         if self.display.swakmrt() {
             self.ether.swakmrt();
+            for e in &mut self.extra_ethers {
+                e.swakmrt();
+            }
         }
         self.disk.clock(cycle);
         self.ether.clock(cycle);
+        for e in &mut self.extra_ethers {
+            e.clock(cycle);
+        }
         self.orbit.clock(cycle);
         self.trident.clock(cycle);
         self.eia.poll(cycle * CYCLE_NS);
@@ -88,6 +131,7 @@ impl Devices {
         self.display.wakeups()
             | self.disk.wakeups()
             | self.ether.wakeups()
+            | self.extra_ethers.iter().fold(0, |w, e| w | e.wakeups())
             | self.trident.wakeups()
             | self.orbit.wakeups()
     }
@@ -96,6 +140,9 @@ impl Devices {
     pub fn reset(&mut self) {
         self.disk.reset();
         self.ether.reset();
+        for e in &mut self.extra_ethers {
+            e.reset();
+        }
         self.orbit.reset();
         self.trident.reset();
     }
@@ -136,7 +183,7 @@ impl Devices {
     pub fn bus_source(&mut self, task: u8, bs: u8, cycle: u64) -> u16 {
         match task {
             T_KSEC | T_KWD => self.disk.bus_source(bs, cycle),
-            T_ETHER if bs == 4 => self.ether.input_data(cycle),
+            _ if bs == 4 => self.ether_for(task).map_or(0xffff, |e| e.input_data(cycle)),
             _ => 0xffff,
         }
     }
@@ -180,7 +227,11 @@ impl Devices {
         match task {
             T_ORBIT => self.orbit.f1(f1, cycle),
             T_KSEC | T_KWD => self.disk.f1(task, f1, bus, cycle),
-            T_ETHER => self.ether.f1(f1, bus, cycle),
+            _ if self.ether_for(task).is_some() => {
+                if let Some(e) = self.ether_for(task) {
+                    e.f1(f1, bus, cycle);
+                }
+            }
             _ => {
                 if f1 == 3 {
                     self.display.block(task);
@@ -193,7 +244,7 @@ impl Devices {
         match task {
             T_ORBIT => self.orbit.f2(f2, bus, cycle),
             T_KSEC | T_KWD => self.disk.f2(task, f2, bus, cycle),
-            T_ETHER => self.ether.f2(f2, bus, cycle),
+            _ if self.ether_for(task).is_some() => self.ether_for(task).map_or(0, |e| e.f2(f2, bus, cycle)),
             T_TRIDENT_WR | T_TRIDENT_RD => self.trident.f2(task, f2, bus, cycle),
             _ => self.display.f2(task, f2, bus),
         }
@@ -202,6 +253,9 @@ impl Devices {
     /// STARTF (SIO): returns true when the command asks for a boot.
     pub fn startf(&mut self, bus: u16, cycle: u64) -> bool {
         self.ether.startf(bus, cycle);
+        for e in &mut self.extra_ethers {
+            e.startf(bus, cycle);
+        }
         self.orbit.startf(bus, cycle);
         self.trident.startf(bus, cycle);
         bus & 0x8000 != 0 && self.ether.present()
@@ -294,5 +348,37 @@ mod tests {
         }
         d.io_write(0o177700, 1, 100 + bit * 9);
         assert_eq!(d.eia.decoded_for_test((100 + bit * 11) * CYCLE_NS), b"U");
+    }
+
+    /// The gateway's extra Ethernet boards used to be missing: their tasks
+    /// never woke and SIO's extra command bits went nowhere.
+    #[test]
+    fn extra_ethernet_boards_answer_their_own_sio_bits_on_tasks_2_and_3() {
+        let mut cfg = Config::default();
+        cfg.options.insert("alto.extra_ethernets".into(), "2".into());
+        let mut d = Devices::new(&cfg).unwrap();
+        assert_eq!(d.extra_ethers.len(), 2);
+        d.startf(0o10, 0); // second board: input
+        assert_eq!(d.wakeups() & 0b1100, 0b0100, "task 2 wakes");
+        assert_eq!(d.ether.wakeups(), 0, "the standard board ignores it");
+        assert_eq!(d.f2(2, 0o12, 0, 0), 2 << 2, "ERBFCT branches on its IOCMD");
+        d.startf(0o20, 0); // third board: output
+        assert_ne!(d.wakeups() & 0b1000, 0, "task 3 wakes");
+        assert_eq!(d.f2(3, 0o12, 0, 0), 1 << 2);
+        d.startf(0o14, 0); // second board: reset
+        assert_eq!(d.f2(2, 0o12, 0, 0), 3 << 2);
+        d.startf(2, 0);
+        assert_eq!(d.ether.wakeups(), 1 << T_ETHER, "the standard board's bits");
+    }
+
+    #[test]
+    fn the_third_ethernet_board_and_a_trident_cannot_share_task_3() {
+        let mut cfg = Config::default();
+        cfg.options.insert("alto.extra_ethernets".into(), "2".into());
+        cfg.options.insert("alto.trident0".into(), String::new());
+        let e = Devices::new(&cfg).err().expect("refused");
+        assert!(e.to_string().contains("task 3"), "{e}");
+        cfg.options.insert("alto.extra_ethernets".into(), "1".into());
+        assert!(Devices::new(&cfg).is_ok());
     }
 }

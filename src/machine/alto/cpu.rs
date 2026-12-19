@@ -12,7 +12,7 @@
 //! instruction after a TASK still executes in the old task.
 
 use super::display::T_MRT;
-use super::io::{Devices, T_ETHER, T_ORBIT};
+use super::io::{Devices, T_ORBIT};
 use super::rom::Micro;
 use super::trident::{T_TRIDENT_RD, T_TRIDENT_WR};
 use super::SystemType;
@@ -287,8 +287,8 @@ impl Cpu {
         if self.mem_stall(&mi) {
             return;
         }
-        if task == T_ETHER {
-            self.dev.ether.executing();
+        if let Some(e) = self.dev.ether_for(task) {
+            e.executing();
         }
         self.trace[self.trace_pos] = (task, self.mir_addr.0, self.mir_addr.1);
         self.trace_pos = (self.trace_pos + 1) & 63;
@@ -328,7 +328,14 @@ impl Cpu {
                         let sb = self.srb[task as usize] as usize;
                         bus &= if mi.rsel == 0 { self.m } else { self.s[sb][mi.rsel as usize] };
                     }
-                    // BS 4 (S_ M): the bus is undefined; leave it ones.
+                    // BS 4 (S_ M): the bus is undefined (ones), but an
+                    // extra Ethernet board on this task drives its input
+                    // data (EIDFCT) as on the standard board's task.
+                    if mi.bs == 4 && task != EMULATOR {
+                        if let Some(e) = self.dev.ether_for(task) {
+                            bus &= e.input_data(self.cycle);
+                        }
+                    }
                 }
                 3 | 4 => bus &= self.dev.bus_source(task, mi.bs, self.cycle),
                 5 => {
@@ -366,9 +373,9 @@ impl Cpu {
             // RSNF: the Ethernet interface drives its host address.
             bus &= 0xff00 | self.dev.host_address() as u16;
         }
-        if task == T_ETHER && matches!(mi.f1, 0o13 | 0o14) {
+        if let Some(e) = self.dev.ether_for(task).filter(|_| matches!(mi.f1, 0o13 | 0o14)) {
             // EILFCT and EPFCT drive the bus.
-            bus &= self.dev.ether.f1_bus(mi.f1);
+            bus &= e.f1_bus(mi.f1);
         } else if task == T_ORBIT && matches!(mi.f1, 0o14..=0o17) {
             bus &= self.dev.orbit.f1_bus(mi.f1);
         }

@@ -1018,6 +1018,54 @@ impl Settings {
         });
     }
 
+    /// The Alto gateway's extra Ethernet boards and the adapter each one's
+    /// wire goes to.
+    fn extra_ethernets(&mut self, ui: &mut egui::Ui) {
+        widgets::card(ui, "Extra Ethernet boards", |ui| {
+            let mut n = self.edit.option("alto.extra_ethernets").unwrap_or("0").to_string();
+            widgets::form(ui, "extra-ether", |ui| {
+                widgets::row(ui, "Boards", |ui| {
+                    egui::ComboBox::from_id_salt("extra-ether-count").selected_text(n.clone()).show_ui(ui, |ui| {
+                        for k in ["0", "1", "2"] {
+                            ui.selectable_value(&mut n, k.to_string(), k);
+                        }
+                    });
+                });
+                let boards = n.parse::<u8>().unwrap_or(0).min(2);
+                let adapters = self.adapters.get_or_insert_with(crate::host::net::pcap::devices);
+                for task in (2..).take(boards as usize) {
+                    let key = format!("alto.ether{task}.adapter");
+                    let mut chosen = self.edit.option(&key).unwrap_or("").to_string();
+                    widgets::row(ui, &format!("Board on task {task}"), |ui| match adapters {
+                        Ok(list) => {
+                            let shown = if chosen.is_empty() { "Not attached".to_string() } else { list.iter().find(|d| d.name == chosen).map_or(format!("{chosen} (not found)"), |d| d.label()) };
+                            egui::ComboBox::from_id_salt(("extra-ether-adapter", task)).width(320.0).selected_text(shown).show_ui(ui, |ui| {
+                                ui.selectable_value(&mut chosen, String::new(), "Not attached");
+                                for d in list.iter() {
+                                    ui.selectable_value(&mut chosen, d.name.clone(), d.label());
+                                }
+                            });
+                        }
+                        Err(_) => {
+                            ui.add(widgets::text_edit(&mut chosen));
+                        }
+                    });
+                    if chosen.is_empty() {
+                        self.edit.options.remove(&key);
+                    } else {
+                        self.edit.options.insert(key, chosen);
+                    }
+                }
+            });
+            if n == "0" {
+                self.edit.options.remove("alto.extra_ethernets");
+            } else {
+                self.edit.options.insert("alto.extra_ethernets".into(), n);
+            }
+            widgets::hint(ui, "For the Alto gateway: its microcode runs the extra boards on tasks 2 and 3. Task 3 is the Trident controller's, so two boards cannot go with Trident drives.");
+        });
+    }
+
     /// The adapter choice for the pcap attachment.
     fn pcap_adapter(&mut self, ui: &mut egui::Ui) {
         let adapters = self.adapters.get_or_insert_with(crate::host::net::pcap::devices);
@@ -1083,6 +1131,9 @@ impl Settings {
         });
         if self.edit.net_interface == NetInterface::Local {
             self.local_services(ui);
+        }
+        if self.edit.model == Model::Alto {
+            self.extra_ethernets(ui);
         }
         let d = self.edit.model == Model::Dandelion;
         let ports = self.edit.model.serial_ports();

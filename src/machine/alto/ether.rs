@@ -11,6 +11,14 @@
 //!   EISFCT (16) start input.
 //! - BS 4 EIDFCT: the next input word.
 //!
+//! Up to two extra boards (the Alto gateway's, HM appendix D's second and
+//! third Ethernet control blocks) are the same interface on another task:
+//! the gateway's ExtraEther.mu runs them on tasks 2 and 3, and its driver
+//! (AltoEthernetDefs.mesa) commands them with SIO bits 12-13 and 10-11
+//! (input 10B and output 4B; input 40B and output 20B) where the standard
+//! board takes 14-15.  Each has its own wire: a host Ethernet adapter, or
+//! nothing.
+//!
 //! Every frame on the simulated wire reaches the receiver while it is
 //! listening, with one extra word for the CRC; the microcode filters by
 //! destination as on the real machine.  The other end of the wire is the
@@ -40,8 +48,49 @@ enum Rx {
     Done,
 }
 
+/// Which board: the task it wakes and where its SIO command bits sit.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Board {
+    Standard,
+    Second,
+    Third,
+}
+
+impl Board {
+    pub fn task(self) -> u8 {
+        match self {
+            Board::Standard => super::io::T_ETHER,
+            Board::Second => 2,
+            Board::Third => 3,
+        }
+    }
+
+    /// The SIO command for this board (1 output, 2 input, 3 reset), if
+    /// `bus` is one and nothing else.
+    fn command(self, bus: u16) -> Option<u16> {
+        let shift = match self {
+            Board::Standard => 0,
+            Board::Second => 2,
+            Board::Third => 4,
+        };
+        let cmd = (bus >> shift) & 3;
+        (cmd != 0 && bus == cmd << shift).then_some(cmd)
+    }
+}
+
+/// The far end of an extra board's wire with no adapter: nothing.
+pub struct SilentWire;
+
+impl Ether3Node for SilentWire {
+    fn receive(&mut self, _frame: &[u16], _now_ns: u64) {}
+    fn poll(&mut self, _now_ns: u64) -> Option<crate::machine::dolphin::ether3::Frame> {
+        None
+    }
+}
+
 pub struct Ether {
     pub host: u8,
+    pub board: Board,
     node: Box<dyn Ether3Node>,
     node_next: u64,
     now: u64,
@@ -79,9 +128,25 @@ impl Ether {
         Ether::with_node(host, crate::machine::dolphin::ether3::node_for(cfg, dir))
     }
 
+    /// An extra board: its wire goes to the host adapter `adapter` names,
+    /// or nowhere.
+    pub fn extra(board: Board, cfg: &Config, adapter: Option<&str>) -> std::io::Result<Ether> {
+        let host = crate::machine::dolphin::ether3::machine_host(cfg);
+        let node: Box<dyn Ether3Node> = match adapter {
+            Some(name) => Box::new(crate::host::net::ether3::HostEther3::open(name, host).map_err(|e| {
+                std::io::Error::other(format!("Ethernet board {}: cannot open network adapter {name}: {e}", board.task()))
+            })?),
+            None => Box::new(SilentWire),
+        };
+        let mut e = Ether::with_node(host, node);
+        e.board = board;
+        Ok(e)
+    }
+
     pub fn with_node(host: u8, node: Box<dyn Ether3Node>) -> Ether {
         let mut e = Ether {
             host,
+            board: Board::Standard,
             node_next: node.next_event(),
             node,
             now: 0,
@@ -178,7 +243,7 @@ impl Ether {
     }
 
     pub fn wakeups(&self) -> u16 {
-        (self.wake as u16) << super::io::T_ETHER
+        (self.wake as u16) << self.board.task()
     }
 
     /// A frame from the other end of the wire.
@@ -345,17 +410,16 @@ impl Ether {
         }
     }
 
-    /// STARTF from the emulator (SIO): the Ethernet's device codes are 1-3,
-    /// which set IOCMD (bus bits 14-15) and wake the Ether task.  Any other
+    /// STARTF from the emulator (SIO): the standard board's device codes
+    /// are 1-3 (bus bits 14-15), the extra boards' the same two bits
+    /// further left; one sets IOCMD and wakes the board's task.  Any other
     /// value (0, a soft boot, another device's code) leaves it alone.
     pub fn startf(&mut self, bus: u16, _cycle: u64) {
-        if !(1..=3).contains(&bus) {
-            return;
-        }
+        let Some(cmd) = self.board.command(bus) else { return };
         if self.log {
             eprintln!("alto ether {}: SIO {:o}", self.now, bus);
         }
-        self.io_cmd = bus & 3;
+        self.io_cmd = cmd;
         self.wake = true;
     }
 
