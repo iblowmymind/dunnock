@@ -111,7 +111,7 @@ pub(super) fn show(ui: &mut egui::Ui, model: Model) {
                         }
                         if let Some(command) = entry.command {
                             if command.starts_with("python3 parc-mirror.py") {
-                                widgets::hint(ui, "Run from the scripts folder.");
+                                widgets::hint(ui, MIRROR_FOLDER);
                             }
                             widgets::command(ui, command);
                         }
@@ -121,34 +121,30 @@ pub(super) fn show(ui: &mut egui::Ui, model: Model) {
     }
 }
 
+/// Where parc-mirror.py runs from: Drongo's scripts, in the source folder.
+const MIRROR_FOLDER: &str = "Run from crates/drongo/scripts in the Dunnock source folder.";
+
 fn network_setup(ui: &mut egui::Ui, preset: &presets::Preset, extra_trees: &str) {
-    if let Some(mut command) = preset.mirror_command() {
+    if let Some(mut command) = presets::mirror_command(preset) {
         if !extra_trees.is_empty() {
             command.push(' ');
             command.push_str(extra_trees);
         }
-        widgets::hint(ui, "Run from the scripts folder.");
+        widgets::hint(ui, MIRROR_FOLDER);
         widgets::command(ui, &command);
     }
-    let files = preset.own_media().collect::<Vec<_>>();
+    let files = presets::own_media(preset).collect::<Vec<_>>();
     if !files.is_empty() {
-        widgets::hint(
-            ui,
-            &format!("Supply {} in the Boot volume.", files.join(", ")),
-        );
+        widgets::hint(ui, &format!("Supply {} in the prefix's boot folder.", files.join(", ")));
     }
     widgets::hint(ui, &format!(
-        "In Connectivity → Local network services, select {} under Network boot presets. \
-         Expand the same preset under Pup File server and click Add missing rows. Choose each folder and check On.",
-        preset.label
+        "In Connectivity → Open Services Executive, type Boot Service, then Add Boot Preset {}. \
+         Then, in File Service, Add Host File Drawer for each volume below: the volume, the file drawer, and its folder.",
+        preset.id
     ));
     ui.collapsing("Required volumes", |ui| {
-        for (server, volume, folder) in preset.volume_folders() {
-            ui.add(
-                egui::Label::new(format!("{server} / {volume} → {folder}"))
-                    .wrap()
-                    .selectable(true),
-            );
+        for (server, volume, folder) in presets::volume_folders(preset) {
+            ui.add(egui::Label::new(format!("{server} / {volume} → {folder}")).wrap().selectable(true));
         }
     });
 }

@@ -57,7 +57,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 .command("python3 parc-mirror.py -o archive --shallow --match 'Mesa5.bfs!*' indigo/basicdisks"),
             release(
                 "Mesa 6.0 • Compiler 6.1",
-                "Boot MesaProg.BFS. Share a source folder as SRC over Pup FTP. Enter ftp Dunnock retrieve \
+                "Boot MesaProg.BFS. Serve a source folder as host file drawer Dunnock / SRC. Enter ftp Dunnock retrieve \
                 <SRC>Hello.mesa then compiler hello. Check type compiler.log. Program execution remains \
                 unverified.",
             )
@@ -124,7 +124,7 @@ pub(super) const CATEGORIES: &[Category] = &[
     },
     Category {
         title: "Network boot and diagnostics",
-        setup: "Enable Pup boot and choose NetExec under Alternate boot.",
+        setup: "Set Ethernet to Local network services and choose NetExec under Alternate boot.",
         releases: &[
             release(
                 "BCPL Net Executive/13",
@@ -176,8 +176,8 @@ pub(super) const CATEGORIES: &[Category] = &[
                 .command("dunnock --type alto --hd IFS.BFS --set alto.trident0=ifs-t80.dk"),
             release(
                 "Alto Gateway • Mesa 6.1",
-                "On a MesaProg.BFS copy leave 1000 pages free. Share Gateway.image as a file on Pup FTP \
-                volume GW. Enter ftp Dunnock retrieve <GW>Gateway.image then Gateway. Verified to the Tajo \
+                "On a MesaProg.BFS copy leave 1000 pages free. Serve a folder holding Gateway.image as \
+                host file drawer Dunnock / GW. Enter ftp Dunnock retrieve <GW>Gateway.image then Gateway. Verified to the Tajo \
                 window.",
             )
                 .media(&[("Gateway image", "https://xeroxparcarchive.computerhistory.org/ibis/altogateway/fixed/Gateway.image!1")]),

@@ -151,8 +151,8 @@ pub enum NetInterface {
     None,
     /// A Dodo NetHub server (`Config::nethub_host`, `Config::nethub_port`).
     NetHub,
-    /// The emulator's own network services (`crate::localnet`), the ones
-    /// this machine has turned on in its `[localnet]` section.
+    /// The network of the Drongo server on the machine's services prefix
+    /// (`crate::localnet`, `localnet.prefix`).
     Local,
     /// A host Ethernet adapter through libpcap or Npcap
     /// (`Config::pcap_device`).
@@ -896,8 +896,8 @@ impl Config {
         boots.iter().find(|b| b.key == key).or(boots.first()).map(|b| b.label)
     }
 
-    /// The options that set up the machine's Ethernet: the local network
-    /// services (`localnet.*`) and the boot server folders (`*.boot_dir`).
+    /// The options that set up the machine's Ethernet: the services
+    /// prefix (`localnet.*`) and the startup file folders (`*.boot_dir`).
     fn network_options(&self) -> impl Iterator<Item = (&String, &String)> {
         self.options.iter().filter(|(k, _)| live_option(k) == Some(LiveOption::Network))
     }

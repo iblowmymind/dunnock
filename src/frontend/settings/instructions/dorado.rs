@@ -5,7 +5,7 @@ use super::{release, Category};
 pub(super) const CATEGORIES: &[Category] = &[
     Category {
         title: "Alto OS and Mesa",
-        setup: "Enable Pup boot. Set Alternate boot to Normal and Partition key to None.",
+        setup: "Set Ethernet to Local network services. Set Alternate boot to Normal and Partition key to None.",
         releases: &[
             release(
                 "Alto OS 20/16 • Mesa 6",
@@ -24,13 +24,13 @@ pub(super) const CATEGORIES: &[Category] = &[
     },
     Category {
         title: "Cedar",
-        setup: "Select 4 MW, DispY + DispM, Large format and a blank Alto/Pilot T-300. Enable Pup boot. \
+        setup: "Select 4 MW, DispY + DispM, Large format and a blank Alto/Pilot T-300. Set Ethernet to Local network services. \
                 Choose NetExec (Backspace + quote), Partition key None.",
         releases: &[
             release(
                 "6.1 • BasicCedar and Iago",
-                "Enable Pup FTP. Point Ivy / CedarUser at a writable empty folder. Enable Grapevine and \
-                add CedarUser.pa with your password.\nStart and enter NetCedar, then Cedar. Wait through \
+                "Serve a writable empty folder as host file drawer Ivy / CedarUser, and add the user \
+                CedarUser.pa with your password, in the Services Executive.\nStart and enter NetCedar, then Cedar. Wait through \
                 MP 812. Log in, answer N for automatic initialization and enter Iago.\nEnter set p before \
                 each mapping — Cedar Cyan Cyan, User Ivy Ivy, Fonts $ Cyan. Check list p. Enter create u, \
                 accept 0 Alto partitions, answer N twice and accept 32000 VM pages. Y erases RD0.\n\
@@ -66,8 +66,8 @@ pub(super) const CATEGORIES: &[Category] = &[
     },
     Category {
         title: "Interlisp-D",
-        setup: "Select 4 MW, Large format and a blank Alto/Pilot T-300 (or T-80). Enable Pup boot and \
-                Pup FTP. Set Alternate boot to NetExec and Partition key to None.\n\
+        setup: "Select 4 MW, Large format and a blank Alto/Pilot T-300 (or T-80). Set Ethernet to Local network services. \
+                Set Alternate boot to NetExec and Partition key to None.\n\
                 At BCPL Net Executive enter NewOs.boot. Answer Y to install, Y to the long dialog, Y to \
                 ERASE, Y to both disks, Y to 406 cylinders and Y to 14 sectors, then OK, a disk name and \
                 N for password. Enter Dunnock as host and Alto as directory (served from _CD8_ / alto). \
@@ -159,7 +159,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 .command("lisp {ERIS}<Lisp>Koto>Basics>LISP.SYSOUT"),
             release(
                 "Lyric • Xerox Lisp",
-                "Also share archive/phylum/Lisp as phylum / Lisp under Pup File server. Use a 20000D \
+                "Also serve archive/phylum/Lisp as host file drawer phylum / Lisp. Use a 20000D \
                 LISP.VIRTUALMEM for big sysouts (15002D fits LISP.SYSOUT!1).\n\
                 FTP PHYLUM Dir/c <Lisp>Lyric>Basics> Ret/c Lisp.run Lisp.syms DoradoLispMC.eb AltoD1MC.eb",
             )
@@ -177,8 +177,8 @@ pub(super) const CATEGORIES: &[Category] = &[
     },
     Category {
         title: "Smalltalk",
-        setup: "Enable Pup boot. Put your DSemu Ethernet image in the Boot folder as SmalltalkDorado.eb \
-                (Pup 3111). Set Alternate boot to Smalltalk.",
+        setup: "Set Ethernet to Local network services. Put your DSemu Ethernet image in the prefix's boot folder as SmalltalkDorado.eb \
+                and add Key: Dorado Microcode 3111 SmalltalkDorado.eb to its BootService.profile. Set Alternate boot to Smalltalk.",
         releases: &[
             release(
                 "76 • XM",
@@ -199,7 +199,7 @@ pub(super) const CATEGORIES: &[Category] = &[
     },
     Category {
         title: "NetExec and diagnostics",
-        setup: "Enable Pup boot.",
+        setup: "Set Ethernet to Local network services.",
         releases: &[
             release(
                 "BCPL and Mesa Net Executive",

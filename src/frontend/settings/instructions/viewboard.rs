@@ -14,8 +14,8 @@ pub(super) const $name: &[Category] = &[Category {
     releases: &[
         release(
             "XGV-PC 3.2, local network",
-            "Put InstallerNSBounty.boot in your boot files folder, set Ethernet to Local network services \
-            with the XNS boot server and this preset, and boot from Ethernet. Log on; with no file \
+            "Put InstallerNSBounty.boot in the prefix's boot folder, set Ethernet to Local network services, \
+            add this preset in the Services Executive, and boot from Ethernet. Log on; with no file \
             service the Installer opens COMMAND MODE (from a menu, type 911 and Special Logon \
             iaccepttherisk). You must then read the partition and install scripts from the network \
             installation scripts floppy and adapt them with Floppy Open and Close commands before/after \

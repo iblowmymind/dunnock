@@ -132,14 +132,6 @@ impl Library {
                 found.push(Profile { id, config });
             }
         }
-        // Pup servers set up before the local network services move to them.
-        for p in &mut found {
-            if crate::localnet::migrate(&mut p.config) {
-                if let Err(e) = p.save() {
-                    lib.warnings.push(format!("{}: {e}", p.id));
-                }
-            }
-        }
         // The saved order first, then the rest by name.
         found.sort_by(|a, b| {
             let pos = |p: &Profile| order.iter().position(|o| *o == p.id).unwrap_or(usize::MAX);

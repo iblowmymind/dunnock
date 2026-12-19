@@ -578,25 +578,3 @@ const NS: u16 = 0o3000;
 /// emulated network's clock runs this far behind the host's, keeping the
 /// month, day and time of day.
 const PERIOD_SHIFT_SECS: u64 = 14_610 * 86_400;
-
-/// A machine's own File server folders from before the shared local
-/// services (`<prefix>.file_share.<n>.name` and `.dir`, or the single
-/// `<prefix>.file_server_dir`), for moving them to the shared ones.
-pub fn legacy_share_rows(opts: &std::collections::BTreeMap<String, String>, prefix: &str) -> Vec<(String, String)> {
-    let mut rows = Vec::new();
-    for n in 1.. {
-        let name = opts.get(&format!("{prefix}.file_share.{n}.name"));
-        let dir = opts.get(&format!("{prefix}.file_share.{n}.dir"));
-        if name.is_none() && dir.is_none() {
-            break;
-        }
-        rows.push((name.cloned().unwrap_or_default(), dir.cloned().unwrap_or_default()));
-    }
-    if rows.is_empty() {
-        if let Some(d) = opts.get(&format!("{prefix}.file_server_dir")).filter(|d| !d.trim().is_empty()) {
-            rows.push((crate::localnet::store::Share::default_name(std::path::Path::new(d.trim())), d.clone()));
-        }
-    }
-    rows.retain(|(_, d)| !d.trim().is_empty());
-    rows
-}

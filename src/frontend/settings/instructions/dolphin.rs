@@ -5,7 +5,7 @@ use super::{release, Category};
 pub(super) const CATEGORIES: &[Category] = &[
     Category {
         title: "Alto OS and Mesa",
-        setup: "Enable Pup boot. Make the unpacked pack into a disk with Storage → Convert Alto Pack → \
+        setup: "Set Ethernet to Local network services. Make the unpacked pack into a disk with Storage → Convert Alto Pack → \
                 SA4000 for Dolphin, choose that disk in Storage and set Alternate boot to Normal.",
         releases: &[
             release(
@@ -19,7 +19,7 @@ pub(super) const CATEGORIES: &[Category] = &[
     },
     Category {
         title: "Pilot, Tajo and CoPilot",
-        setup: "Use a blank 29 MB SA4000 with Pup boot and Pup FTP enabled. Allow about 40 emulated \
+        setup: "Use a blank 29 MB SA4000 on Local network services. Allow about 40 emulated \
                 seconds at MP 0048 for Ethernet fallback.",
         releases: &[
             release(
@@ -32,7 +32,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 CoPilot. Use Germ with D0.germ on both, Initial with InitialPilotD0.eb on RD0 and Pilot \
                 with PilotD0.eb on both. For physical volume prompts use Y for Tajo and N for \
                 CoPilot.\nSet P to Tajo and confirm all four prompts. Boot CoPilot with empty switches. \
-                After Tajo appears, restart with pilot-disk. For time service, keep Pup boot on or enable Pup FTP with a shared folder. Use Exec \
+                After Tajo appears, restart with pilot-disk. Keep Ethernet on Local network services for the time service. Use Exec \
                 Ops → CoPilot → GO to switch. Enter P and Return in Debug.log to return.",
             )
                 .network("1100-klamath"),
@@ -40,7 +40,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 "Calaveras 11.1 • December 1984",
                 "Follow the September installation on a new disk. At the Tajo Fetch prompt substitute \
                 <portola>Calaveras>TajoD0.boot (2166 pages). After Set P, Boot Tajo with empty switches. \
-                Cold boot with pilot-disk and Pup boot enabled. Switching to September CoPilot is \
+                Cold boot with pilot-disk on Local network services. Switching to September CoPilot is \
                 untested.",
             )
                 .network("1100-klamath")
@@ -90,8 +90,8 @@ pub(super) const CATEGORIES: &[Category] = &[
     },
     Category {
         title: "Interlisp-D",
-        setup: "Select four 128K boards, Large format and a blank 29 MB SA4000. Enable Pup boot and \
-                Pup FTP, and share archive/eris/Lisp as eris / Lisp. Set Alternate boot to Alto \
+        setup: "Select four 128K boards, Large format and a blank 29 MB SA4000. Set Ethernet to Local network services, \
+                and serve archive/eris/Lisp as host file drawer eris / Lisp. Set Alternate boot to Alto \
                 Ethernet.\n\
                 At BCPL Net Executive enter NewOs.boot. Answer Y to install, Y to the long dialog, Y to \
                 ERASE, N to both disks (single 11,368-page Alto partition), Y to 406 cylinders and Y to \
@@ -214,7 +214,7 @@ pub(super) const CATEGORIES: &[Category] = &[
     },
     Category {
         title: "Cedar",
-        setup: "Enable Pup boot and choose alto-ether (BS).",
+        setup: "Set Ethernet to Local network services and choose alto-ether (BS).",
         releases: &[
             release(
                 "5.2 • Murray",
@@ -231,7 +231,7 @@ pub(super) const CATEGORIES: &[Category] = &[
     },
     Category {
         title: "NetExec and diagnostics",
-        setup: "Enable Pup boot and choose alto-ether (BS).",
+        setup: "Set Ethernet to Local network services and choose alto-ether (BS).",
         releases: &[
             release(
                 "BCPL and Mesa Net Executive",

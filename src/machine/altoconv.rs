@@ -62,12 +62,12 @@ fn initial_alto_d0(machines: &[Config]) -> Result<Vec<u8>, String> {
     let mut last = None;
     for cfg in machines {
         let as_dolphin = Config { model: Model::Dolphin, ..cfg.clone() };
-        match crate::localnet::presets::startup_file(&as_dolphin, "InitialAltoD0.eb") {
+        match crate::localnet::startup::startup_file(&as_dolphin, "InitialAltoD0.eb") {
             Ok(path) => return std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display())),
             Err(e) => last = Some(e.to_string()),
         }
     }
-    let fallback = || crate::localnet::presets::startup_file(&Config { model: Model::Dolphin, ..Config::default() }, "InitialAltoD0.eb").err().map(|e| e.to_string());
+    let fallback = || crate::localnet::startup::startup_file(&Config { model: Model::Dolphin, ..Config::default() }, "InitialAltoD0.eb").err().map(|e| e.to_string());
     Err(last.or_else(fallback).unwrap_or_else(|| "InitialAltoD0.eb not found".into()))
 }
 

@@ -25,7 +25,7 @@ With no arguments, the machine manager is opened.
   --floppy PATH        floppy image (.imd or .dmk)
   --memory KW          memory in kilowords (128..768..1792 for 8010)
   --host-id ID         Ethernet host address, e.g. 00:00:aa:01:23:45
-  --net SPEC           none | nethub:HOST:PORT | local (see --set localnet.KEY=VALUE) |
+  --net SPEC           none | nethub:HOST:PORT | local (Drongo; --set localnet.prefix=DIR) |
                        pcap:ADAPTER (a host Ethernet adapter through libpcap or Npcap)
   --list-adapters      list the host Ethernet adapters for --net pcap: and exit
   --tod TIME           host | OFFSET (y mo d h m s with +/-) |

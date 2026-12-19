@@ -143,7 +143,7 @@ impl Dorado {
 
     pub fn new(cfg: &Config) -> io::Result<Dorado> {
         let load = |n: &str| -> io::Result<mb::Mb> {
-            let p = crate::localnet::presets::startup_file(cfg, n)?;
+            let p = crate::localnet::startup::startup_file(cfg, n)?;
             mb::parse(&read(&p)?).map_err(|e| bad(&p, e))
         };
         // dorado.boot_keys: keys held down at power-on ("M", "S", ...;
