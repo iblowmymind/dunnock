@@ -258,6 +258,17 @@ impl Link {
         }
     }
 
+    /// A note for the user on a console link, on a line of its own, as a
+    /// modem would print one; other links carry only the guest's bytes.
+    pub fn note(&mut self, text: &str) {
+        if let Link::Console(p) = self {
+            let mut out = p.to_host.lock().unwrap();
+            if out.len() < 1 << 20 {
+                out.extend_from_slice(format!("\r\n[{text}]\r\n").as_bytes());
+            }
+        }
+    }
+
     /// Whether a peer is attached (a TCP client connected; files and
     /// printers always are): the modem inputs a serial port would see.
     pub fn connected(&mut self) -> bool {

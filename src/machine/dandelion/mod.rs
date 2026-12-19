@@ -15,6 +15,7 @@ pub mod format;
 pub mod iopdev;
 pub mod lsep;
 pub mod memory;
+pub mod acu;
 pub mod rs232;
 pub mod trident;
 
@@ -554,8 +555,9 @@ impl Machine for Dandelion {
 
     fn status(&self) -> String {
         let printer = self.dev.lsep.describe().map(|s| format!("  laser printer {s}")).unwrap_or_default();
+        let call = self.dev.rs232.as_ref().and_then(|o| o.describe()).map(|s| format!("  RS366 {s}")).unwrap_or_default();
         format!(
-            "8010  MP {}  CP {}M uinstr  IOP pc {:04x}{printer}",
+            "8010  MP {}  CP {}M uinstr  IOP pc {:04x}{printer}{call}",
             self.mp_code().map(|v| format!("{v:04}")).unwrap_or_else(|| "----".into()),
             self.cp.instructions / 1_000_000,
             self.iop.pc()

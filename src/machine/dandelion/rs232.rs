@@ -16,10 +16,12 @@
 //! | 10  | digit present        | data line occupied      |
 //! | 0F  | the digit to dial    | PND, COS, ACR, PWI      |
 //!
-//! No automatic calling unit is attached: dialing gets no answer, and power
-//! indication (PWI) reads off.  Data set ready follows the host link (a TCP
-//! client connected; files and printers always are).
+//! Call request and digit present are active low (Domino inverts them).
+//! An automatic calling unit that answers every call drives the low status
+//! bits (see `acu`).  Data set ready follows the host link (a TCP client
+//! connected; files and printers always are).
 
+use super::acu::{Acu, Event};
 use crate::host::serial::Link;
 use crate::machine::daybreak::chips::i8274::{I8274, TX_CHAR_NS};
 
@@ -33,13 +35,14 @@ pub struct Rs232Option {
     pub link: Link,
     /// The RS366 register as last written.
     rs366: u8,
+    acu: Acu,
     /// When the line next moves a character between the SIO and the host.
     next_ns: u64,
 }
 
 impl Rs232Option {
     pub fn new(link: Link) -> Rs232Option {
-        Rs232Option { sio: I8274::z80_sio(), link, rs366: 0, next_ns: 0 }
+        Rs232Option { sio: I8274::z80_sio(), link, rs366: 0, acu: Acu::Idle, next_ns: 0 }
     }
 
     /// The SIO's registers in the 8274 model's port numbering.
@@ -55,7 +58,7 @@ impl Rs232Option {
     /// Ports 98-9C; `time_up` is the Options card's 8253 counter 2.
     pub fn read(&mut self, port: u8, time_up: bool) -> u8 {
         if port == 0x9c {
-            return if time_up { TIME_UP } else { 0 } | if self.link.connected() { DATA_SET_READY } else { 0 };
+            return if time_up { TIME_UP } else { 0 } | if self.link.connected() { DATA_SET_READY } else { 0 } | self.acu.status();
         }
         self.sio.read(Self::sio_port(port))
     }
@@ -63,8 +66,30 @@ impl Rs232Option {
     pub fn write(&mut self, port: u8, v: u8) {
         if port == 0x9c {
             self.rs366 = v;
+            let event = self.acu.write(v);
+            self.tell(event);
         } else {
             self.sio.write(Self::sio_port(port), v);
+        }
+    }
+
+    /// Show a call that went through on the port's console.
+    fn tell(&mut self, event: Event) {
+        match event {
+            Event::None => {}
+            Event::Connected => {
+                let number = self.acu.number().unwrap_or_default();
+                self.link.note(&format!("Dialled {number}"));
+            }
+        }
+    }
+
+    /// The call on the dialler, for the machine status.
+    pub fn describe(&self) -> Option<String> {
+        match &self.acu {
+            Acu::Idle => None,
+            Acu::Dialling { number, .. } => Some(format!("dialling {number}")),
+            Acu::Connected { number } => Some(format!("called {number}")),
         }
     }
 
@@ -81,6 +106,8 @@ impl Rs232Option {
         let char_ns = char_ns.unwrap_or(TX_CHAR_NS).max(1);
         self.sio.set_char_time(char_ns);
         self.sio.tick(now);
+        let event = self.acu.poll(now);
+        self.tell(event);
         if now < self.next_ns {
             return;
         }
@@ -162,5 +189,30 @@ mod tests {
         assert_eq!(o.read(0x9c, true) & TIME_UP, TIME_UP);
         o.link = Link::open("console").unwrap();
         assert_eq!(o.read(0x9c, false) & DATA_SET_READY, DATA_SET_READY);
+    }
+
+    /// The dialler used to be absent (power indication off), so the
+    /// Pilot dialler gave up with "dialer not present".
+    #[test]
+    fn a_number_dialled_on_rs366_shows_on_the_console_and_the_call_goes_through() {
+        let mut o = Rs232Option::new(Link::open("console").unwrap());
+        let pipe = o.link.console().unwrap();
+        // Domino's SetRS366: call request and digit present go out inverted.
+        let set = |o: &mut Rs232Option, call: bool, present: bool, digit: u8| {
+            o.write(0x9c, digit | if call { 0 } else { 0x20 } | if present { 0 } else { 0x10 });
+        };
+        assert_eq!(o.read(0x9c, false) & 0x1f, 0x01, "power on, line free");
+        set(&mut o, true, false, 0);
+        for d in [4, 2, 12] {
+            assert_eq!(o.read(0x9c, false) & 0x08, 0x08, "present next digit");
+            set(&mut o, true, false, d);
+            set(&mut o, true, true, d);
+            set(&mut o, true, false, d);
+        }
+        assert_eq!(o.read(0x9c, false) & 0x1f, 0x15, "call origination status, line occupied");
+        assert_eq!(o.describe().as_deref(), Some("called 42"));
+        assert_eq!(pipe.take_output(), b"\r\n[Dialled 42]\r\n");
+        set(&mut o, false, false, 0);
+        assert_eq!(o.read(0x9c, false) & 0x1f, 0x01, "hung up");
     }
 }
