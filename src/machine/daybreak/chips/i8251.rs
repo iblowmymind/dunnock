@@ -5,8 +5,11 @@
 //! Register semantics follow Doovke: after reset the first control write is
 //! the mode word (always treated as asynchronous, so no sync characters), and
 //! later writes are commands (IR = internal reset back to expecting a mode,
-//! ER = clear overrun).  Status reports DSR always asserted, RxRDY and OE;
-//! parity/framing/break never occur.  An external reset (WriteResetReg bit 3)
+//! ER = clear the error flags).  Status reports DSR always asserted, RxRDY
+//! and OE.  Added: Send Break (SBRK) on the looped-back line is a break at
+//! the receiver, which takes a 00 character with a framing error and shows
+//! break detect while SBRK is held.  No parity error occurs: the receiver
+//! hears characters framed by its own mode word.  An external reset (WriteResetReg bit 3)
 //! is [`I8251::reset`].
 //!
 //! **Loopback.**  The boot-ROM self-test (ROMBoot @ FF81C) writes a byte and
@@ -52,6 +55,7 @@ pub const ST_TXEMPTY: u8 = 0x04;
 pub const ST_PE: u8 = 0x08;
 pub const ST_OE: u8 = 0x10;
 pub const ST_FE: u8 = 0x20;
+/// SYNDET/BRKDET: break detect in asynchronous mode.
 pub const ST_SYNDET: u8 = 0x40;
 pub const ST_DSR: u8 = 0x80;
 
@@ -110,6 +114,7 @@ pub struct I8251 {
     rx_data: u8,
     rx_ready: bool,
     overrun: bool,
+    framing: bool,
     rx_queue: Fifo<RX_QUEUE_CAP>,
     /// Time since the character now on the wire started, in units of
     /// clock/(baud): a character is complete at `clock_hz * bits_per_char`.
@@ -149,6 +154,7 @@ impl I8251 {
             rx_data: 0,
             rx_ready: false,
             overrun: false,
+            framing: false,
             rx_queue: Fifo::new(),
             rx_elapsed: 0,
             tx_hold: None,
@@ -170,6 +176,7 @@ impl I8251 {
         self.expect_mode = true;
         self.rx_ready = false;
         self.overrun = false;
+        self.framing = false;
         self.rx_data = 0;
         self.tx_hold = None;
         self.tx_shift = None;
@@ -214,6 +221,7 @@ impl I8251 {
             self.expect_mode = false;
             return;
         }
+        let was_break = self.sending_break();
         self.command = v;
         if v & 0x40 != 0 {
             self.reset();
@@ -221,6 +229,12 @@ impl I8251 {
         }
         if v & 0x10 != 0 {
             self.overrun = false;
+            self.framing = false;
+        }
+        if self.sending_break() && !was_break {
+            // The line held at space: a 00 character with no stop bit.
+            self.latch_rx(0);
+            self.framing = true;
         }
     }
 
@@ -259,7 +273,18 @@ impl I8251 {
         if self.overrun {
             s |= ST_OE;
         }
+        if self.framing {
+            s |= ST_FE;
+        }
+        if self.sending_break() {
+            s |= ST_SYNDET;
+        }
         s
+    }
+
+    /// SBRK on a line that loops back to the receiver.
+    fn sending_break(&self) -> bool {
+        self.loopback && self.command & 0x08 != 0
     }
 
     fn latch_rx(&mut self, v: u8) {
@@ -516,5 +541,19 @@ mod tests {
         assert_eq!(u.rx_backlog(), 1);
         u.tick(u.char_clocks() as u32);
         assert!(u.rx_ready());
+    }
+
+    /// A break used to pass unseen: framing errors and break detect never
+    /// showed in the status.
+    #[test]
+    fn a_looped_back_break_shows_a_framing_error_and_break_detect_until_error_reset() {
+        let mut u = programmed();
+        u.write(true, 0x15 | 0x08); // SBRK
+        assert_eq!(u.read(true) & (ST_RXRDY | ST_FE | ST_SYNDET), ST_RXRDY | ST_FE | ST_SYNDET);
+        assert_eq!(u.read(false), 0x00);
+        u.write(true, 0x05); // break off
+        assert_eq!(u.read(true) & (ST_FE | ST_SYNDET), ST_FE, "framing error stays");
+        u.write(true, 0x15); // ER
+        assert_eq!(u.read(true) & ST_FE, 0);
     }
 }
