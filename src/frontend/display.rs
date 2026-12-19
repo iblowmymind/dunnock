@@ -1,3 +1,7 @@
+//! How a machine's picture fits its window: the View menu's zoom steps,
+//! the window's size for a scale, the picture's rectangle and filter, and
+//! `WindowSizing`, which keeps a fixed-scale window at its size.
+
 use crate::config::DisplaySettings;
 use eframe::egui::{self, Rect, TextureOptions, Vec2, ViewportCommand};
 

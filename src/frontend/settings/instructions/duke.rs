@@ -1,3 +1,5 @@
+//! Settings ▸ Instructions for the 6085-2: the text of each topic.
+
 use super::{release, Category};
 
 const MEDIA_27_NOVEMBER_MASTERS: (&str, &str) = ("27 November masters", "https://ftp.mirrorservice.org/sites/www.bitsavers.org/bits/Xerox/6085/VP_3.x/vp3.x_masters/20211127.zip");

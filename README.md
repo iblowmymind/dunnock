@@ -84,6 +84,16 @@ Dunnock offers some new and exciting features:
 ## Changelog 
 
 **Unreleased**
+- A disk image is used by one running machine at a time; a second machine is told it is in use
+- If a disk cannot be saved at reset, power-off or quit, the machine stays on and asks first; failures used to go unseen
+- An emulation failure saves the machine's disks before stopping
+- Pausing a machine no longer times out its network connections or cuts a print job in two
+- A NetHub or host adapter that goes away is reconnected when it is back; slow serial peers are no longer disconnected
+- Keys held when a dialog opens or the window loses focus are released in the guest
+- Changes made from a machine's window (floppy, disks, boot) are kept when Settings is applied
+- Each machine has its own scanner glass
+- A long line ending in a tab no longer hangs a `printer` port
+- Floppies saved as IMD never replace another file, and the configuration follows them
 - Storage ▸ Convert Alto Pack makes an Alto pack (.dsk or .bfs) into a Dorado T-300 (partition 19), Dorado T-80 (partition 5) or Dolphin SA4000 disk image, from any machine's menu. It replaces importing an Alto pack chosen as the Dorado's or Dolphin's rigid disk
 
 **v1.2.0 (12/19/2026)**

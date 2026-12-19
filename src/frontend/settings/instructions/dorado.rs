@@ -1,3 +1,5 @@
+//! Settings ▸ Instructions for the 1132: the text of each topic.
+
 use super::{release, Category};
 
 pub(super) const CATEGORIES: &[Category] = &[

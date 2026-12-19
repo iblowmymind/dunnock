@@ -1,3 +1,5 @@
+//! Settings ▸ Instructions for the ViewBoards: the text of each topic.
+
 use super::{release, Category};
 
 const MEDIA_XGV_PC_32: (&str, &str) = ("XGV-PC 3.2", "https://bitsavers.org/bits/Xerox/XSoft/XGV-PC/XGV-PC_3.2.zip");

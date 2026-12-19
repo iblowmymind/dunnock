@@ -1,17 +1,121 @@
 # Extra usage information
 
+## Where things are kept
+
+The manager keeps one folder per machine in its data folder:
+`~/Library/Application Support/dunnock` on macOS, the folder holding
+`dunnock.exe` on Windows, `$XDG_DATA_HOME/dunnock` or
+`~/.local/share/dunnock` elsewhere. `DUNNOCK_DATA_DIR` names another.
+
+```text
+dunnock/
+  gui.cfg              the manager's own preferences
+  machines/
+    my-star/
+      my-star.cfg      the machine's configuration
+      disks/           disks made for it by Settings or New Machine
+```
+
+Paths inside a machine's folder are saved relative to its configuration
+file, so the folder can be moved or copied whole. Disks elsewhere are used
+where they are.
+
 ## Configuration file format
 
-(extend)
+A configuration is a text file of `[section]` headings and `key = value`
+lines; `#` and `;` start comment lines. `dunnock --print-config` prints the
+effective one with every key, which is the easiest reference:
+
+```bash
+dunnock --machine my-star --print-config
+```
+
+The sections are `[machine]` (name, type, memory, host ID), `[disks]`,
+`[network]`, `[serial]`, `[time]`, `[display]`, `[boot]`, `[6085]` (the
+6085's system configuration), and one per machine family for its own
+settings (`[alto]`, `[dorado]`, `[dolphin]`, `[viewboard]`, `[localnet]`).
+Any key can also be set for one run with `--set SECTION.KEY=VALUE`.
+
+A serial port (`[serial] rs232`, `dce`) is one of:
+
+| Value | The port is |
+|---|---|
+| `none` | not connected |
+| `console` | a terminal window, opened when the machine starts |
+| `listen:PORT` | a TCP server on 127.0.0.1, one client at a time |
+| `connect:HOST:PORT` | a TCP client, which dials again if the peer goes away |
+| `file:PATH` | appended to a file |
+| `printer[:PAPER]` | a character printer; the job is printed once the guest has been quiet for five seconds |
+| `4045[:PAPER]` | a Xerox 4045 in Diablo 630 emulation |
 
 ## Command line arguments
 
-(extend)
+`dunnock --help` lists them all. With no arguments the manager opens;
+`--machine NAME` or `-config FILE` names a machine, and `-start` starts it.
 
-### Headless runs and automation
+## Headless runs and automation
 
-(extend, add automation related arguments + stdin commands)
+`--headless` runs a machine without a window, for `--seconds S` of emulated
+time (`0`: until `quit` on standard input, or until standard input closes).
+
+| Option | Effect |
+|---|---|
+| `--screenshot PATH` | write the screen as PNG at the end |
+| `--shot-every S` | also write `PATH.<n>.png` every S emulated seconds |
+| `--type-text TEXT@T` | type TEXT at emulated time T (`\n` is Return) |
+| `--key NAME@T` | press and release a key at time T |
+| `--tty-text TEXT@T` | send TEXT to the maintenance TTY at time T |
+| `--swap PATH@T` | change the floppy at time T |
+| `--print-mp` | log maintenance-panel code changes |
+| `--realtime` | run at the real machine's speed, for network peers that keep wall-clock time |
+
+While a machine runs, with or without a window, commands can be typed on
+standard input. In the window they go to the machine whose window last had
+the focus.
+
+| Command | Effect |
+|---|---|
+| `floppy PATH`, `eject` | change or remove the floppy |
+| `type TEXT`, `tty TEXT` | type on the keyboard, or at the maintenance TTY |
+| `key NAME`, `keydown NAME`, `keyup NAME` | press and release, hold, or let go of a key |
+| `scan CODE`, `scandown CODE`, `scanup CODE` | the same for a raw code of the emulated keyboard |
+| `mouse DX DY` | move the mouse |
+| `click [left\|middle\|right]`, `press`, `release` | mouse buttons |
+| `screenshot PATH` | save the screen as PNG |
+| `dumpmem PATH`, `peek ADDR [LEN]` | write or print the machine's memory |
+| `reset`, `status`, `quit` | power-cycle, print a status line, save the disks and exit |
+
+Typed input is queued and played at a typist's pace as the machine runs; a
+paused machine gets none of it until it is resumed.
+
+## What the emulator guards
+
+- **One machine per disk.** A machine holds its disk and floppy images
+  while it runs (a hidden `.NAME.lock` file beside each). A second machine,
+  in the same window or another copy of Dunnock, is told the image is in
+  use instead of writing over it.
+- **Saving.** Disks, floppies and configurations are replaced in one step,
+  so a full disk or a crash part-way leaves the old file whole. If a disk
+  cannot be saved at a reset, a power-off or on quitting, the machine stays
+  on and you are asked before the unsaved writes are thrown away.
+- **Floppy formats.** IMD and raw PC images are written back in place. A
+  DMK image, or a raw one reformatted into a layout raw cannot hold, is
+  saved as `NAME.imd` (or `NAME-2.imd`, never over another file) and the
+  machine's configuration follows it there.
+- **Pausing.** A paused machine's network connections and print jobs wait
+  with it: the built-in servers and the printers keep the machine's time.
+- **Printing.** A finished job opens the system print dialog (macOS,
+  Windows) or is saved as a PDF on the Desktop (elsewhere, and for jobs
+  still open when Dunnock quits).
 
 ## Environment variables
 
-(extend)
+| Variable | Effect |
+|---|---|
+| `DUNNOCK_DATA_DIR` | the manager's data folder |
+| `DUNNOCK_NETLOG` | log the built-in network services to standard error (`2`: every frame) |
+| `XDG_DESKTOP_DIR` | where print jobs are saved where there is no print dialog |
+
+The many other `DUNNOCK_*`, `D0*` and `AL*` variables in the source are
+developer tracing switches for bringing software up on a machine; they are
+not a stable interface.

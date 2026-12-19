@@ -1,3 +1,5 @@
+//! Tests of the services end to end, as a machine on the Ethernet sees them.
+
 use super::boot::*;
 use super::*;
 use std::time::Duration;

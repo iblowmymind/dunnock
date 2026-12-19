@@ -1,3 +1,5 @@
+//! Settings ▸ Instructions for the 6085: the text of each topic.
+
 use super::{release, Category};
 
 const MEDIA_1186_FLOPPIES: (&str, &str) = (

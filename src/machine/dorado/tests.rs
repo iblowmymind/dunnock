@@ -1,3 +1,6 @@
+//! Dorado tests, and the developer harnesses (`#[ignore]`, driven by
+//! environment variables) used to bring its software up.
+
 use super::cpu::Cpu;
 use super::eb::{ImWord, Item};
 use super::*;

@@ -1,3 +1,5 @@
+//! Settings ▸ Instructions for the 8010: the text of each topic.
+
 use super::{release, Category};
 
 const MEDIA_8010_DISK_IMAGES: (&str, &str) = (

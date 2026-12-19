@@ -1,3 +1,6 @@
+//! Tests of a session, most of them on a stand-in machine (`Fake`) that
+//! only keeps time and a record of what it was asked.
+
 use super::*;
 
 /// What a stand-in machine was asked to do, in order.

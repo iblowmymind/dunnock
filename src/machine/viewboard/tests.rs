@@ -1,3 +1,5 @@
+//! ViewBoard tests: the board, the host's services (streams, BFT), booting.
+
 use super::board::*;
 
 fn rom(name: &str) -> Vec<u8> {

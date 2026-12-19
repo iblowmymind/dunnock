@@ -1,3 +1,5 @@
+//! Settings ▸ Instructions for the Alto: the text of each topic.
+
 use super::{release, Category};
 
 const LCM_DISKS: (&str, &str) = (
