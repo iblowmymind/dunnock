@@ -36,9 +36,10 @@ pub mod presets;
 use crate::config::{ClockOffset, Config, DateTime};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// This server's 48-bit Ethernet address.
 pub const SERVER_MAC: [u8; 6] = [0x00, 0x00, 0xaa, 0x00, 0x00, 0x86];
@@ -173,8 +174,41 @@ enum Output {
     Ethernet3(Sender<Vec<u16>>),
 }
 
+/// The time the servers' timers run on: wall-clock time that passes only
+/// while the machine is using its network.  The servers run on threads of
+/// their own while the guest runs in emulated time, which stops when the
+/// machine is paused; on the host's clock a pause would time connections
+/// out and fill the wire with retransmissions nobody is there to hear.
+pub struct Clock(Mutex<(Instant, Duration)>);
+
+impl Clock {
+    /// The longest one visit from the machine counts for: a pause shows as
+    /// a gap between visits.
+    const MAX_STEP: Duration = Duration::from_millis(100);
+
+    fn new() -> Clock {
+        Clock(Mutex::new((Instant::now(), Duration::ZERO)))
+    }
+
+    /// The machine sent a frame or looked for one.
+    fn tick(&self) {
+        let (last, time) = &mut *self.0.lock().unwrap();
+        let now = Instant::now();
+        *time += now.duration_since(*last).min(Self::MAX_STEP);
+        *last = now;
+    }
+
+    pub fn now(&self) -> Duration {
+        self.0.lock().unwrap().1
+    }
+}
+
 /// Local Pup sockets shared by both Ethernet transports.
 pub struct PupNet {
+    pub clock: Clock,
+    /// The machine's end of the network is gone (it was reset or powered
+    /// off): every server thread ends at its next look.
+    gone: AtomicBool,
     out: Output,
     pub pup_net: u8,
     /// Host numbers answered here; the first answers broadcasts.
@@ -186,6 +220,17 @@ pub struct PupNet {
 }
 
 impl PupNet {
+    pub fn gone(&self) -> bool {
+        self.gone.load(Ordering::Relaxed)
+    }
+
+    /// The machine let go of its network: stop the servers.  (The
+    /// listeners hold references back to the network, hence the clear.)
+    fn hang_up(&self) {
+        self.gone.store(true, Ordering::Relaxed);
+        self.st.lock().unwrap().handlers.clear();
+    }
+
     pub fn log(&self, s: String) {
         if self.logging {
             eprintln!("localnet: {s}");
@@ -390,17 +435,26 @@ pub const PREFIX: &str = "localnet";
 
 /// The emulated network with the local services on it.
 pub struct LocalLink {
+    net: Arc<PupNet>,
     tx: Sender<Vec<u8>>,
     rx: Receiver<Vec<u8>>,
     local: [u8; 6],
 }
 
+impl Drop for LocalLink {
+    fn drop(&mut self) {
+        self.net.hang_up();
+    }
+}
+
 impl crate::net::PacketLink for LocalLink {
     fn send(&mut self, frame: &[u8]) {
+        self.net.clock.tick();
         let _ = self.tx.send(frame.to_vec());
     }
 
     fn poll(&mut self) -> Option<Vec<u8>> {
+        self.net.clock.tick();
         while let Ok(f) = self.rx.try_recv() {
             let dst = &f[0..6];
             if dst == self.local || dst[0] & 1 != 0 {
@@ -454,6 +508,8 @@ fn start_pup_services(
     }
     let ours: Vec<u8> = (1..=servers.len() as u8).collect();
     let net = Arc::new(PupNet {
+        clock: Clock::new(),
+        gone: AtomicBool::new(false),
         out,
         pup_net,
         ours: ours.clone(),
@@ -641,6 +697,7 @@ impl Pup3 {
     }
 
     pub fn receive_ns(&mut self, frame: &[u16], now: u64) -> bool {
+        self.net.clock.tick();
         let dst = (frame[0] >> 8) as u8;
         if dst != 0 && !self.has_host(dst) {
             return false;
@@ -660,6 +717,7 @@ impl Pup3 {
     }
 
     pub fn receive(&mut self, frame: &[u16], now: u64) -> bool {
+        self.net.clock.tick();
         let bytes: Vec<u8> = frame[2..].iter().flat_map(|w| w.to_be_bytes()).collect();
         let Some(p) = parse_pup(&bytes) else {
             self.net.log("pup: bad checksum".into());
@@ -682,6 +740,7 @@ impl Pup3 {
     }
 
     pub fn poll(&mut self, now: u64) -> Option<Vec<u16>> {
+        self.net.clock.tick();
         if now < self.next_poll {
             return None;
         }
@@ -697,8 +756,7 @@ impl Pup3 {
 
 impl Drop for Pup3 {
     fn drop(&mut self) {
-        // The BSP and misc listeners hold references back to the network.
-        self.net.st.lock().unwrap().handlers.clear();
+        self.net.hang_up();
     }
 }
 
@@ -720,6 +778,7 @@ impl LocalLink {
         let (tx_in, rx_in) = channel::<Vec<u8>>();
         let (tx_out, rx_out) = channel::<Vec<u8>>();
         let (net, boot) = start_pup_services(Output::Ethernet10(tx_out), PUP_NET, s, clock_offset, time_clock_offset, true);
+        let link = LocalLink { net: net.clone(), tx: tx_in, rx: rx_out, local };
 
         std::thread::spawn(move || {
             while let Ok(f) = rx_in.recv() {
@@ -732,7 +791,7 @@ impl LocalLink {
                 });
             }
         });
-        LocalLink { tx: tx_in, rx: rx_out, local }
+        link
     }
 }
 
@@ -1033,13 +1092,17 @@ impl Boot {
                 std::thread::sleep(Duration::from_millis(3));
                 for _ in 0..80 {
                     net.send(ptype, seq, him, h, mysock, chunk);
-                    let deadline = std::time::Instant::now() + Duration::from_millis(250);
-                    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
-                        match rx.recv_timeout(left) {
+                    // A quarter second of the network's time, which stands
+                    // still while the machine is paused.
+                    let deadline = net.clock.now() + Duration::from_millis(250);
+                    while net.clock.now() < deadline {
+                        match rx.recv_timeout(Duration::from_millis(10)) {
                             Ok((0o31, id)) if id == seq => return true,
-                            Ok((0o33, _)) => return false,
-                            Ok(_) => {}
-                            Err(_) => break,
+                            Ok((0o33, _)) | Err(RecvTimeoutError::Disconnected) => return false,
+                            Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+                        }
+                        if net.gone() {
+                            return false;
                         }
                     }
                 }
@@ -1179,6 +1242,36 @@ mod tests {
         l.send(&close);
         assert_eq!(recv(&mut l)[31], SST_CLOSE_CONFIRM);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The servers' clock counts a pause (no visit from the machine) as
+    /// one short step, and a server waiting on a connection ends as soon
+    /// as the machine lets go of its network instead of two minutes later.
+    #[test]
+    fn servers_keep_the_machines_time_and_stop_with_it() {
+        let clock = Clock::new();
+        clock.tick();
+        let before = clock.now();
+        std::thread::sleep(Duration::from_millis(250));
+        assert_eq!(clock.now(), before, "no time passes between visits");
+        clock.tick();
+        assert_eq!(clock.now() - before, Clock::MAX_STEP);
+
+        let (tx, _rx) = channel();
+        let (net, _) = start_pup_services(Output::Ethernet3(tx), PUP_NET, services::Services::default(), 0, 0, false);
+        let (done_tx, done) = channel();
+        let done_tx = Mutex::new(done_tx);
+        bsp::listen(&net, 1, 0o777, Arc::new(move |c: &bsp::Conn| {
+            let token = c.next_token().map(drop);
+            let _ = done_tx.lock().unwrap().send(token.is_err());
+            token
+        }));
+        let rfc = Pup { ptype: bsp::RFC, id: 7, dst: PupAddr { net: 0, host: 1, socket: 0o777 }, src: PupAddr { net: 0, host: 0o100, socket: 0o4000 }, data: Vec::new() };
+        let handler = net.st.lock().unwrap().handlers.get(&(1, 0o777)).cloned().unwrap();
+        handler(&rfc);
+        assert!(done.recv_timeout(Duration::from_millis(300)).is_err(), "the server waits for the user");
+        net.hang_up();
+        assert_eq!(done.recv_timeout(Duration::from_secs(2)), Ok(true));
     }
 
     /// Each boot a requester abandoned (a reset part-way) used to stay in

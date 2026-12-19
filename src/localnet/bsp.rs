@@ -5,8 +5,8 @@
 
 use super::{Pup, PupAddr, PupNet};
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
 
 pub const RFC: u8 = 0o10;
 pub const ABORT: u8 = 0o11;
@@ -25,8 +25,12 @@ const MAX_PUPS_AHEAD: u16 = 8;
 /// Pups sent before asking for an acknowledgement: the DLion's Pup driver
 /// has few receive buffers.
 const WINDOW: usize = 4;
+// These are measured on the network's clock (`super::Clock`), which stands
+// still while the machine is paused.
 const RETRANSMIT: Duration = Duration::from_millis(500);
 const IDLE: Duration = Duration::from_secs(120);
+/// How often a waiting server looks at that clock.
+const POLL: Duration = Duration::from_millis(50);
 
 #[derive(Debug)]
 pub struct Closed;
@@ -41,7 +45,8 @@ struct Unacked {
     id: u32,
     mark: bool,
     payload: Vec<u8>,
-    sent: Instant,
+    /// When, on the network's clock.
+    sent: Duration,
 }
 
 struct State {
@@ -115,19 +120,27 @@ impl Conn {
         self.net.send(ACK, st.pull_id, self.remote, self.local_host, self.local_socket, &d);
     }
 
-    /// The next token from the user.
-    pub fn next_token(&self) -> Result<Token, Closed> {
-        let deadline = Instant::now() + IDLE;
-        let mut st = self.st.lock().unwrap();
+    /// Wait until `ready`, resending what the user has not acknowledged
+    /// meanwhile.  Gives up when the connection closes, the machine lets go
+    /// of its network, or `IDLE` of the network's time passes.
+    fn wait_until<'a>(&'a self, mut st: MutexGuard<'a, State>, ready: impl Fn(&State) -> bool) -> Result<MutexGuard<'a, State>, Closed> {
+        let deadline = self.net.clock.now() + IDLE;
         loop {
-            if let Some(t) = st.inq.pop_front() {
-                return Ok(t);
+            if ready(&st) {
+                return Ok(st);
             }
-            if st.closed || Instant::now() > deadline {
+            if st.closed || self.net.gone() || self.net.clock.now() > deadline {
                 return Err(Closed);
             }
-            st = self.cv.wait_timeout(st, Duration::from_millis(500)).unwrap().0;
+            st = self.cv.wait_timeout(st, POLL).unwrap().0;
+            self.retransmit_if_due(&mut st);
         }
+    }
+
+    /// The next token from the user.
+    pub fn next_token(&self) -> Result<Token, Closed> {
+        let mut st = self.wait_until(self.st.lock().unwrap(), |st| !st.inq.is_empty())?;
+        Ok(st.inq.pop_front().expect("waited for a token"))
     }
 
     fn window(st: &State) -> usize {
@@ -135,8 +148,8 @@ impl Conn {
     }
 
     fn retransmit_if_due(&self, st: &mut State) {
-        let now = Instant::now();
-        if st.unacked.last().is_some_and(|u| now.duration_since(u.sent) > RETRANSMIT) {
+        let now = self.net.clock.now();
+        if st.unacked.last().is_some_and(|u| now.saturating_sub(u.sent) > RETRANSMIT) {
             for u in st.unacked.iter_mut() {
                 let t = if u.mark { AMARK } else { ADATA };
                 self.net.send(t, u.id, self.remote, self.local_host, self.local_socket, &u.payload);
@@ -146,18 +159,7 @@ impl Conn {
     }
 
     fn send_unit(&self, mark: bool, payload: Vec<u8>) -> Result<(), Closed> {
-        let deadline = Instant::now() + IDLE;
-        let mut st = self.st.lock().unwrap();
-        loop {
-            if st.closed || Instant::now() > deadline {
-                return Err(Closed);
-            }
-            if st.peer_max_bytes > 0 && st.unacked.len() < Self::window(&st) {
-                break;
-            }
-            st = self.cv.wait_timeout(st, Duration::from_millis(100)).unwrap().0;
-            self.retransmit_if_due(&mut st);
-        }
+        let mut st = self.wait_until(self.st.lock().unwrap(), |st| !st.closed && st.unacked.len() < Self::window(st))?;
         let id = st.push_id;
         st.push_id = st.push_id.wrapping_add(payload.len() as u32);
         let full = st.unacked.len() + 1 >= Self::window(&st);
@@ -168,15 +170,12 @@ impl Conn {
             (false, false) => DATA,
         };
         self.net.send(t, id, self.remote, self.local_host, self.local_socket, &payload);
-        st.unacked.push(Unacked { id, mark, payload, sent: Instant::now() });
+        st.unacked.push(Unacked { id, mark, payload, sent: self.net.clock.now() });
         Ok(())
     }
 
     pub fn write(&self, data: &[u8]) -> Result<(), Closed> {
-        let mb = {
-            let st = self.st.lock().unwrap();
-            if st.peer_max_bytes > 0 { st.peer_max_bytes } else { MAX_BYTES_PER_PUP }
-        };
+        let mb = self.st.lock().unwrap().peer_max_bytes;
         for c in data.chunks(mb) {
             self.send_unit(false, c.to_vec())?;
         }
@@ -189,33 +188,32 @@ impl Conn {
 
     /// Wait until everything written has been acknowledged.
     pub fn flush(&self) -> Result<(), Closed> {
-        let deadline = Instant::now() + IDLE;
-        let mut st = self.st.lock().unwrap();
+        let st = self.st.lock().unwrap();
         if !st.unacked.is_empty() {
             // An empty AData makes the user acknowledge.
             self.net.send(ADATA, st.push_id, self.remote, self.local_host, self.local_socket, &[]);
         }
-        while !st.unacked.is_empty() {
-            if st.closed || Instant::now() > deadline {
-                return Err(Closed);
-            }
-            st = self.cv.wait_timeout(st, Duration::from_millis(200)).unwrap().0;
-            self.retransmit_if_due(&mut st);
-        }
-        Ok(())
+        self.wait_until(st, |st| st.unacked.is_empty()).map(drop)
     }
 
+    /// End the connection: what was written first, then End, repeated
+    /// each second of the network's time until the user answers.
     fn close(&self) {
         let _ = self.flush();
-        for _ in 0..10 {
-            let st = self.st.lock().unwrap();
-            if st.closed {
-                break;
+        let mut ends: Vec<Duration> = Vec::new();
+        let mut st = self.st.lock().unwrap();
+        while !st.closed && !self.net.gone() {
+            let now = self.net.clock.now();
+            if ends.last().is_none_or(|sent| now.saturating_sub(*sent) >= Duration::from_secs(1)) {
+                if ends.len() == 10 {
+                    break;
+                }
+                self.net.send(END, self.conn_id, self.remote, self.local_host, self.local_socket, &[]);
+                ends.push(now);
             }
-            self.net.send(END, self.conn_id, self.remote, self.local_host, self.local_socket, &[]);
-            let _ = self.cv.wait_timeout(st, Duration::from_secs(1)).unwrap();
+            st = self.cv.wait_timeout(st, POLL).unwrap().0;
         }
-        self.st.lock().unwrap().closed = true;
+        st.closed = true;
     }
 }
 
