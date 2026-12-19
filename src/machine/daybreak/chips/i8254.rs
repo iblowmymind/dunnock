@@ -1,21 +1,26 @@
 //! Intel 8254 programmable interval timer: the Dove IOP's external timer
 //! (counters at 0x20/0x22/0x24, control word at 0x26; IOP-TR Table 2.3).
 //!
-//! Follows Doovke: control word, LSB/MSB/word access sequencing, the
-//! counter-latch and read-back (count + status) commands, and free-running
-//! counters started by loading a count.  Counting is simplified exactly as
-//! in the reference:
+//! Follows Doovke for the control word, LSB/MSB/word access sequencing, the
+//! counter-latch and read-back (count + status) commands.  The count is
+//! `period - phase`, where `phase` advances by input clocks modulo the
+//! period (a loaded 0 means 65536, or 10000 in BCD), so the counter keeps
+//! wrapping after terminal count as the chip's does.  Per mode:
 //!
-//! * the count is `period - phase`, where `phase` advances by input clocks
-//!   modulo the period (a loaded value of 0 means 65536), so every mode is
-//!   periodic and BCD is recorded but not honoured;
-//! * mode 3 OUT is high for the first `(period+1)/2` clocks of each period;
-//! * mode 0 OUT goes high at the first terminal count and stays high; a low
-//!   GATE stops the count (the PC option board's diagnostic checks both);
-//! * every other mode sets OUT to `count == 0`, which the modular count
-//!   never reaches, so OUT reads low after the first tick (mode 2 still
-//!   reports an edge per period).  The boot-ROM
-//!   timer test only needs mode 3's OUT to toggle via the read-back status.
+//! * 0 (interrupt on terminal count): OUT low from the load, high at
+//!   terminal count; a low GATE stops the count.
+//! * 1 (one-shot): a GATE rising edge loads the count and takes OUT low;
+//!   OUT goes high at terminal count.
+//! * 2 (rate generator): OUT low only while the count is 1; an edge per
+//!   period.
+//! * 3 (square wave): OUT high for the first `(period+1)/2` clocks.
+//! * 4 and 5 (strobes, software and GATE triggered): OUT high; the
+//!   one-clock low strobe at terminal count shows as one edge per load or
+//!   trigger.
+//!
+//! In modes 2 and 3 a low GATE stops the count and holds OUT high, and its
+//! rising edge restarts the period; in mode 4 a low GATE stops the count.
+//! BCD counters load and read back four decimal digits.
 //!
 //! Clocking: Doovke feeds the counters raw IOP clocks one-for-one
 //! (`DoveIOPIO.Tick` -> `I8254.Tick(clocks)`).  [`I8254::divisor`] defaults to
@@ -43,6 +48,17 @@ struct Counter {
     latched_count: u32,
     status_latched: bool,
     latched_status: u8,
+    /// Modes 4 and 5: the strobe of this load or trigger has happened.
+    strobed: bool,
+}
+
+/// A BCD count register's value (each nibble one digit).
+fn from_bcd(v: u32) -> u32 {
+    (0..4).rev().fold(0, |n, i| n * 10 + ((v >> (4 * i)) & 0xF).min(9))
+}
+
+fn to_bcd(n: u32) -> u32 {
+    (0..4).fold(0, |v, i| v | ((n / 10u32.pow(i)) % 10) << (4 * i))
 }
 
 impl Counter {
@@ -64,23 +80,50 @@ impl Counter {
             latched_count: 0,
             status_latched: false,
             latched_status: 0,
+            strobed: false,
         }
     }
 
     fn period(&self) -> u32 {
-        if self.reload == 0 {
-            0x10000
-        } else {
-            self.reload
+        match (self.bcd, self.reload) {
+            (false, 0) => 0x10000,
+            (true, r) if from_bcd(r) == 0 => 10000,
+            (true, r) => from_bcd(r),
+            (false, r) => r,
         }
     }
 
+    /// The count as the register reads it.
+    fn register(&self, count: u32) -> u32 {
+        if self.bcd { to_bcd(count % 10000) } else { count }
+    }
+
+    /// A count written: modes 1 and 5 wait for a GATE trigger.
     fn load(&mut self) {
         self.count = self.period();
         self.phase = 0;
-        self.running = true;
+        self.running = !matches!(self.mode, 1 | 5);
         self.null_count = false;
+        self.strobed = false;
         self.output = self.mode != 0;
+    }
+
+    /// GATE rising edge.
+    fn trigger(&mut self) {
+        match self.mode {
+            1 | 5 if !self.null_count => {
+                self.count = self.period();
+                self.phase = 0;
+                self.running = true;
+                self.strobed = false;
+                self.output = self.mode == 5;
+            }
+            2 | 3 if self.running => {
+                self.count = self.period();
+                self.phase = 0;
+            }
+            _ => {}
+        }
     }
 
     fn status(&self) -> u8 {
@@ -153,7 +196,7 @@ impl I8254 {
                 }
                 if latch_count && !c.count_latched {
                     c.count_latched = true;
-                    c.latched_count = c.count;
+                    c.latched_count = c.register(c.count);
                 }
             }
             return;
@@ -164,7 +207,7 @@ impl I8254 {
             // Counter-latch command.
             if !c.count_latched {
                 c.count_latched = true;
-                c.latched_count = c.count;
+                c.latched_count = c.register(c.count);
             }
         } else {
             c.rw = rw;
@@ -211,7 +254,7 @@ impl I8254 {
             c.status_latched = false;
             return c.latched_status;
         }
-        let val = if c.count_latched { c.latched_count } else { c.count };
+        let val = if c.count_latched { c.latched_count } else { c.register(c.count) };
         match c.rw {
             1 => {
                 c.count_latched = false;
@@ -253,7 +296,7 @@ impl I8254 {
         }
         let mut edges = 0;
         for (i, c) in self.c.iter_mut().enumerate() {
-            if !c.running || (c.mode == 0 && !c.gate) {
+            if !c.running || (!c.gate && matches!(c.mode, 0 | 2 | 3 | 4)) {
                 continue;
             }
             let period = c.period();
@@ -269,26 +312,37 @@ impl I8254 {
                 if (wrapped && period >= 2) || (c.output && !before) {
                     edges |= 1 << i;
                 }
-            } else if c.mode == 0 {
-                // OUT goes high at terminal count and stays there.
-                if wrapped && !before {
-                    c.output = true;
+            } else if c.mode == 2 {
+                c.output = c.count != 1 || period == 1;
+                if wrapped {
                     edges |= 1 << i;
                 }
-            } else {
-                c.output = c.count == 0;
-                if (c.output && !before) || (wrapped && c.mode == 2) {
+            } else if matches!(c.mode, 4 | 5) {
+                if wrapped && !c.strobed {
+                    c.strobed = true;
                     edges |= 1 << i;
                 }
+            } else if wrapped && !before {
+                // Modes 0 and 1: OUT goes high at terminal count and stays.
+                c.output = true;
+                edges |= 1 << i;
             }
         }
         edges
     }
 
-    /// The GATE input of counter `n` (high unless wired otherwise); low
-    /// stops a mode 0 count.
+    /// The GATE input of counter `n` (high unless wired otherwise); see
+    /// the module notes for what it does in each mode.
     pub fn set_gate(&mut self, n: usize, high: bool) {
-        self.c[n].gate = high;
+        let c = &mut self.c[n];
+        let rising = high && !c.gate;
+        c.gate = high;
+        if !high && matches!(c.mode, 2 | 3) {
+            c.output = true;
+        }
+        if rising {
+            c.trigger();
+        }
     }
 
     /// Current OUT pin of counter `n`.
@@ -359,8 +413,84 @@ mod tests {
         // Wraps around modulo the period.
         p.tick(10000);
         assert_eq!(p.count(1), 10000 - 1334);
-        // Reference quirk: non-mode-3 OUT is low once counting.
+        // OUT is high except while the count is 1.
+        assert!(p.output(1));
+        p.tick(10000 - 1334 - 1);
+        assert_eq!(p.count(1), 1);
         assert!(!p.output(1));
+        assert_eq!(p.tick(1), 0b10, "the period ends with an edge");
+        assert!(p.output(1));
+    }
+
+    /// Mode 2 OUT used to read low all the time, and BCD was ignored.
+    #[test]
+    fn a_bcd_count_loads_and_reads_back_in_decimal() {
+        let mut p = I8254::new();
+        p.write(3, 0x35); // counter 0, LSB+MSB, mode 2, BCD
+        p.write(0, 0x00);
+        p.write(0, 0x10); // 1000 decimal
+        p.tick(1);
+        assert_eq!(read_word(&mut p, 0), 0x0999);
+        p.tick(999);
+        assert_eq!(read_word(&mut p, 0), 0x1000, "wrapped after 1000 clocks");
+        p.write(3, 0x31); // mode 0, BCD, count 0 = 10000
+        p.write(0, 0);
+        p.write(0, 0);
+        p.tick(1);
+        assert_eq!(read_word(&mut p, 0), 0x9999);
+    }
+
+    #[test]
+    fn a_one_shot_waits_for_its_gate_and_goes_high_at_terminal_count() {
+        let mut p = I8254::new();
+        p.write(3, 0x52); // counter 1, LSB only, mode 1
+        p.write(1, 10);
+        p.set_gate(1, false);
+        p.tick(50);
+        assert!(p.output(1), "nothing until triggered");
+        p.set_gate(1, true);
+        assert!(!p.output(1));
+        p.tick(9);
+        assert!(!p.output(1));
+        assert_eq!(p.tick(1), 0b10);
+        assert!(p.output(1));
+        p.tick(25);
+        assert!(p.output(1), "stays high");
+    }
+
+    #[test]
+    fn strobes_give_one_edge_per_load_or_trigger() {
+        let mut p = I8254::new();
+        p.write(3, 0x98); // counter 2, LSB only, mode 4
+        p.write(2, 5);
+        assert_eq!(p.tick(4), 0);
+        assert_eq!(p.tick(1), 0b100);
+        assert_eq!(p.tick(20), 0, "once per load");
+        p.write(3, 0x9A); // mode 5
+        p.write(2, 5);
+        assert_eq!(p.tick(20), 0, "waits for the gate");
+        p.set_gate(2, false);
+        p.set_gate(2, true);
+        assert_eq!(p.tick(5), 0b100);
+    }
+
+    #[test]
+    fn a_low_gate_holds_a_square_wave_high_and_its_rise_restarts_the_period() {
+        let mut p = I8254::new();
+        p.write(3, 0x16); // counter 0, LSB only, mode 3
+        p.write(0, 10);
+        p.tick(7);
+        assert!(!p.output(0));
+        p.set_gate(0, false);
+        assert!(p.output(0));
+        p.tick(100);
+        assert_eq!(p.count(0), 3, "stopped");
+        p.set_gate(0, true);
+        assert_eq!(p.count(0), 10);
+        p.tick(4);
+        assert!(p.output(0));
+        p.tick(1);
+        assert!(!p.output(0));
     }
 
     #[test]
