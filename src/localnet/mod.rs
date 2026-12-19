@@ -934,6 +934,9 @@ impl Boot {
         let mut spp = self.spp.lock().unwrap();
         // A repeated request (its first reply lost) starts over.
         if !spp.contains_key(&(src_mac, theirs)) {
+            // A requester boots one file at a time: a transfer it began on
+            // another connection was abandoned (a reset part-way).
+            spp.retain(|(mac, _), _| *mac != src_mac);
             let Some((name, data)) = self.read(true, bfn) else {
                 net.log("xns boot: no such boot file".into());
                 return;
@@ -1175,6 +1178,37 @@ mod tests {
         close[14 + 31] = SST_CLOSE_CONFIRM;
         l.send(&close);
         assert_eq!(recv(&mut l)[31], SST_CLOSE_CONFIRM);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Each boot a requester abandoned (a reset part-way) used to stay in
+    /// the table, with its copy of the boot file, for good.
+    #[test]
+    fn an_abandoned_spp_boot_is_forgotten_when_the_requester_starts_another() {
+        let dir = std::env::temp_dir().join(format!("dunnock-sppleak-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Test.boot");
+        std::fs::write(&path, [7u8; 2000]).unwrap();
+        let bf = BootFile::parse(&format!("xns AA000E20 {}", path.display())).unwrap();
+        let s = services::Services { xns_boot: true, boot_files: vec![bf], ..Default::default() };
+        let (tx, _rx) = channel();
+        let (net, boot) = start_pup_services(Output::Ethernet10(tx), PUP_NET, s, 0, 0, true);
+        let request = |connection: u16| {
+            let mut f = vec![0xff; 6];
+            f.extend_from_slice(&[0, 0, 0xaa, 1, 2, 3]);
+            f.extend_from_slice(&ET_XNS);
+            let mut idp = vec![0u8; 30];
+            idp[2..4].copy_from_slice(&42u16.to_be_bytes());
+            idp[5] = 9;
+            f.extend(idp);
+            f.extend([3u16, 0, 0xAA00, 0x0E20, connection, 0].iter().flat_map(|w| w.to_be_bytes()));
+            f
+        };
+        for connection in [0x4321, 0x4322, 0x4323] {
+            boot.xns(&net, &request(connection));
+        }
+        let spp = boot.spp.lock().unwrap();
+        assert_eq!(spp.keys().map(|k| k.1).collect::<Vec<_>>(), [0x4323]);
         std::fs::remove_dir_all(&dir).ok();
     }
 
