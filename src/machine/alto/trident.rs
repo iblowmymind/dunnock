@@ -454,12 +454,11 @@ impl Trident {
                 self.sector_write_inhibit = false;
                 self.ctrl_write_inhibit = false;
             }
-            0o17 => {
+            0o17
                 // EMPTY — block Task 3 until output FIFO empties
-                if !self.out_fifo.is_empty() || !matches!(self.xfer, Xfer::Idle) {
+                if (!self.out_fifo.is_empty() || !matches!(self.xfer, Xfer::Idle)) => {
                     self.write_waiting_empty = true;
                 }
-            }
             _ => {}
         }
         0

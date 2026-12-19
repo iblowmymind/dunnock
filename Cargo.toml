@@ -43,6 +43,34 @@ objc2-pdf-kit = { version = "0.3", optional = true, default-features = false, fe
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", optional = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_System_Memory", "Win32_UI_Controls_Dialogs"] }
 
+# Lints are part of the build: `cargo clippy --all-targets -- -D warnings`
+# passes, and CI holds it there.
+[lints.rust]
+unused_must_use = "deny"
+
+[lints.clippy]
+# No unfinished or debugging code, and no silent suppressions: a lint is
+# switched off only with `#[expect(.., reason = "..")]`, which also reports
+# when it stops being needed.
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+allow_attributes_without_reason = "deny"
+# A `_` arm that stands for exactly one variant hides the next one added.
+match_wildcard_for_single_variants = "deny"
+# Style lints at odds with how the emulated hardware is written down:
+# signal lists as arguments, loops indexed like the schematics' counters,
+# tuples of raw register values, doc tables aligned by hand.
+too_many_arguments = "allow"
+needless_range_loop = "allow"
+type_complexity = "allow"
+field_reassign_with_default = "allow"
+doc_overindented_list_items = "allow"
+doc_lazy_continuation = "allow"
+large_enum_variant = "allow"
+# Binary literals are grouped by the fields of the word they describe.
+unusual_byte_groupings = "allow"
+
 [profile.release]
 opt-level = 3
 debug = 1

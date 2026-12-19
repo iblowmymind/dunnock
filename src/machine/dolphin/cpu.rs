@@ -1753,7 +1753,7 @@ impl Cpu {
                     }
                 }
             }
-            if n == 16 && typ == MT_IOFETCH16 && std::env::var("RDCIOCBLOG").ok().and_then(|v| v.parse::<u8>().ok()).map_or(false, |t| t == iaddr >> 4 || (t == 99 && words[5] == 0o12 && words[10] == 0o12)) {
+            if n == 16 && typ == MT_IOFETCH16 && std::env::var("RDCIOCBLOG").ok().and_then(|v| v.parse::<u8>().ok()).is_some_and(|t| t == iaddr >> 4 || (t == 99 && words[5] == 0o12 && words[10] == 0o12)) {
                 // Debug: an RDC IOCB (client header twice, then the packed
                 // label); show the client's label record it was packed from.
                 let iocb = start.wrapping_sub(16);
@@ -1863,6 +1863,14 @@ impl Cpu {
     }
 }
 
+/// The RM address of word `k` of a multiword reference whose first word
+/// goes to `r0`: the memory controller counts only the low four bits, so
+/// the address wraps within its 16-register block (Trinity MesaP.Mc
+/// RSLoadAndGo: "PFetch4 wraps the RM address from 17b back to 0").
+fn rm_blk(r0: u8, k: u8) -> u8 {
+    (r0 & 0xf0) | (r0.wrapping_add(k) & 0x0f)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1913,7 +1921,7 @@ mod tests {
         assert_eq!(Cpu::sfd(0x1234, 0o55 + 12).0, 4);
         // RSH[x,1] = LDF[x,0,17b]
         assert_eq!(Cpu::sfd(0x8002, 0o205).0, 0x4001);
-        assert_eq!(Cpu::sfd(0x1234, 0o264).1, true);
+        assert!(Cpu::sfd(0x1234, 0o264).1);
     }
 
     #[test]
@@ -1938,12 +1946,4 @@ mod tests {
         assert_eq!(i.bsel, 2);
         assert!(i.parity_ok);
     }
-}
-
-/// The RM address of word `k` of a multiword reference whose first word
-/// goes to `r0`: the memory controller counts only the low four bits, so
-/// the address wraps within its 16-register block (Trinity MesaP.Mc
-/// RSLoadAndGo: "PFetch4 wraps the RM address from 17b back to 0").
-fn rm_blk(r0: u8, k: u8) -> u8 {
-    (r0 & 0xf0) | (r0.wrapping_add(k) & 0x0f)
 }

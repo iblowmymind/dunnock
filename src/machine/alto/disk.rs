@@ -311,7 +311,7 @@ impl Disk {
             return;
         }
         self.track_written = false;
-        let Some((d, v)) = self.track_key.and_then(|(d, v, _, _)| Some((d, v))) else { return };
+        let Some((d, v)) = self.track_key.map(|(d, v, _, _)| (d, v)) else { return };
         let mut page = self.drives[d].pack.as_ref().unwrap().pages[v];
         let mut k = 0;
         let mut off = 0;

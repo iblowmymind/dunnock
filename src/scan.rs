@@ -208,7 +208,7 @@ fn decode_bmp(d: &[u8]) -> Result<Gray, String> {
     } else {
         Vec::new()
     };
-    let stride = ((width as usize * bpp as usize + 31) / 32) * 4;
+    let stride = (width as usize * bpp as usize).div_ceil(32) * 4;
     let mut px = vec![255u8; width as usize * height as usize];
     for row in 0..height as usize {
         let src = off + stride * if top_down { row } else { height as usize - 1 - row };

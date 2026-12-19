@@ -1,6 +1,6 @@
 //! Shared helpers for the 80186 tests: a flat 1 MB bus and the
 //! SingleStepTests data fetcher.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "each test binary uses its own part of these helpers")]
 
 use dunnock::cpu::Bus186;
 use std::path::{Path, PathBuf};

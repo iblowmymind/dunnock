@@ -356,7 +356,7 @@ impl Fdc {
                     sched.schedule(CMD_BEGIN_NS, Ev::Fdc(FdcOp::Step { update, verify, head_load }));
                 }
             }
-            8 | 9 | 0xa | 0xb => {
+            8..=0xb => {
                 // Bit 4 of the command byte (the low bit of `cmd`) is the
                 // multiple-record flag.
                 let side = p & 0x2 != 0;
@@ -555,9 +555,9 @@ impl Fdc {
         let mfm = t.mode != Mode::Fm500;
         let (gap, sync, sync_n) = if mfm { (0x4e, 0x00, 12) } else { (0xff, 0x00, 6) };
         let mut b = Vec::new();
-        b.extend(std::iter::repeat(gap).take(if mfm { 80 } else { 40 }));
+        b.extend(std::iter::repeat_n(gap, if mfm { 80 } else { 40 }));
         for s in &t.sectors {
-            b.extend(std::iter::repeat(sync).take(sync_n));
+            b.extend(std::iter::repeat_n(sync, sync_n));
             let mut id = vec![0xfe, s.c, s.h, s.r, s.n];
             let crc = crc16_ccitt(&[&[0xa1, 0xa1, 0xa1][..], &id[..]].concat());
             id.extend([(crc >> 8) as u8, crc as u8]);
@@ -565,8 +565,8 @@ impl Fdc {
                 b.extend([0xa1, 0xa1, 0xa1]);
             }
             b.extend(&id);
-            b.extend(std::iter::repeat(gap).take(22));
-            b.extend(std::iter::repeat(sync).take(sync_n));
+            b.extend(std::iter::repeat_n(gap, 22));
+            b.extend(std::iter::repeat_n(sync, sync_n));
             let mut data = vec![if s.deleted { 0xf8 } else { 0xfb }];
             data.extend(&s.data);
             let crc = crc16_ccitt(&[&[0xa1, 0xa1, 0xa1][..], &data[..]].concat());
@@ -575,7 +575,7 @@ impl Fdc {
                 b.extend([0xa1, 0xa1, 0xa1]);
             }
             b.extend(&data);
-            b.extend(std::iter::repeat(gap).take(if mfm { 54 } else { 27 }));
+            b.extend(std::iter::repeat_n(gap, if mfm { 54 } else { 27 }));
         }
         self.buf = b;
         self.buf_target = None;

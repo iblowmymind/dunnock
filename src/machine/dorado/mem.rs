@@ -365,7 +365,6 @@ impl Memory {
     /// A processor or IFU reference. `d` is Mar (or the long address);
     /// `task`/`subtask` identify the issuer; `data` is B for stores and Map←.
     /// `tioa` supplies WP/Dirty for Map←.
-    #[allow(clippy::too_many_arguments)]
     pub fn reference(&mut self, kind: Ref, va: u32, task: u8, subtask: u8, data: u16, tioa: u8, now: u64) -> (Outcome, u16) {
         let (r, _) = Self::row_tag(va);
         let hitc = self.lookup(va);

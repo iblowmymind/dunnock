@@ -734,12 +734,9 @@ impl Daybreak {
         let mut eeprom = I93C46::new();
         // The configuration EEPROM: an image file if one is given, otherwise
         // built from the configured system configuration.
-        match &cfg.eeprom {
-            Some(p) => {
-                let img = std::fs::read(p).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", p.display())))?;
-                eeprom.load(&img);
-            }
-            None => {}
+        if let Some(p) = &cfg.eeprom {
+            let img = std::fs::read(p).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", p.display())))?;
+            eeprom.load(&img);
         }
         // System DRAM: 4 MB covers the 3.7 MB maximum configuration.
         let mem = IopMemory::new(rom, 4 << 20);
@@ -1391,7 +1388,7 @@ impl Machine for Daybreak {
                 if let Some(h) = self.cp.upc_hist.take() {
                     let total: u64 = h.iter().sum();
                     let mut v: Vec<(usize, u64)> = h.into_iter().enumerate().filter(|(_, c)| *c > 0).collect();
-                    v.sort_by(|a, b| b.1.cmp(&a.1));
+                    v.sort_by_key(|e| std::cmp::Reverse(e.1));
                     eprintln!("uPC histogram ({} microinstructions, {} distinct):", total, v.len());
                     for (a, c) in v.iter().take(40) {
                         eprintln!("  bank {} {:03x}: {:5.2}%", a / cp::BANK_WORDS, a % cp::BANK_WORDS, *c as f64 * 100.0 / total as f64);

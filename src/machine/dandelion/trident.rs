@@ -688,14 +688,13 @@ impl TridentController {
                         self.sector_buf[b + *n] = v;
                         self.sector_buf_dirty = true;
                     }
-                    Mode::Verify => {
-                        if self.sector_buf[b + *n] != v {
+                    Mode::Verify
+                        if self.sector_buf[b + *n] != v => {
                             if self.log {
                                 eprintln!("tri   verify mismatch sector {s} field {field} word {n}: disk {:04x} memory {v:04x}", self.sector_buf[b + *n]);
                             }
                             self.errors |= KT_VERIFY;
                         }
-                    }
                     _ => {}
                 }
             }

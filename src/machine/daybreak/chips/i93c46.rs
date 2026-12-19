@@ -239,7 +239,6 @@ impl I93C46 {
 }
 
 #[cfg(test)]
-#[allow(clippy::unusual_byte_groupings)] // start | opcode | address
 mod tests {
     use super::*;
 

@@ -88,7 +88,7 @@ pub fn run_with<M: Machine>(
             let (_, b) = clicks.pop_front().unwrap();
             m.mouse_button(b, false);
         }
-        if k % 20 != 0 {
+        if !k.is_multiple_of(20) {
             continue;
         }
         let cmdf = dir.join("cmd");
@@ -154,7 +154,7 @@ pub fn run_with<M: Machine>(
                 break;
             }
         }
-        if k % 200 == 0 {
+        if k.is_multiple_of(200) {
             let rate = now as f64 / 1e6 / started.elapsed().as_secs_f64().max(1e-9) / 1000.0;
             let _ = std::fs::write(dir.join("status"), format!("{} ms ({rate:.2}x) {} typing {}\n", now / 1_000_000, m.status(), typing.len()));
         }

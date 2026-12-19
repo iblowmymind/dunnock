@@ -431,7 +431,7 @@ impl Cpu {
             let adj = (((rstk & 7) as i8) << 5) >> 5;
             let s = (self.stkp & 0x3F) as i32;
             let ns = s + adj as i32;
-            let stk_err = ns < 0 || ns > 0o77 || (rstk & 8 != 0 && (s == 0 || ns == 0));
+            let stk_err = !(0..=0o77).contains(&ns) || (rstk & 8 != 0 && (s == 0 || ns == 0));
             stk_new = (self.stkp & 0xC0) | (ns as u8 & 0x3F);
             if stk_err {
                 self.stk_ovf = ns > 0o77;
@@ -963,8 +963,8 @@ impl Cpu {
                 self.cnt = b;
             }
             0o147 => link_load = Some(b),
-            0o150 => self.q = self.q << 1,
-            0o151 => self.q = self.q >> 1,
+            0o150 => self.q <<= 1,
+            0o151 => self.q >>= 1,
             0o152 => self.tioa[t] = (b >> 8) as u8,
             0o155 => {
                 let (p, s) = ((a >> 4) & 15, a & 15);

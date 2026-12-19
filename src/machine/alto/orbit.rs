@@ -840,12 +840,12 @@ mod tests {
 
         // Check DeltaWC = (10*1 + 7)/16 = 1, remaining DBC = 1, remaining width-1 = 0
         assert_eq!(o.f1_bus(0o14), 1);
-        assert_eq!(o.f1_bus(0o15), (1 << 12) | 0);
+        assert_eq!(o.f1_bus(0o15), 1 << 12);
 
         // Extra OrbitFontData after IACS=0 (from Alto branch-delay slot) is ignored
         o.f2(0o13, 0xffff, 60);
         assert_eq!(o.f1_bus(0o14), 1);
-        assert_eq!(o.f1_bus(0o15), (1 << 12) | 0);
+        assert_eq!(o.f1_bus(0o15), 1 << 12);
 
         // Verify the 10 bits were written at buffer A, x=15, y=64..74 (word 4: bits 0..9 = 0xffc0)
         assert_eq!(o.buf[0][15][4], 0xffc0);

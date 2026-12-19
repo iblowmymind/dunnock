@@ -194,7 +194,7 @@ mod tests {
     use crate::cp::micro::MicroOp;
 
     fn op(asrc: u64, afn: u64, ad: u64, cin: bool) -> MicroOp {
-        let w = (0u64 << 44) | (1u64 << 40) | (asrc << 37) | (afn << 34) | (ad << 32) | ((cin as u64) << 30) | (0x8 << 20) | (0x8 << 16) | (1 << 26);
+        let w = (1u64 << 40) | (asrc << 37) | (afn << 34) | (ad << 32) | ((cin as u64) << 30) | (0x8 << 20) | (0x8 << 16) | (1 << 26);
         MicroOp::decode(w)
     }
 

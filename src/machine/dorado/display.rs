@@ -154,7 +154,7 @@ struct ChanLine {
 }
 
 fn neg12(v: u16) -> i64 {
-    ((0x1000 - (v as i64 & 0xFFF)) & 0xFFF) as i64
+    (0x1000 - (v as i64 & 0xFFF)) & 0xFFF
 }
 
 impl ChanLine {
@@ -1314,7 +1314,7 @@ mod tests {
         assert_eq!(dec.mem.get(&0o177037), Some(&0xFFFF));
         d.key(Key::A, true);
         run_lines(&mut d, &mut dec, 70);
-        assert_eq!(dec.mem.get(&0o177035), Some(&(0xFFFF & !(0x8000 >> 5))));
+        assert_eq!(dec.mem.get(&0o177035), Some(&!(0x8000 >> 5)));
         d.key(Key::A, false);
         d.mouse_button(MouseButton::Left, true);
         d.mouse_move(5, -3);
@@ -1333,7 +1333,7 @@ mod tests {
         assert!(dec.boot_timer >= 200 && dec.boot_timer < 330, "{}", dec.boot_timer);
         d.key(Key::Space, true);
         run_lines(&mut d, &mut dec, 100);
-        assert_eq!(dec.mem.get(&0o177037), Some(&(0xFFFF & !(0x8000 >> 9))));
+        assert_eq!(dec.mem.get(&0o177037), Some(&!(0x8000 >> 9)));
     }
 
     #[test]

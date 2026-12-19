@@ -70,7 +70,6 @@ pub struct Devices {
 }
 
 impl Devices {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(mem: Memory, rom: Vec<u8>, host_id: u64, eth: Ethernet, tod: TodClock) -> Devices {
         let mut d = Devices {
             sched: Scheduler::new(),

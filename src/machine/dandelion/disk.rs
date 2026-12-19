@@ -590,13 +590,10 @@ impl ShugartController {
     pub fn read_ktest(&self) -> u16 {
         match self.drive.kind {
             DriveType::Q2040 => 0x40,
-            DriveType::Q2080 => {
-                if (!self.head_select) & 0x10 == 0 {
+            DriveType::Q2080
+                if (!self.head_select) & 0x10 == 0 => {
                     0x40
-                } else {
-                    0
                 }
-            }
             _ => 0,
         }
     }

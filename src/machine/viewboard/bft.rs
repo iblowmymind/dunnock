@@ -717,7 +717,7 @@ impl Session {
                         if e.read_only {
                             if let Ok(md) = std::fs::metadata(&e.host) {
                                 let mut p = md.permissions();
-                                #[allow(clippy::permissions_set_readonly_false)]
+                                #[expect(clippy::permissions_set_readonly_false, reason = "the guest cleared the file's read-only attribute")]
                                 p.set_readonly(false);
                                 ok = std::fs::set_permissions(&e.host, p).is_ok();
                             }

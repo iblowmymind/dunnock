@@ -393,7 +393,7 @@ fn parse_imd(path: &Path, d: &[u8]) -> io::Result<FloppyImage> {
                 _ => return Err(bad("IMD: bad sector record type")),
             };
             let deleted = matches!(kind, 3 | 4 | 7 | 8);
-            let crc_error = matches!(kind, 5 | 6 | 7 | 8) || !present;
+            let crc_error = matches!(kind, 5..=8) || !present;
             sectors.push(Sector {
                 c: cmap.as_ref().map(|m| m[i]).unwrap_or(cyl as u8),
                 h: hmap.as_ref().map(|m| m[i]).unwrap_or(head as u8),
@@ -465,12 +465,11 @@ fn parse_dmk(path: &Path, d: &[u8]) -> io::Result<FloppyImage> {
                 let mut found = None;
                 while k < 7 + 60 {
                     match rd(k) {
-                        Some(m @ (0xfb | 0xf8 | 0xfa | 0xf9)) => {
-                            if !mfm || rd(k - 1) == Some(0xa1) {
+                        Some(m @ (0xf8..=0xfb))
+                            if (!mfm || rd(k - 1) == Some(0xa1)) => {
                                 found = Some((k, m == 0xf8));
                                 break;
                             }
-                        }
                         None => break,
                         _ => {}
                     }

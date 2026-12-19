@@ -642,7 +642,7 @@ mod trace_tests {
         while let Some(c) = chars.next() {
             // '^X' types Ctrl-X.
             if c == '^' {
-                let k = chars.next().and_then(|n| crate::input::Key::from_char(n)).map(|(k, _)| k).unwrap();
+                let k = chars.next().and_then(crate::input::Key::from_char).map(|(k, _)| k).unwrap();
                 typing.push_back((t, crate::input::Key::LCtrl, true));
                 typing.push_back((t + 40_000_000, k, true));
                 typing.push_back((t + 80_000_000, k, false));
@@ -1118,7 +1118,7 @@ mod trace_tests {
                     let ph = rd((0o20 << 16) + 2 * atom)? as u32;
                     let pl = rd((0o20 << 16) + 2 * atom + 1)? as u32;
                     let pa = ((ph & 0xff) << 16) | pl;
-                    let byte = |i: u32| rd(pa + i / 2).map(|w| if i % 2 == 0 { (w >> 8) as u8 } else { w as u8 });
+                    let byte = |i: u32| rd(pa + i / 2).map(|w| if i.is_multiple_of(2) { (w >> 8) as u8 } else { w as u8 });
                     let n = byte(0)?;
                     Some((1..=n as u32).filter_map(byte).map(|b| b as char).collect::<String>())
                 })();
@@ -1130,11 +1130,11 @@ mod trace_tests {
         eprintln!("last fault: va {:o} (page {:o}) task {} type {}", lf.0, lf.0 >> 8, lf.1, lf.2);
         if !pc_hist.is_empty() {
             let mut h: Vec<(u16, u32)> = pc_hist.into_iter().collect();
-            h.sort_by(|a, b| b.1.cmp(&a.1));
+            h.sort_by_key(|e| std::cmp::Reverse(e.1));
             let top: Vec<String> = h.iter().take(40).map(|(pc, n)| format!("{pc:o}:{n}")).collect();
             eprintln!("PC samples: {}", top.join(" "));
             let mut h: Vec<(u32, u32)> = upc_hist.into_iter().collect();
-            h.sort_by(|a, b| b.1.cmp(&a.1));
+            h.sort_by_key(|e| std::cmp::Reverse(e.1));
             let top: Vec<String> = h.iter().take(40).map(|(a, n)| format!("t{}:{:o}:{n}", a >> 16, a & 0xffff)).collect();
             eprintln!("microcode samples: {}", top.join(" "));
         }

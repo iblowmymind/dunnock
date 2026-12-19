@@ -66,11 +66,11 @@ impl AltoPack {
 
     pub fn from_raw(bytes: &[u8]) -> Result<AltoPack, String> {
         const RAW: usize = 267 * 2;
-        if bytes.is_empty() || bytes.len() % RAW != 0 {
+        if bytes.is_empty() || !bytes.len().is_multiple_of(RAW) {
             return Err("not a whole number of 267-word Alto pages".into());
         }
         let n = bytes.len() / RAW;
-        if n % 24 != 0 {
+        if !n.is_multiple_of(24) {
             return Err(format!("{n} pages is not a whole number of 12-sector cylinders"));
         }
         let pages = bytes

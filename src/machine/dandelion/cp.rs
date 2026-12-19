@@ -250,13 +250,10 @@ impl DlionCp {
         if !self.err_trap {
             self.err_trap = true;
             self.err_trap_clicks = match err {
-                ErrTrap::IbEmpty => {
-                    if self.cycle == 1 {
+                ErrTrap::IbEmpty
+                    if self.cycle == 1 => {
                         1
-                    } else {
-                        2
                     }
-                }
                 _ => 2,
             };
         }
@@ -454,11 +451,10 @@ impl DlionCp {
                         self.page_cross = true;
                     }
                 }
-                2 => {
-                    if self.mem_active && !page_cross_cancel && !ib_empty_cancel && !m.load_map {
+                2
+                    if self.mem_active && !page_cross_cancel && !ib_empty_cancel && !m.load_map => {
                         dev.mem.load_mdr(self.ybus);
                     }
-                }
                 _ => {}
             }
         }
@@ -698,9 +694,7 @@ impl DlionCp {
                 1 => T_DISK,
                 2 => T_IOP,
                 _ => {
-                    if dev.display.on {
-                        T_DISPLAY
-                    } else if self.printer_active && dev.wake & (1 << T_DISPLAY) != 0 {
+                    if dev.display.on || (self.printer_active && dev.wake & (1 << T_DISPLAY) != 0) {
                         T_DISPLAY
                     } else {
                         T_REFRESH

@@ -515,15 +515,14 @@ impl Cpu {
                     }
                 }
                 0o15 if emu && self.system == SystemType::Ram3K => self.srb[task as usize] = ((bus >> 1) & 7) as u8,
-                0o17 if emu => {
-                    if self.dev.startf(bus, self.cycle) {
+                0o17 if emu
+                    && self.dev.startf(bus, self.cycle) => {
                         // SIO with the boot bit: the reset happens at the
                         // end of this cycle.
                         self.finish_loads(&mi, task, raddr, bus, alu, cy, sh, dns, new_carry, ram_task);
                         self.reset();
                         return;
                     }
-                }
                 _ => {}
             }
         } else if mi.f1 >= 0o10 || mi.f1 == 3 {
@@ -562,16 +561,14 @@ impl Cpu {
         self.mir_addr = fetch_addr;
     }
 
-    #[allow(clippy::too_many_arguments)]
     #[inline(always)]
     fn finish_loads(&mut self, mi: &Micro, task: u8, raddr: usize, bus: u16, alu: u16, cy: bool, sh: u16, dns: bool, new_carry: bool, ram_task: bool) {
         let ir = self.ir;
         let emu = task == EMULATOR;
-        if mi.bs == 1 && !(mi.f1 == 7 || mi.f2 == 7) {
-            if !(dns && ir & 0o10 != 0) {
+        if mi.bs == 1 && !(mi.f1 == 7 || mi.f2 == 7)
+            && !(dns && ir & 0o10 != 0) {
                 self.r[raddr] = sh;
             }
-        }
         if mi.bs == 4 && ram_task && !(mi.f1 == 7 || mi.f2 == 7) {
             let sb = self.srb[task as usize] as usize;
             self.s[sb][mi.rsel as usize] = self.m;

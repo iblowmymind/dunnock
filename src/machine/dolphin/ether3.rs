@@ -257,7 +257,7 @@ impl Ether3 {
                             // board hears its own packets (p15); Pilot's
                             // EthernetOneHeadD0 sets hearSelf and relies on it.
                             if self.rx_queue.len() < 64 {
-                                self.rx_queue.push_back(pkt.into());
+                                self.rx_queue.push_back(pkt);
                             }
                         }
                         self.out_eop = false;

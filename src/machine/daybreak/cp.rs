@@ -778,9 +778,8 @@ impl DaybreakCp {
                                 eprintln!();
                             }
                         }
-                        if TRACE && self.map_hist.is_some() {
+                        if let Some(h) = self.map_hist.as_mut().filter(|_| TRACE) {
                             let e = mem.read(self.mar);
-                            let h = self.map_hist.as_mut().unwrap();
                             if h.len() >= 400 {
                                 h.pop_front();
                             }

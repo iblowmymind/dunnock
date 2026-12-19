@@ -110,7 +110,7 @@ impl Sa4000 {
     /// InitialAltoD0 microcode `initial` (the boot file's bytes) on
     /// cylinder 0 for the boot PROM.
     pub fn from_alto_pack(pack: &super::altopack::AltoPack, initial: &[u8]) -> io::Result<Self> {
-        if initial.is_empty() || initial.len() % 2 != 0 || initial.len() > (HEADS - 1) * SECTORS * 512 {
+        if initial.is_empty() || !initial.len().is_multiple_of(2) || initial.len() > (HEADS - 1) * SECTORS * 512 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid InitialAltoD0 boot file length"));
         }
         let words: Vec<_> = initial.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
@@ -436,7 +436,7 @@ impl Rdc {
             }
         }
         self.sector = (self.sector + 1) % SECTORS;
-        self.sector_start = self.sector_start + SECTOR_NS;
+        self.sector_start += SECTOR_NS;
         if self.sel_pulses < 2 {
             self.sel_pulses += 1;
         }
@@ -515,7 +515,7 @@ impl Rdc {
             Ev::DataWord(_) => 2,
             _ => 3,
         };
-        let dead = self.abort && self.abort_rec.map_or(true, |r| r < rec);
+        let dead = self.abort && self.abort_rec.is_none_or(|r| r < rec);
         match ev {
             Ev::SectorPulse => self.sector_pulse(),
             Ev::HeaderDone => {

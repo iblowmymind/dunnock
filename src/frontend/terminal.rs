@@ -388,7 +388,7 @@ impl View {
             if focused {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(500));
-                if ui.ctx().input(|i| (i.time * 2.0) as u64 % 2 == 0) {
+                if ui.ctx().input(|i| ((i.time * 2.0) as u64).is_multiple_of(2)) {
                     painter.rect_filled(cursor, 0.0, Color32::WHITE);
                 }
             } else {
@@ -474,7 +474,7 @@ impl View {
                             } else {
                                 Input::Text(char::from(code).into())
                             });
-                        } else if let Some(input) = (!modifiers.command && !modifiers.alt).then_some(()).and_then(|_| match key {
+                        } else if let Some(input) = (!modifiers.command && !modifiers.alt).then_some(()).and(match key {
                                 Key::Enter => Some(Input::Enter),
                                 Key::Backspace => Some(Input::Backspace),
                                 Key::Delete => Some(Input::Delete),

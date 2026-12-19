@@ -331,7 +331,7 @@ impl AltoPack {
     /// can be made contiguous (as Lisp.VirtualMem must be), counting its
     /// leader page.
     pub fn largest_free_run(&self) -> Result<usize, String> {
-        Ok(self.largest_free_runs(1)?)
+        self.largest_free_runs(1)
     }
 
     /// The pages in the `k` longest free runs together: the largest file

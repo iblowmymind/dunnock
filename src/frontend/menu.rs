@@ -441,7 +441,7 @@ fn egui_node(ui: &mut egui::Ui, node: Node, chosen: &mut Option<MenuAction>) {
 
 /// A menu as the native menu bar shows it: without what the application
 /// menu has, and with no separator first, last or after another.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "only the macOS menu bar uses this"))]
 fn native_nodes(nodes: Vec<Node>) -> Vec<Node> {
     let mut out: Vec<Node> = Vec::new();
     for node in nodes {
@@ -477,7 +477,7 @@ enum EditAction {
 struct EditItem {
     action: EditAction,
     /// Native menu identifier.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "only the macOS menu bar uses this"))]
     id: &'static str,
     title: &'static str,
     /// The command's key, with ⌘/Ctrl, and whether Shift is held too.
@@ -529,7 +529,7 @@ impl EditItem {
 }
 
 /// Where the viewport that last had focus is kept, for the native Edit menu.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "only the macOS menu bar uses this"))]
 fn last_viewport_id() -> egui::Id {
     egui::Id::unique("dunnock-last-edit-viewport")
 }
@@ -562,7 +562,7 @@ fn queue_edit(ctx: &egui::Context, viewport: egui::ViewportId, item: &EditItem) 
 }
 
 /// A command from the native Edit menu: for the window that last had focus.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "only the macOS menu bar uses this"))]
 fn dispatch_native_edit(ctx: &egui::Context, item: &EditItem) {
     if let Some(viewport) = ctx.data(|d| d.get_temp::<egui::ViewportId>(last_viewport_id())) {
         queue_edit(ctx, viewport, item);
@@ -659,22 +659,6 @@ pub(crate) fn edit_window_bar(root: &mut egui::Ui) {
     egui::Panel::top("menu").exact_size(height).show(root, |ui| {
         egui::MenuBar::new().ui(ui, edit_menu);
     });
-}
-
-/// Other platforms draw the menu in the window.
-#[cfg(not(target_os = "macos"))]
-pub struct NativeMenu;
-
-#[cfg(not(target_os = "macos"))]
-#[allow(dead_code)]
-impl NativeMenu {
-    pub fn install(_: &egui::Context) -> Option<NativeMenu> {
-        None
-    }
-    pub fn refresh(&mut self, _: MenuState) {}
-    pub fn take_actions(&mut self) -> Vec<MenuAction> {
-        Vec::new()
-    }
 }
 
 /// The macOS application menu, built from the same table, with the
