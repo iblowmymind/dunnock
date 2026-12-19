@@ -118,6 +118,14 @@ xns AA000010 [IO]<Murray>MesaDLion.db
 xns AA000018 [IO]<Murray>DLion.germ
 xns AA000020 [IO]<Murray>OthelloDLion.boot
 
+8010-netexec Network Executive and Installer (Standard Etherboot floppies)
+xns AA000000 <Boot>EtherInitial.db
+xns AA000010 <Boot>Mesa.db
+xns AA000018 <Boot>DLion.germ
+xns AA000020 <Boot>SimpleNetExecDlion.boot
+xns AA000200 <Boot>EIDiskDlion.boot
+xns AA000202 <Boot>InstallerNSDLion.boot
+
 8010-diag Diagnostics
 xns AA000000 [IO]<Murray>EtherInitialDLion.db
 xns AA000008 [IO]<Murray>DiagDLion.db
@@ -127,6 +135,16 @@ xns AA000800 <Boot>EtherInitialDove.db
 xns AA000810 <Boot>MesaDove.db
 xns AA000818 <Boot>Dove.germ
 xns AA000820 <Boot>OthelloDove.boot
+
+6085-netexec Network Executive, Installer and diagnostics (Standard Etherboot floppies)
+xns AA000800 <Boot>EtherInitialDove.db
+xns AA000810 <Boot>MesaDaybreak.db
+xns AA000818 <Boot>Dove.germ
+xns AA000820 <Boot>SimpleNetExecDove.boot
+xns AA000839 <Boot>OfflineDiagnosticsDove.boot
+xns AA00083A <Boot>InstallerNSDove.boot
+xns AA00083C <Boot>OfflineCartTapeDiagDove.boot
+xns AA000842 <Boot>OfflineScnrDiagDove.boot
 
 6085-diag Diagnostics (supply media)
 xns AA000800 <Boot>EtherInitialDove.db
@@ -143,6 +161,16 @@ xns AA000900 <Boot>EtherInitialDuke.db
 xns AA000910 <Boot>MesaDuke.db
 xns AA000918 <Boot>Duke.germ
 xns AA000920 <Boot>OthelloDuke.boot
+
+6085-II-netexec Network Executive, Installer and diagnostics (Standard Etherboot floppies)
+xns AA000900 <Boot>EtherInitialDuke.db
+xns AA000910 <Boot>MesaDuke12k.db
+xns AA000918 <Boot>Duke.germ
+xns AA000920 <Boot>SimpleNetExecDuke.boot
+xns AA000939 <Boot>OfflineDiagnosticsDuke.boot
+xns AA00093A <Boot>InstallerNSDuke.boot
+xns AA00093B <Boot>OfflineScnrDiagDuke.boot
+xns AA00093C <Boot>OfflineCartTapeDiagDuke.boot
 
 6085-II-diag Diagnostics (supply media)
 xns AA000900 <Boot>EtherInitialDuke.db

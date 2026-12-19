@@ -17,7 +17,7 @@ pub(super) struct Boot {
 }
 
 /// An SPP-variant boot transfer (BootServerPacket sppRequest, type 3): the
-/// file in 512-byte data packets numbered from 0, each sent when the
+/// file in 512-byte data packets numbered from 0 (the last one padded), each sent when the
 /// requester's acknowledgement asks for it, then a close request.
 pub(super) struct SppBoot {
     pub(super) name: String,
@@ -154,11 +154,14 @@ impl Boot {
             // A requester boots one file at a time: a transfer it began on
             // another connection was abandoned (a reset part-way).
             spp.retain(|(mac, _), _| *mac != src_mac);
-            let Some((name, data)) = self.read(true, bfn) else {
+            let Some((name, mut data)) = self.read(true, bfn) else {
                 net.log("xns boot: no such boot file".into());
                 return;
             };
             net.log(format!("xns boot: sending {name} ({} bytes) over SPP", data.len()));
+            // The germ takes only whole pages (BootChannelSPP: a data
+            // packet of any other size is cGermFunnyPacket).
+            data.resize(data.len().div_ceil(512).max(1) * 512, 0);
             let mine = (store::now_unix() as u16 ^ theirs).wrapping_mul(0x9e37) | 1;
             spp.insert((src_mac, theirs), SppBoot { name, data, mine, sent: 0 });
         }
@@ -169,11 +172,14 @@ impl Boot {
         let page = &s.data[..s.data.len().min(512)];
         net.frame(src_mac, ET_XNS, &spp_reply(idp, SPP_SEND_ACK, 0, ids, 0, 0, page));
         s.sent = 1;
+        if s.data.len() == 512 {
+            net.frame(src_mac, ET_XNS, &spp_reply(idp, 0, SST_CLOSE_REQUEST, ids, 1, 0, &[]));
+        }
     }
 
     /// An SPP packet of a boot transfer: an acknowledgement asks for the
-    /// page it names (the next one, or the last one again); past the end
-    /// of the file a close request follows, and a close request or
+    /// page it names (the next one, or the last one again); the last page
+    /// is followed by a close request, and a close request or
     /// confirmation from the requester is confirmed and ends the transfer.
     pub(super) fn spp_packet(self: &Arc<Self>, net: &Arc<PupNet>, f: &[u8]) {
         let idp = &f[14..];
@@ -192,14 +198,16 @@ impl Boot {
                 let want = (ack as usize).min(s.sent);
                 let want = if want + 1 < s.sent { s.sent - 1 } else { want };
                 std::thread::sleep(Duration::from_millis(2));
-                let reply = if want < pages {
+                if want < pages {
                     let page = &s.data[want * 512..((want + 1) * 512).min(s.data.len())];
                     s.sent = want + 1;
-                    spp_reply(idp, SPP_SEND_ACK, 0, ids, want as u16, 0, page)
-                } else {
-                    spp_reply(idp, 0, SST_CLOSE_REQUEST, ids, want as u16, 0, &[])
-                };
-                net.frame(src_mac, ET_XNS, &reply);
+                    net.frame(src_mac, ET_XNS, &spp_reply(idp, SPP_SEND_ACK, 0, ids, want as u16, 0, page));
+                }
+                // A requester that has every page asks for nothing more:
+                // the close request follows the last page unasked.
+                if want + 1 >= pages {
+                    net.frame(src_mac, ET_XNS, &spp_reply(idp, 0, SST_CLOSE_REQUEST, ids, pages as u16, 0, &[]));
+                }
             }
             SST_CLOSE_REQUEST | SST_CLOSE_CONFIRM => {
                 net.frame(src_mac, ET_XNS, &spp_reply(idp, 0, SST_CLOSE_CONFIRM, ids, ack, 0, &[]));

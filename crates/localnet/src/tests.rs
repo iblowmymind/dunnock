@@ -103,9 +103,14 @@ fn xns_boot_over_spp() {
         l.send(&ack(seq + 1));
         page = recv(&mut l);
     }
-    assert_eq!(got, data);
+    // The last page is padded: the germ takes only whole pages.
+    assert_eq!(got[..data.len()], data[..]);
+    assert_eq!((got.len(), got[data.len()..].iter().all(|&b| b == 0)), (1536, true));
     check(&page);
     assert_eq!((page[31], rd(&page, 36), rd(&page, 2)), (SST_CLOSE_REQUEST, 3, 42));
+    // The close followed the last page unasked; asking past the end repeats it.
+    let repeat = recv(&mut l);
+    assert_eq!((repeat[31], rd(&repeat, 36)), (SST_CLOSE_REQUEST, 3));
     let mut close = ack(4);
     close[14 + 31] = SST_CLOSE_CONFIRM;
     l.send(&close);
@@ -475,4 +480,60 @@ fn no_frame_from_the_guest_stops_the_servers() {
     });
     assert!(answered, "the servers stopped answering");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A requester acknowledges a boot page only while it still wants one: the
+/// 6085 microcode loader and the Pilot germ took the last page and then
+/// waited for the close, which the server sent only when asked for the
+/// page past the end, so every SPP boot stalled at its last page.
+#[test]
+fn an_spp_boot_closes_right_after_its_last_page_without_being_asked() {
+    let dir = std::env::temp_dir().join(format!("dunnock-sppclose-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Test.boot");
+    std::fs::write(&path, [7u8; 1024]).unwrap();
+    let bf = BootFile::parse(&format!("xns AA000E20 {}", path.display())).unwrap();
+    let s = services::Services { xns_boot: true, boot_files: vec![bf], ..Default::default() };
+    let (tx, rx) = channel();
+    let (net, boot) = start_pup_services(Output::Ethernet10(tx), PUP_NET, s, 0, 0, true);
+    let me = [0, 0, 0xaa, 1, 2, 3];
+    let theirs = 0x4321u16;
+    let frame = |idp: Vec<u8>| {
+        let mut f = vec![0xff; 6];
+        f.extend_from_slice(&me);
+        f.extend_from_slice(&ET_XNS);
+        f.extend(idp);
+        f
+    };
+    let mut request = vec![0u8; 30];
+    request[2..4].copy_from_slice(&42u16.to_be_bytes());
+    request[5] = 9;
+    request.extend([3u16, 0, 0xAA00, 0x0E20, theirs, 0].iter().flat_map(|w| w.to_be_bytes()));
+    boot.xns(&net, &frame(request));
+    // (cc, sst, seq, data bytes) of each SPP packet sent.
+    let sent = |rx: &std::sync::mpsc::Receiver<Vec<u8>>| -> Vec<(u8, u8, u16, usize, u16)> {
+        rx.try_iter()
+            .map(|f| {
+                let idp = &f[14..];
+                let rd = |i: usize| u16::from_be_bytes([idp[i], idp[i + 1]]);
+                (idp[30], idp[31], rd(36), rd(2) as usize - 42, rd(32))
+            })
+            .collect()
+    };
+    let opened = sent(&rx);
+    assert_eq!(opened.iter().map(|p| (p.0, p.1, p.2, p.3)).collect::<Vec<_>>(), [(0x80, 0, 0, 0), (0x40, 0, 0, 512)]);
+    let mine = opened[0].4;
+    // The requester acknowledges page 0, asking for page 1, the last.
+    let mut ack = vec![0u8; 42];
+    ack[2..4].copy_from_slice(&42u16.to_be_bytes());
+    ack[5] = 5;
+    ack[30] = 0x80;
+    ack[32..34].copy_from_slice(&theirs.to_be_bytes());
+    ack[34..36].copy_from_slice(&mine.to_be_bytes());
+    ack[38..40].copy_from_slice(&1u16.to_be_bytes());
+    ack[40..42].copy_from_slice(&5u16.to_be_bytes());
+    boot.xns(&net, &frame(ack));
+    let tail = sent(&rx);
+    assert_eq!(tail.iter().map(|p| (p.0, p.1, p.2, p.3)).collect::<Vec<_>>(), [(0x40, 0, 1, 512), (0, 254, 2, 0)]);
+    std::fs::remove_dir_all(&dir).ok();
 }

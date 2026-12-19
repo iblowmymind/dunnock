@@ -155,6 +155,16 @@ pub(super) const CATEGORIES: &[Category] = &[
                 for disk maintenance.",
             )
                 .network("8010-pilot"),
+            release(
+                "Network Executive • Ethernet",
+                "Copy the files out of the Standard Etherboot floppies into Boot with \
+                scripts/xerox-floppy-files.py IMAGES -o Boot. Enable XNS boot, choose Machine → \
+                Alternate Boot → Ethernet and reset. Verified to the Network Executive menu.",
+            )
+                .media(&[
+                    ("Standard Etherboot Files", "https://ftp.mirrorservice.org/sites/www.bitsavers.org/bits/Xerox/Services/Standard_Etherboot_Files_1.1.2_2.0_Network_Services_11.1.3_1Q91.zip"),
+                ])
+                .network("8010-netexec"),
         ],
     },
     Category {
