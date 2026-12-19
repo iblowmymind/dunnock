@@ -222,46 +222,34 @@ impl BootDevice {
         BootDevice::HeadCleaning,
     ];
 
+    /// Each device's configuration key and name, in declaration order
+    /// (which is also the 8010's AltBoot order).
+    const NAMES: [(&'static str, &'static str); 12] = [
+        ("default", "Normal"),
+        ("rigid-diagnostics", "Rigid disk diagnostics"),
+        ("rigid", "Rigid disk"),
+        ("floppy", "Floppy"),
+        ("ethernet", "Ethernet"),
+        ("ethernet-diagnostics", "Ethernet diagnostics"),
+        ("floppy-diagnostics", "Floppy diagnostics"),
+        ("alternate-ethernet", "Alternate Ethernet"),
+        ("trident1-diagnostics", "Trident 1 diagnostics"),
+        ("trident2-diagnostics", "Trident 2 diagnostics"),
+        ("trident3-diagnostics", "Trident 3 diagnostics"),
+        ("head-cleaning", "Floppy head cleaning"),
+    ];
+
     /// Whether the device exists on the 8010 only.
     pub fn dandelion_only(self) -> bool {
-        matches!(
-            self,
-            BootDevice::AlternateEthernet | BootDevice::TridentDiagnostics1 | BootDevice::TridentDiagnostics2 | BootDevice::TridentDiagnostics3 | BootDevice::HeadCleaning
-        )
+        self as usize >= BootDevice::AlternateEthernet as usize
     }
 
     pub fn key(self) -> &'static str {
-        match self {
-            BootDevice::Default => "default",
-            BootDevice::RigidDiagnostics => "rigid-diagnostics",
-            BootDevice::Rigid => "rigid",
-            BootDevice::Floppy => "floppy",
-            BootDevice::Ethernet => "ethernet",
-            BootDevice::EthernetDiagnostics => "ethernet-diagnostics",
-            BootDevice::FloppyDiagnostics => "floppy-diagnostics",
-            BootDevice::AlternateEthernet => "alternate-ethernet",
-            BootDevice::TridentDiagnostics1 => "trident1-diagnostics",
-            BootDevice::TridentDiagnostics2 => "trident2-diagnostics",
-            BootDevice::TridentDiagnostics3 => "trident3-diagnostics",
-            BootDevice::HeadCleaning => "head-cleaning",
-        }
+        Self::NAMES[self as usize].0
     }
 
     pub fn label(self) -> &'static str {
-        match self {
-            BootDevice::Default => "Normal",
-            BootDevice::RigidDiagnostics => "Rigid disk diagnostics",
-            BootDevice::Rigid => "Rigid disk",
-            BootDevice::Floppy => "Floppy",
-            BootDevice::Ethernet => "Ethernet",
-            BootDevice::EthernetDiagnostics => "Ethernet diagnostics",
-            BootDevice::FloppyDiagnostics => "Floppy diagnostics",
-            BootDevice::AlternateEthernet => "Alternate Ethernet",
-            BootDevice::TridentDiagnostics1 => "Trident 1 diagnostics",
-            BootDevice::TridentDiagnostics2 => "Trident 2 diagnostics",
-            BootDevice::TridentDiagnostics3 => "Trident 3 diagnostics",
-            BootDevice::HeadCleaning => "Floppy head cleaning",
-        }
+        Self::NAMES[self as usize].1
     }
 
     pub fn from_key(s: &str) -> Option<BootDevice> {
@@ -270,20 +258,7 @@ impl BootDevice {
 
     /// The 8010 AltBoot count (seconds the button is held), -1 for none.
     pub fn alt_boot_count(self) -> i32 {
-        match self {
-            BootDevice::Default => -1,
-            BootDevice::RigidDiagnostics => 0,
-            BootDevice::Rigid => 1,
-            BootDevice::Floppy => 2,
-            BootDevice::Ethernet => 3,
-            BootDevice::EthernetDiagnostics => 4,
-            BootDevice::FloppyDiagnostics => 5,
-            BootDevice::AlternateEthernet => 6,
-            BootDevice::TridentDiagnostics1 => 7,
-            BootDevice::TridentDiagnostics2 => 8,
-            BootDevice::TridentDiagnostics3 => 9,
-            BootDevice::HeadCleaning => 10,
-        }
+        self as i32 - 1
     }
 }
 
@@ -381,7 +356,7 @@ impl DateTime {
     /// Parse `YYYY-MM-DD`, `YYYY-MM-DD HH:MM[:SS]` (or with a `T`).
     pub fn parse(s: &str) -> Option<DateTime> {
         let s = s.trim();
-        let (date, time) = match s.split_once(|c| c == ' ' || c == 'T') {
+        let (date, time) = match s.split_once([' ', 'T']) {
             Some((d, t)) => (d, Some(t.trim())),
             None => (s, None),
         };
@@ -756,7 +731,7 @@ impl Config {
             }
             ("system", "memory") => {
                 let kw: usize = v.trim_end_matches(|c: char| c.is_alphabetic()).trim().parse().map_err(|_| bad())?;
-                if kw == 0 || kw > MAX_MEMORY_KW || kw % 128 != 0 {
+                if kw == 0 || kw > MAX_MEMORY_KW || !kw.is_multiple_of(128) {
                     return Err(format!("{section}.{key}: memory must be 128..{MAX_MEMORY_KW} KW in steps of 128"));
                 }
                 self.memory_kw = kw;

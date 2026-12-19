@@ -608,7 +608,7 @@ impl Settings {
                 self.alternate_boot_card(ui, |_, _| {}, "Takes effect at the next reset.");
             }
             Model::Dolphin => self.dolphin_system(ui),
-            Model::ViewBoard1 | Model::ViewBoard2 | Model::ViewBoard3 => self.viewboard_system(ui),
+            Model::ViewBoard(_) => self.viewboard_system(ui),
             Model::Dorado => self.dorado_system(ui),
             Model::Alto => self.alto_system(ui),
             Model::Daybreak | Model::Duke => {
@@ -647,7 +647,7 @@ impl Settings {
     }
 
     fn viewboard_system(&mut self, ui: &mut egui::Ui) {
-        let vb1 = self.edit.model == Model::ViewBoard1;
+        let vb1 = self.edit.model == Model::ViewBoard(crate::machine::viewboard::Variant::One);
         let key = "viewboard.display".to_string();
         let current = self.edit.options.get(&key).cloned().unwrap_or_default();
         let valid = |c: &str| matches!(c, "640x480" | "800x600" | "1024x768") || (vb1 && c == "19in");
@@ -903,22 +903,19 @@ impl Settings {
                 }
             });
         }
-        match model {
-            Model::Alto => widgets::card(ui, "Diablo drive 1", |ui| {
-                show_path(ui, self.edit.option("alto.disk1"));
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Choose…").clicked() {
-                        self.open(Pick::Diablo1);
-                    }
-                    if ui.add_enabled(self.edit.option("alto.disk1").is_some(), egui::Button::new("Remove")).clicked() {
-                        self.edit.options.remove("alto.disk1");
-                    }
-                });
-                widgets::hint(ui, "For a two-drive CopyDisk dump, choose the dump as the rigid disk and leave drive 1 empty.");
-            }),
-            _ => {}
-        }
+        if model == Model::Alto { widgets::card(ui, "Diablo drive 1", |ui| {
+            show_path(ui, self.edit.option("alto.disk1"));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui.button("Choose…").clicked() {
+                    self.open(Pick::Diablo1);
+                }
+                if ui.add_enabled(self.edit.option("alto.disk1").is_some(), egui::Button::new("Remove")).clicked() {
+                    self.edit.options.remove("alto.disk1");
+                }
+            });
+            widgets::hint(ui, "For a two-drive CopyDisk dump, choose the dump as the rigid disk and leave drive 1 empty.");
+        }) }
         if model == Model::Alto {
             widgets::card(ui, "Trident drives", |ui| {
                 ui.horizontal(|ui| {

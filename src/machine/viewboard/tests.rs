@@ -97,9 +97,9 @@ fn page_map_follows_tcallee() {
     for (variant, disp_page) in [(super::Variant::One, 0xffu32), (super::Variant::Two, 0xc1)] {
         let dir = std::env::temp_dir().join(format!("dunnock-vb-map-{}-{variant:?}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut cfg = crate::config::Config { model: crate::machine::Model::ViewBoard2, ..Default::default() };
+        let mut cfg = crate::config::Config { model: crate::machine::Model::ViewBoard(super::Variant::Two), ..Default::default() };
         if variant == super::Variant::One {
-            cfg.model = crate::machine::Model::ViewBoard1;
+            cfg.model = crate::machine::Model::ViewBoard(super::Variant::One);
         }
         let m = super::ViewBoard::new(variant, &cfg).unwrap();
         let b = m.board();
@@ -113,7 +113,7 @@ fn page_map_follows_tcallee() {
         let mapped = (0..0x10000u32).filter(|&v| b.word(MAP + v) & 0xe0 != 0x60).count();
         let n = if variant == super::Variant::One { 1 } else { 2 };
         assert_eq!(mapped as u32, 31 * 256 - 256 + n + 1);
-        assert!((0..0x10000u32).all(|v| translate(b, v << 8).map_or(true, |a| !(0x40000..0x50000).contains(&a))));
+        assert!((0..0x10000u32).all(|v| translate(b, v << 8).is_none_or(|a| !(0x40000..0x50000).contains(&a))));
         let _ = std::fs::remove_dir_all(dir);
     }
 }
@@ -125,9 +125,9 @@ fn page_map_follows_tcallee() {
 fn germ_boots_from_the_virtual_disk() {
     use crate::machine::Machine;
     for (model, variant) in [
-        (crate::machine::Model::ViewBoard1, super::Variant::One),
-        (crate::machine::Model::ViewBoard2, super::Variant::Two),
-        (crate::machine::Model::ViewBoard3, super::Variant::Three),
+        (crate::machine::Model::ViewBoard(super::Variant::One), super::Variant::One),
+        (crate::machine::Model::ViewBoard(super::Variant::Two), super::Variant::Two),
+        (crate::machine::Model::ViewBoard(super::Variant::Three), super::Variant::Three),
     ] {
         let dir = std::env::temp_dir().join(format!("dunnock-vb-boot-{}-{variant:?}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -167,7 +167,7 @@ fn boards_use_their_own_installation_disk_files() {
 #[test]
 fn cursor_position_follows_the_dcb() {
     use crate::machine::Machine;
-    for (model, variant) in [(crate::machine::Model::ViewBoard1, super::Variant::One), (crate::machine::Model::ViewBoard2, super::Variant::Two)] {
+    for (model, variant) in [(crate::machine::Model::ViewBoard(super::Variant::One), super::Variant::One), (crate::machine::Model::ViewBoard(super::Variant::Two), super::Variant::Two)] {
         let cfg = crate::config::Config { model, ..Default::default() };
         let mut m = super::ViewBoard::new(variant, &cfg).unwrap();
         m.run_for(100_000_000);
@@ -603,7 +603,7 @@ mod streams {
     #[test]
     fn viewboard_serves_the_configured_folder() {
         let d = folder("machine");
-        let mut cfg = crate::config::Config { model: crate::machine::Model::ViewBoard2, ..Default::default() };
+        let mut cfg = crate::config::Config { model: crate::machine::Model::ViewBoard(crate::machine::viewboard::Variant::Two), ..Default::default() };
         cfg.options.insert("viewboard.pc_folder".into(), d.to_string_lossy().into_owned());
         let mut m = super::super::ViewBoard::new(super::super::Variant::Two, &cfg).unwrap();
         let va = 0x20000;

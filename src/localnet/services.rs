@@ -108,7 +108,7 @@ impl Capabilities {
                 pup_grapevine: true,
                 xns_clearinghouse: true,
             },
-            Model::Daybreak | Model::Duke | Model::ViewBoard1 | Model::ViewBoard2 | Model::ViewBoard3 => Self {
+            Model::Daybreak | Model::Duke | Model::ViewBoard(_) => Self {
                 pup_boot: false,
                 xns_boot: true,
                 pup_ftp: false,

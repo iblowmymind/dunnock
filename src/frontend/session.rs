@@ -265,6 +265,15 @@ enum Pick {
     Pack(PackDrive),
 }
 
+/// What a session's machine is doing.  `Stopped` is the only state with no
+/// machine: it could not be started, or its emulation failed (the reason).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Power {
+    Running,
+    Paused,
+    Stopped(String),
+}
+
 type Confirm = Box<dyn FnOnce(&mut Session)>;
 
 /// A key or mouse button the guest sees held down.
@@ -280,9 +289,7 @@ pub struct Session {
     pub cfg: Config,
     /// The window is open (closing it only hides it).
     pub visible: bool,
-    /// Running, not paused.
-    pub running: bool,
-    pub error: Option<String>,
+    pub power: Power,
     /// The machine's picture, shared with the manager's preview.
     pub texture: Option<egui::TextureHandle>,
     /// The configuration was changed from the window (media) and saved.
@@ -394,8 +401,7 @@ impl Session {
             id,
             cfg,
             visible: true,
-            running: true,
-            error: None,
+            power: Power::Running,
             texture: None,
             config_changed: false,
             focused: false,
@@ -432,6 +438,18 @@ impl Session {
         self.cfg.display_name()
     }
 
+    pub fn running(&self) -> bool {
+        self.power == Power::Running
+    }
+
+    /// Why there is no machine, if there is none.
+    pub fn error(&self) -> Option<&str> {
+        match &self.power {
+            Power::Stopped(why) => Some(why),
+            Power::Running | Power::Paused => None,
+        }
+    }
+
     /// (Re)create the machine from the configuration: a power cycle.
     fn power_on(&mut self) {
         let old = self.core.lock().machine.take();
@@ -439,17 +457,16 @@ impl Session {
             m.shutdown();
         }
         let machine = match machine::create(&self.cfg) {
+            // After a failed start or a crash the machine is not paused by
+            // anyone's choice: it comes back running.
             Ok(m) => {
-                // After a failed start or a crash the machine is not paused
-                // by anyone's choice: it comes back running.
-                if self.error.take().is_some() {
-                    self.running = true;
+                if self.error().is_some() {
+                    self.power = Power::Running;
                 }
                 Some(m)
             }
             Err(e) => {
-                self.running = false;
-                self.error = Some(e.to_string());
+                self.power = Power::Stopped(e.to_string());
                 None
             }
         };
@@ -458,7 +475,7 @@ impl Session {
         {
             let mut g = self.core.lock();
             g.machine = machine;
-            g.running = self.running;
+            g.running = self.running();
             g.crashed = None;
             g.restart_timing = true;
         }
@@ -502,7 +519,7 @@ impl Session {
     pub fn set_running(&mut self, on: bool) {
         let mut g = self.core.lock();
         if g.machine.is_some() {
-            self.running = on;
+            self.power = if on { Power::Running } else { Power::Paused };
             g.running = on;
             g.restart_timing = true;
             self.wake_runner();
@@ -582,8 +599,7 @@ impl Session {
         let mut g = self.core.lock();
         self.speed = g.speed;
         if let Some(e) = g.crashed.take() {
-            self.running = false;
-                self.error = Some(format!("Emulation stopped: {e}\nPower off and start the machine again."));
+            self.power = Power::Stopped(format!("Emulation stopped: {e}\nPower off and start the machine again."));
         }
         if !self.visible && !preview {
             return;
@@ -734,11 +750,13 @@ impl Session {
 
         let headless = self.headless();
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(egui::Color32::BLACK)).show(root, |ui| {
-            if headless && self.error.is_none() {
+            if let Power::Stopped(e) = &self.power {
+                ui.centered_and_justified(|ui| ui.label(egui::RichText::new(e).color(egui::Color32::WHITE)));
+            } else if headless {
                 // No monitor: the screen area stays dark.
                 let text = egui::RichText::new("(Screen disabled, use serial console)").color(egui::Color32::from_gray(150));
                 ui.centered_and_justified(|ui| ui.label(text));
-            } else if let (Some(tex), None) = (&mut self.texture, &self.error) {
+            } else if let Some(tex) = &mut self.texture {
                 let (rect, sampling) = display.picture(ui.max_rect(), tex.size_vec2(), ctx.pixels_per_point(), expanded);
                 if self.sampling != sampling {
                     // Texture options travel with an upload. Re-send one cached
@@ -754,11 +772,9 @@ impl Session {
                 }
                 ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)), egui::Color32::WHITE);
                 let resp = ui.interact(rect, ui.scope_id().with("picture"), egui::Sense::click());
-                if resp.clicked() && !self.captured && self.running {
+                if resp.clicked() && !self.captured && self.power == Power::Running {
                     self.set_capture(&ctx, true);
                 }
-            } else if let Some(e) = &self.error {
-                ui.centered_and_justified(|ui| ui.label(egui::RichText::new(e).color(egui::Color32::WHITE)));
             }
         });
 
@@ -789,8 +805,7 @@ impl Session {
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
-            let on = self.error.is_none();
-            let running = on && self.running;
+            let running = self.running();
             let (rect, _) = ui.allocate_exact_size(egui::vec2(10., 12.), egui::Sense::hover());
             super::icons::paint(
                 ui.painter(),
@@ -803,15 +818,12 @@ impl Session {
                 ui.label(format!("{:.0}%", self.speed * 100.0));
             }
             // The full error is already in the picture area.
-            let status = if !on {
-                "Stopped".into()
-            } else if self.cfg.model.has_mp() {
-                let mp = self.mp;
-                mp.map(|v| format!("MP {v:04}")).unwrap_or_else(|| "MP ----".into())
-            } else if !self.running {
-                "Paused".into()
-            } else {
-                String::new()
+            let status = match (&self.power, self.mp) {
+                (Power::Stopped(_), _) => "Stopped".into(),
+                (_, Some(mp)) => format!("MP {mp:04}"),
+                (_, None) if self.cfg.model.has_mp() => "MP ----".into(),
+                (Power::Paused, None) => "Paused".into(),
+                (Power::Running, None) => String::new(),
             };
             ui.add(egui::Label::new(status).truncate());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -920,7 +932,7 @@ impl Session {
         MenuState {
             has_machine: true,
             selected: true,
-            running: self.running,
+            running: self.running(),
             model: self.cfg.model,
             boot: self.cfg.alternate_boot(),
             floppy: self.cfg.floppy.as_ref().map(|p| file_name(p)),
@@ -943,7 +955,7 @@ impl Session {
     pub(crate) fn act(&mut self, ctx: &egui::Context, a: MenuAction) {
         let old_display = self.cfg.display;
         match a {
-            MenuAction::StartStop => self.set_running(!self.running),
+            MenuAction::StartStop => self.set_running(!self.running()),
             MenuAction::Consoles => {
                 for c in &mut self.consoles {
                     c.open = true;
@@ -1056,7 +1068,7 @@ impl Session {
     }
 
     fn confirm(&mut self, msg: &str, f: impl FnOnce(&mut Session) + 'static) {
-        if self.running && self.error.is_none() {
+        if self.running() {
             self.confirm = Some((msg.to_string(), Box::new(f)));
         } else {
             f(self);
@@ -1247,10 +1259,9 @@ mod tests {
         wait_for(|| session.core.lock().crashed.is_some());
         wait_for(|| *seen.lock() == [Seen::Shutdown]);
         session.begin_frame(&egui::Context::default(), false);
-        assert!(session.error.as_deref().is_some_and(|e| e.contains("emulation failed")));
-        assert!(!session.running);
+        assert!(session.error().is_some_and(|e| e.contains("emulation failed")));
         session.reset();
-        assert!(session.error.is_none() && session.running && session.core.lock().running);
+        assert!(session.power == Power::Running && session.core.lock().running);
         session.power_off();
     }
 

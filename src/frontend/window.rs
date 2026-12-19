@@ -7,7 +7,7 @@
 //! (`session::Session`); closing it hides it while the machine runs on,
 //! and Show brings it back. Quitting with machines running asks first.
 
-use super::session::{self, MenuAction, MenuState, Request, Session};
+use super::session::{self, MenuAction, MenuState, Power, Request, Session};
 use super::settings::{self, Page, Settings};
 use super::{icons::Icon, style, widgets};
 use crate::config::{Config, NetInterface};
@@ -212,7 +212,7 @@ impl App {
         }
         let mut s = Session::start(p.id.clone(), p.config.clone());
         s.stretch_size = self.library.window_sizes.get(&p.id).copied().map(Into::into);
-        if let Some(e) = &s.error {
+        if let Some(e) = s.error() {
             self.note(format!("{} cannot start: {e}", s.name()));
         }
         self.beeps.lock().unwrap().push(s.beep.clone());
@@ -481,7 +481,7 @@ impl App {
         let ctx = root.ctx().clone();
         let selected_id = self.profile().map(|p| p.id.clone());
         let session = selected_id.as_deref().and_then(|id| self.session_index(id));
-        let running = session.is_some_and(|s| self.sessions[s].running);
+        let running = session.is_some_and(|s| self.sessions[s].running());
         let mut chosen: Option<Tool> = None;
 
         if !super::menu::NATIVE_MENU {
@@ -549,7 +549,7 @@ impl App {
                     let p = &self.library.profiles[index];
                     let s = self.session_index(&p.id).map(|i| &self.sessions[i]);
                     let model = if self.is_external(p) { format!("{} - file", p.config.model_label()) } else { p.config.model_label().to_string() };
-                    let (name, state, lamp, on) = (p.config.display_name(), state_text(s), s.map(|s| s.running), s.is_some());
+                    let (name, state, lamp, on) = (p.config.display_name(), state_text(s), s.map(Session::running), s.is_some());
                     let response = machine_row(ui, &name, &model, state, lamp, self.selected == index);
                     if reorderable {
                         response.dnd_set_drag_payload(MachineDrag(index));
@@ -572,12 +572,11 @@ impl App {
                             }
                         }
                     }
-                    if response.clicked() || response.double_clicked() || response.secondary_clicked() {
-                        if self.selected != index {
+                    if (response.clicked() || response.double_clicked() || response.secondary_clicked())
+                        && self.selected != index {
                             self.selected = index;
                             self.remember_selection();
                         }
-                    }
                     if response.double_clicked() {
                         chosen = Some(Tool::Start);
                     }
@@ -692,7 +691,7 @@ impl App {
                     Tool::Start => self.start(self.selected),
                     Tool::Pause => {
                         if let Some(i) = s {
-                            let on = self.sessions[i].running;
+                            let on = self.sessions[i].running();
                             self.sessions[i].set_running(!on);
                         }
                     }
@@ -993,7 +992,7 @@ impl eframe::App for App {
             }
         }
 
-        if self.sessions.iter().any(|s| s.running) {
+        if self.sessions.iter().any(Session::running) {
             ctx.request_repaint();
         } else {
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -1021,10 +1020,10 @@ fn reveal_label() -> &'static str {
 }
 
 fn state_text(s: Option<&Session>) -> &'static str {
-    match s {
-        Some(s) if s.error.is_some() => "Cannot start",
-        Some(s) if s.running => "Running",
-        Some(_) => "Paused",
+    match s.map(|s| &s.power) {
+        Some(Power::Stopped(_)) => "Cannot start",
+        Some(Power::Running) => "Running",
+        Some(Power::Paused) => "Paused",
         None => "Powered off",
     }
 }
@@ -1039,8 +1038,8 @@ fn system_rows(c: &Config) -> Rows {
         Model::Dandelion => {
             r.push(("Memory".into(), format!("{} KW", c.memory_kw)));
         }
-        Model::ViewBoard1 | Model::ViewBoard2 | Model::ViewBoard3 => {
-            let d = crate::machine::viewboard::display_for(c.model.viewboard_variant().unwrap(), c);
+        Model::ViewBoard(variant) => {
+            let d = crate::machine::viewboard::display_for(variant, c);
             let (w, h) = d.size();
             r.push(("Display".into(), format!("{w} × {h}")));
         }
@@ -1204,7 +1203,7 @@ fn monitor(ui: &mut egui::Ui, session: Option<&Session>, name: &str) {
         painter.text(screen.center(), egui::Align2::CENTER_CENTER, name, egui::TextStyle::Body.resolve(ui.style()), style::ON_BEZEL);
     }
     let label = egui::pos2(screen.left() + 4., (screen.bottom() + rect.bottom()) / 2.);
-    widgets::lamp(painter, label + egui::vec2(4., 0.), session.filter(|s| s.error.is_none()).map(|s| style::tally_on_bezel(s.running)), style::ON_BEZEL.gamma_multiply(0.5));
+    widgets::lamp(painter, label + egui::vec2(4., 0.), session.filter(|s| s.error().is_none()).map(|s| style::tally_on_bezel(s.running())), style::ON_BEZEL.gamma_multiply(0.5));
     painter.text(label + egui::vec2(15., 0.), egui::Align2::LEFT_CENTER, state_text(session), egui::TextStyle::Small.resolve(ui.style()), style::ON_BEZEL);
 }
 

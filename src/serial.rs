@@ -62,56 +62,62 @@ pub fn is_console(spec: &str) -> bool {
     spec.trim().eq_ignore_ascii_case("console")
 }
 
-impl Link {
-    /// Validate a specification without opening anything.
-    pub fn check(spec: &str) -> Result<(), String> {
+/// A link specification, parsed but not opened.
+enum Spec<'a> {
+    None,
+    Console,
+    Listen(u16),
+    Connect(&'a str),
+    File(&'a str),
+    Printer(crate::print::Paper),
+    Laser(crate::print::Paper),
+}
+
+impl Spec<'_> {
+    fn parse(spec: &str) -> Result<Spec<'_>, String> {
         let s = spec.trim();
-        if s.is_empty() || s.eq_ignore_ascii_case("none") || is_console(s) {
-            return Ok(());
-        }
-        match s.split_once(':') {
-            Some(("listen", p)) => p.parse::<u16>().map(|_| ()).map_err(|_| format!("bad port in '{s}'")),
-            Some(("connect", hp)) => match hp.rsplit_once(':') {
-                Some((h, p)) if !h.is_empty() && p.parse::<u16>().is_ok() => Ok(()),
+        let (kind, rest) = s.split_once(':').unwrap_or((s, ""));
+        let paper = || match rest {
+            "" => Ok(crate::print::Paper::LETTER),
+            name => crate::print::Paper::by_name(name).ok_or_else(|| format!("unknown paper size in '{s}'")),
+        };
+        match kind.to_ascii_lowercase().as_str() {
+            "" | "none" if rest.is_empty() => Ok(Spec::None),
+            "console" if rest.is_empty() => Ok(Spec::Console),
+            "listen" => rest.parse().map(Spec::Listen).map_err(|_| format!("bad port in '{s}'")),
+            "connect" => match rest.rsplit_once(':') {
+                Some((host, port)) if !host.is_empty() && port.parse::<u16>().is_ok() => Ok(Spec::Connect(rest)),
                 _ => Err(format!("expected connect:HOST:PORT, got '{s}'")),
             },
-            Some(("file", p)) if !p.is_empty() => Ok(()),
-            Some(("printer" | "4045", p)) => crate::print::Paper::by_name(p).map(|_| ()).ok_or_else(|| format!("unknown paper size in '{s}'")),
-            None if s.eq_ignore_ascii_case("printer") || s == "4045" => Ok(()),
+            "file" if !rest.is_empty() => Ok(Spec::File(rest)),
+            "printer" => paper().map(Spec::Printer),
+            "4045" => paper().map(Spec::Laser),
             _ => Err(format!("expected none, console, listen:PORT, connect:HOST:PORT, file:PATH, printer[:PAPER] or 4045[:PAPER], got '{s}'")),
         }
     }
+}
+
+impl Link {
+    /// Validate a specification without opening anything.
+    pub fn check(spec: &str) -> Result<(), String> {
+        Spec::parse(spec).map(|_| ())
+    }
 
     pub fn open(spec: &str) -> Result<Link, String> {
-        Self::check(spec)?;
-        let s = spec.trim();
-        if s.is_empty() || s.eq_ignore_ascii_case("none") {
-            return Ok(Link::None);
-        }
-        if is_console(s) {
-            return Ok(Link::Console(Arc::new(ConsolePipe::default())));
-        }
-        if s == "4045" || s.starts_with("4045:") {
-            let paper = s.split_once(':').and_then(|(_, p)| crate::print::Paper::by_name(p)).unwrap_or(crate::print::Paper::LETTER);
-            return Ok(Link::Laser(crate::print::diablo::DiabloPrinter::new("4045 Laser CP", paper)));
-        }
-        if s.eq_ignore_ascii_case("printer") || s.to_ascii_lowercase().starts_with("printer:") {
-            let paper = s.split_once(':').and_then(|(_, p)| crate::print::Paper::by_name(p)).unwrap_or(crate::print::Paper::LETTER);
-            return Ok(Link::Printer(crate::print::text::TextPrinter::new("Serial printer", paper)));
-        }
-        let (kind, rest) = s.split_once(':').unwrap();
-        match kind {
-            "listen" => {
-                let l = TcpListener::bind(("127.0.0.1", rest.parse::<u16>().unwrap())).map_err(|e| format!("rs232 {s}: {e}"))?;
-                l.set_nonblocking(true).map_err(|e| e.to_string())?;
-                Ok(Link::Listen { listener: l, client: None })
+        let failed = |e: std::io::Error| format!("rs232 {}: {e}", spec.trim());
+        Ok(match Spec::parse(spec)? {
+            Spec::None => Link::None,
+            Spec::Console => Link::Console(Arc::new(ConsolePipe::default())),
+            Spec::Laser(paper) => Link::Laser(crate::print::diablo::DiabloPrinter::new("4045 Laser CP", paper)),
+            Spec::Printer(paper) => Link::Printer(crate::print::text::TextPrinter::new("Serial printer", paper)),
+            Spec::Listen(port) => {
+                let listener = TcpListener::bind(("127.0.0.1", port)).map_err(failed)?;
+                listener.set_nonblocking(true).map_err(failed)?;
+                Link::Listen { listener, client: None }
             }
-            "connect" => Ok(Link::Connect { addr: rest.to_string(), stream: None, retry_at: Instant::now() }),
-            _ => {
-                let f = std::fs::OpenOptions::new().create(true).append(true).open(rest).map_err(|e| format!("rs232 {s}: {e}"))?;
-                Ok(Link::File(f))
-            }
-        }
+            Spec::Connect(addr) => Link::Connect { addr: addr.to_string(), stream: None, retry_at: Instant::now() },
+            Spec::File(path) => Link::File(std::fs::OpenOptions::new().create(true).append(true).open(path).map_err(failed)?),
+        })
     }
 
     /// The pipe of a console link.
@@ -162,31 +168,22 @@ impl Link {
         if data.is_empty() {
             return;
         }
-        if let Link::File(f) = self {
-            let _ = f.write_all(data);
-            return;
-        }
-        if let Link::Printer(p) = self {
-            p.write(data);
-            return;
-        }
-        if let Link::Laser(p) = self {
-            p.write(data);
-            return;
-        }
-        if let Link::Console(p) = self {
-            let mut out = p.to_host.lock().unwrap();
-            if out.len() < 1 << 20 {
-                out.extend_from_slice(data);
+        match self {
+            Link::None => {}
+            Link::File(f) => drop(f.write_all(data)),
+            Link::Printer(p) => p.write(data),
+            Link::Laser(p) => p.write(data),
+            Link::Console(p) => {
+                let mut out = p.to_host.lock().unwrap();
+                if out.len() < 1 << 20 {
+                    out.extend_from_slice(data);
+                }
             }
-            return;
-        }
-        let failed = match self.stream() {
-            Some(s) => s.write_all(data).is_err(),
-            None => false,
-        };
-        if failed {
-            self.drop_stream();
+            Link::Listen { .. } | Link::Connect { .. } => {
+                if self.stream().is_some_and(|s| s.write_all(data).is_err()) {
+                    self.drop_stream();
+                }
+            }
         }
     }
 
@@ -212,37 +209,35 @@ impl Link {
 
     /// Bytes waiting from the host (at most `max`).
     pub fn receive(&mut self, max: usize) -> Vec<u8> {
-        if let Link::Printer(p) = self {
-            p.poll();
-            return Vec::new();
-        }
-        if let Link::Laser(p) = self {
-            p.poll();
-            return p.take_replies(max.max(1));
-        }
-        if let Link::Console(p) = self {
-            let mut q = p.to_guest.lock().unwrap();
-            let n = q.len().min(max.max(1));
-            return q.drain(..n).collect();
-        }
-        let mut buf = vec![0u8; max.max(1)];
-        let r = match self.stream() {
-            Some(s) => s.read(&mut buf),
-            None => return Vec::new(),
-        };
-        match r {
-            Ok(0) => {
-                self.drop_stream();
+        let max = max.max(1);
+        match self {
+            Link::None | Link::File(_) => Vec::new(),
+            Link::Printer(p) => {
+                p.poll();
                 Vec::new()
             }
-            Ok(n) => {
-                buf.truncate(n);
+            Link::Laser(p) => {
+                p.poll();
+                p.take_replies(max)
+            }
+            Link::Console(p) => {
+                let mut q = p.to_guest.lock().unwrap();
+                let n = q.len().min(max);
+                q.drain(..n).collect()
+            }
+            Link::Listen { .. } | Link::Connect { .. } => {
+                let mut buf = vec![0u8; max];
+                match self.stream().map(|s| s.read(&mut buf)) {
+                    Some(Ok(n)) if n > 0 => buf.truncate(n),
+                    Some(Err(e)) if e.kind() == ErrorKind::WouldBlock => buf.clear(),
+                    // The peer hung up, or the connection failed.
+                    Some(_) => {
+                        self.drop_stream();
+                        buf.clear();
+                    }
+                    None => buf.clear(),
+                }
                 buf
-            }
-            Err(e) if e.kind() == ErrorKind::WouldBlock => Vec::new(),
-            Err(_) => {
-                self.drop_stream();
-                Vec::new()
             }
         }
     }
@@ -261,6 +256,12 @@ mod tests {
         assert!(Link::check("listen:x").is_err());
         assert!(Link::check("serial").is_err());
         assert!(Link::check("console").is_ok());
+        for ok in ["", " None ", "printer", "Printer:a4", "4045", "4045:legal", "connect:[::1]:23"] {
+            assert!(Link::check(ok).is_ok(), "{ok}");
+        }
+        for bad in ["printer:foolscap", "connect:host", "connect::23", "file:", "none:1", "console:x", "tty"] {
+            assert!(Link::check(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

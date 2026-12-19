@@ -68,9 +68,9 @@ fn categories(model: Model) -> &'static [Category] {
         Model::Duke => duke::CATEGORIES,
         Model::Dolphin => dolphin::CATEGORIES,
         Model::Dorado => dorado::CATEGORIES,
-        Model::ViewBoard1 => viewboard::CATEGORIES_1,
-        Model::ViewBoard2 => viewboard::CATEGORIES_2,
-        Model::ViewBoard3 => viewboard::CATEGORIES_3,
+        Model::ViewBoard(crate::machine::viewboard::Variant::One) => viewboard::CATEGORIES_1,
+        Model::ViewBoard(crate::machine::viewboard::Variant::Two) => viewboard::CATEGORIES_2,
+        Model::ViewBoard(crate::machine::viewboard::Variant::Three) => viewboard::CATEGORIES_3,
     }
 }
 
