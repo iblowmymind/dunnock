@@ -341,6 +341,25 @@ mod tests {
         assert_eq!(d.misc_read(0xe9) & 0x08, 0, "timed out");
     }
 
+    /// The draft printer (PSM 6.13) hangs on the IOP's printer port, the
+    /// 8251 at 88h/89h that also serves the maintenance TTY: what the guest
+    /// writes there goes to the `dce` link, a character printer by default.
+    #[test]
+    fn what_the_guest_writes_on_the_printer_port_reaches_the_printer_link() {
+        let dir = std::env::temp_dir().join(format!("dunnock-8010-draft-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("draft.txt");
+        let mut d = devices();
+        d.printer = crate::host::serial::Link::open(&format!("file:{}", f.display())).unwrap();
+        for &b in b"Draft\r\n" {
+            d.tty.write(0x88, b);
+        }
+        d.poll_serial();
+        drop(d);
+        assert_eq!(std::fs::read(&f).unwrap(), b"Draft\r\n");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// The TTY's baud rate comes from counter 0 (16x clock); TTYTask sets
     /// 1200 baud with a divisor of 96.
     #[test]
