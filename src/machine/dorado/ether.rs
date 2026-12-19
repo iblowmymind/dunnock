@@ -1,9 +1,8 @@
 //! The Dorado 3 Mbit/s Experimental Ethernet controller (DskEth board):
 //! tasks EOT = 6 (output) and EIT = 7 (input), slow-I/O registers
 //! EData = 15 and EControl = 16, attached to a simulated wire that carries
-//! the Dolphin emulator's built-in Pup host (boot server, name/time/RIP,
-//! FTP: `dolphin::ether3::BootServer`), reused unchanged through the
-//! `Ether3Node` trait.
+//! Drongo's Pup services and 3 Mb boot server, as the Dolphin's does,
+//! through the `Ether3Node` trait.
 //!
 //! Sources (HM = `txt/Dorado_Hardware_Manual_Sep1981.txt`, line numbers of
 //! the OCR; A/ = `norm/AemuSources.dm!82_/`, M/ = `norm/DMesaSources.dm!85_/`,
@@ -63,7 +62,7 @@
 //!   simulated remote host's inter-packet spacing.
 
 use super::io::Device;
-use crate::machine::dolphin::ether3::{BootServer, Ether3Node, Frame};
+use crate::machine::dolphin::ether3::{Ether3Node, Frame};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
@@ -271,20 +270,14 @@ impl Ether {
         }
     }
 
-    /// A controller whose wire carries the built-in Pup host (host 1, as on
-    /// the Dolphin): microcode boot files `<n>.eb` from `boot_dir`, Alto boot
-    /// files / Breath of Life / BootDirectory as for the Dolphin.
+    /// A controller whose wire carries a Pup boot server alone (Drongo's,
+    /// as on the Dolphin): microcode boot files `<n>.eb` from `boot_dir`,
+    /// Alto boot files, Breath of Life and BootDirectory.
     pub fn with_boot_server(host: u8, boot_dir: PathBuf) -> Ether {
-        Ether::with_servers(host, boot_dir, true)
+        Self::with_server(host, crate::machine::dolphin::ether3::boot_server(boot_dir))
     }
 
-    /// As `with_boot_server`, with the boot service switched on or off.
-    pub fn with_servers(host: u8, boot_dir: PathBuf, boot: bool) -> Ether {
-        let s = BootServer::configured(0o1, boot_dir, boot);
-        Self::with_server(host, s)
-    }
-
-    pub(super) fn with_server(host: u8, s: BootServer) -> Ether {
+    pub(super) fn with_server(host: u8, s: impl Ether3Node + 'static) -> Ether {
         // Host numbers 0 (broadcast/promiscuous), 1 (the server) and 377
         // are not usable for the Dorado itself; use 100 as the Dolphin does.
         let host = if host == 0 || host == 0o1 || host == 0o377 { 0o100 } else { host };

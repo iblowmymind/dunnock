@@ -124,7 +124,7 @@ impl Ether {
 
     /// The node on the standard board's wire as `cfg` sets it.
     pub fn node(cfg: &Config) -> Box<dyn Ether3Node> {
-        crate::machine::dolphin::ether3::node_from(cfg, "alto.boot_dir")
+        crate::machine::dolphin::ether3::node_for(cfg)
     }
 
     /// Plug the wire into `node` in place of the one it was on.

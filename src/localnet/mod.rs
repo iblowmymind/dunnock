@@ -131,7 +131,7 @@ pub fn migrate(cfg: &mut Config) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::machine::dolphin::ether3::{BootServer, Ether3Node};
+    use crate::machine::dolphin::ether3::node_for;
     use drongo::{make_pup, parse_pup, Pup, PupAddr};
 
     fn request(socket: u32, ptype: u8, data: Vec<u8>) -> Vec<u16> {
@@ -151,7 +151,7 @@ mod tests {
             let prefix = run::test_prefix(&format!("{model:?}"));
             let mut cfg = Config { model, net_interface: NetInterface::Local, ..Config::default() };
             cfg.options.insert("localnet.prefix".into(), prefix.display().to_string());
-            let mut server = BootServer::for_machine(&cfg, Default::default());
+            let mut server = node_for(&cfg);
             let lookup = request(4, 0o220, b"GrapevineRServer".to_vec());
             let mut now = 0;
             let reply = (0..500).find_map(|_| {

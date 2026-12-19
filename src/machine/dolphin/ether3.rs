@@ -1,4 +1,4 @@
-//! The D0 3 Mb Ethernet controller and a Pup boot server on its wire.
+//! The D0 3 Mb Ethernet controller, and what is on its wire.
 //!
 //! The board is full duplex and uses two microcode tasks: an output task
 //! (unit 0, first on the controller address chain) and an input task
@@ -29,7 +29,7 @@
 //! packet has gone; IOAttn on output signals an error.
 
 use super::Controller;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 
 /// Word time on a 2.94 Mb/s Experimental Ethernet.
@@ -487,25 +487,97 @@ pub fn machine_host(cfg: &crate::config::Config) -> u8 {
     }
 }
 
-/// What is on the other end of the machine's 3 Mb wire: a host Ethernet
-/// adapter carrying it as ContrAlto does when the machine is attached to
-/// one, else the built-in Pup host (silent unless the local network
-/// services are chosen).  `dir` is the boot server's folder.
-/// The node on a machine's wire as `cfg` sets it, with the boot server's
-/// folder from option `dir_key` (`alto.boot_dir`, `dolphin.boot_dir`).
-pub fn node_from(cfg: &crate::config::Config, dir_key: &str) -> Box<dyn Ether3Node> {
-    node_for(cfg, cfg.option(dir_key).filter(|s| !s.is_empty()).map(Into::into).unwrap_or_default())
+/// What is on the other end of the machine's 3 Mb wire, as `cfg` sets
+/// it: a host Ethernet adapter, carrying it as ContrAlto does; the Pup
+/// services and boot server of the Drongo server on the machine's prefix;
+/// or nothing.
+pub fn node_for(cfg: &crate::config::Config) -> Box<dyn Ether3Node> {
+    match cfg.net_interface {
+        crate::config::NetInterface::Pcap => match crate::host::net::ether3::HostEther3::open(&cfg.pcap_device, machine_host(cfg)) {
+            Ok(n) => Box::new(n),
+            Err(e) => {
+                eprintln!("dunnock: cannot open network adapter {}: {e}; network disabled", cfg.pcap_device);
+                Box::new(Quiet)
+            }
+        },
+        crate::config::NetInterface::Local => Box::new(Drongo(crate::localnet::run::pup3_for(cfg))),
+        crate::config::NetInterface::None | crate::config::NetInterface::NetHub => Box::new(Quiet),
+    }
 }
 
-pub fn node_for(cfg: &crate::config::Config, dir: PathBuf) -> Box<dyn Ether3Node> {
-    if cfg.net_interface == crate::config::NetInterface::Pcap {
-        match crate::host::net::ether3::HostEther3::open(&cfg.pcap_device, machine_host(cfg)) {
-            Ok(n) => return Box::new(n),
-            Err(e) => eprintln!("dunnock: cannot open network adapter {}: {e}; network disabled", cfg.pcap_device),
+/// A wire with nothing else on it.
+pub struct Quiet;
+
+impl Ether3Node for Quiet {
+    fn receive(&mut self, _frame: &[u16], _now_ns: u64) {}
+    fn poll(&mut self, _now_ns: u64) -> Option<Frame> {
+        None
+    }
+}
+
+/// Drongo's Pup services on the wire: FTP, Leaf, LookupFile, Grapevine,
+/// name, time, gateway, and its 3 Mb boot server (microcode, EFTP boot
+/// files, BootDirectory, Breath of Life).
+impl Ether3Node for drongo::Pup3 {
+    fn receive(&mut self, frame: &[u16], now_ns: u64) {
+        if std::env::var_os("D0ETHERLOG").is_some() {
+            let head: Vec<String> = frame.iter().take(40).map(|w| format!("{w:o}")).collect();
+            eprintln!("ether3 {now_ns}: D0 sent {} words: {}", frame.len(), head.join(" "));
+        }
+        match frame.get(1) {
+            Some(&NS) if frame.len() >= 17 => drop(self.receive_ns(frame, now_ns)),
+            Some(&PUP) if frame.len() >= 13 => drop(self.receive(frame, now_ns)),
+            _ => {}
         }
     }
-    Box::new(BootServer::for_machine(cfg, dir))
+    fn poll(&mut self, now_ns: u64) -> Option<Frame> {
+        if let Some(boot) = self.boot.as_mut().filter(|_| std::env::var_os("D0FTPLOG").is_some()) {
+            for l in boot.log.drain(..) {
+                eprintln!("{now_ns}: {l}");
+            }
+        }
+        drongo::Pup3::poll(self, now_ns)
+    }
+    fn next_event(&self) -> u64 {
+        drongo::Pup3::next_event(self)
+    }
 }
+
+/// The Drongo server's Pup services, once it is up.
+pub struct Drongo(crate::localnet::run::Pending<drongo::Pup3>);
+
+impl Ether3Node for Drongo {
+    fn receive(&mut self, frame: &[u16], now_ns: u64) {
+        if let Some(p) = self.0.get() {
+            Ether3Node::receive(p, frame, now_ns);
+        }
+    }
+    fn poll(&mut self, now_ns: u64) -> Option<Frame> {
+        Ether3Node::poll(self.0.get()?, now_ns)
+    }
+    fn next_event(&self) -> u64 {
+        self.0.ready().map_or(u64::MAX, Ether3Node::next_event)
+    }
+}
+
+/// A Pup boot server alone on a wire, serving the boot files in `dir`
+/// (`<octal>.eb`, `<octal>.boot`, BootDirectory, BreathOfLife), for the
+/// machines' test harnesses.
+pub fn boot_server(dir: PathBuf) -> drongo::Pup3 {
+    let services = drongo::services::Services { pup_boot: true, boot_dir: Some(dir), ..Default::default() };
+    drongo::Pup3::new(1, services, -(PERIOD_SHIFT_SECS as i64))
+}
+
+/// The 3 Mb Ethernet types the services answer.
+const PUP: u16 = 0o1000;
+/// Xerox Network Systems (Internet Datagram Protocol) packets, which
+/// Pilot 11 and later use beside Pup.
+const NS: u16 = 0o3000;
+
+/// The 14610 days (40 years, ten leap days) from 1986 to 2026: the
+/// emulated network's clock runs this far behind the host's, keeping the
+/// month, day and time of day.
+const PERIOD_SHIFT_SECS: u64 = 14_610 * 86_400;
 
 /// A machine's own File server folders from before the shared local
 /// services (`<prefix>.file_share.<n>.name` and `.dir`, or the single
@@ -527,515 +599,4 @@ pub fn legacy_share_rows(opts: &std::collections::BTreeMap<String, String>, pref
     }
     rows.retain(|(_, d)| !d.trim().is_empty());
     rows
-}
-
-/// A Pup "MiscServices" boot server answering D0 microcode requests
-/// (pupType 264b) with the boot file `BFI + 3000b`, sent as data packets of
-/// 3N words (pupType 265b, PupID = 1,,packet number) and an empty end packet.
-pub struct BootServer {
-    pub host: u8,
-    pub dir: PathBuf,
-    overrides: BTreeMap<u16, crate::localnet::BootFile>,
-    boot_store: Option<crate::localnet::store::FileStore>,
-    /// Frames to send: time due, frame, and whether it is an EFTP packet
-    /// to resend until acknowledged.
-    pending: VecDeque<(u64, Frame, bool)>,
-    pub log: Vec<String>,
-    eftp: Option<Eftp>,
-    /// The Pup services (FTP, Leaf, LookupFile, Grapevine, name, time,
-    /// gateway) of the Drongo server on the machine's prefix, once it is up.
-    pup: Option<crate::localnet::run::Pending<drongo::Pup3>>,
-    /// Name the server answers to in name and address lookups.
-    pub name: String,
-    /// The Alto Ethernet boot loader (EtherBoot.asm, 254 words starting with
-    /// its encapsulation), when the boot directory has one as
-    /// `BreathOfLife`: broadcast as a Breath of Life packet every five
-    /// seconds, as a Pup gateway's Breather does, for Altos (and Alto
-    /// emulators) that were booted from the Ethernet.
-    bol: Option<Vec<u16>>,
-    bol_next: u64,
-    /// The boot service is switched on: microcode and boot-file requests,
-    /// the boot directory and Breath of Life are answered.  Off, the
-    /// host can still serve FTP and Grapevine if enabled.
-    pub boot: bool,
-}
-
-/// An EFTP transfer of a boot file in answer to a BootFileRequest (Pup type
-/// 244b), as the Pilot germ makes for the boot file it should run.  The
-/// server sends EFTPData (30b) packets of up to 512 bytes, each acknowledged
-/// by an EFTPAck (31b) carrying the same sequence number in the Pup ID, and
-/// finishes with EFTPEnd (32b); unacknowledged packets are resent.
-struct Eftp {
-    dst: u8,
-    socket: [u16; 2],
-    data: Vec<u16>,
-    seq: u16,
-    /// The end packet has been sent (and is what awaits an ack).
-    ending: bool,
-    tries: u32,
-}
-
-const PUP: u16 = 0o1000;
-const MICROCODE_REQUEST: u16 = 0o264;
-const MICROCODE_ANSWER: u16 = 0o265;
-const BOOT_FILE_REQUEST: u16 = 0o244;
-const EFTP_DATA: u16 = 0o30;
-const EFTP_ACK: u16 = 0o31;
-const EFTP_END: u16 = 0o32;
-/// The server's socket for EFTP boot transfers.
-const EFTP_SOCKET: u16 = 0o1234;
-/// Words of file data per EFTP packet (512 bytes).
-const EFTP_CHUNK: usize = 256;
-/// How long the server takes to answer an acknowledgement.  A real server
-/// (an Alto or IFS) took milliseconds, and the germ arms its receiver only
-/// after its own packet has gone, so an instant answer would be missed.
-const EFTP_TURNAROUND_NS: u64 = 10_000_000;
-/// Retransmission interval for unacknowledged EFTP packets.
-const EFTP_RETRY_NS: u64 = 1_000_000_000;
-const MISC_SOCKET: u16 = 4;
-/// 3 Mb Ethernet type of a Breath of Life packet.
-const BREATH_OF_LIFE: u16 = 0o602;
-/// 3 Mb Ethernet type of Xerox Network Systems (Internet Datagram Protocol)
-/// packets, which Pilot 11 and later use beside Pup.
-const NS: u16 = 0o3000;
-/// Interval between Breath of Life packets.
-const BOL_PERIOD_NS: u64 = 5_000_000_000;
-/// Seconds from 1 January 1901 (the NS and Pilot epoch) to 1 January 1970.
-const EPOCH_1901_TO_1970: u64 = 2_177_452_800;
-
-/// The 14610 days (40 years, ten leap days) from 1986 to 2026: the
-/// emulated network's clock runs this far behind the host's, keeping the
-/// month, day and time of day.
-const PERIOD_SHIFT_SECS: u64 = 14_610 * 86_400;
-
-/// Unix time as this emulated network's time servers give it: the host's
-/// clock moved back 40 years. Pilot's universal IDs carry the seconds
-/// since 1 January 1968 as their sequence, and a Dolphin's packed page
-/// label keeps only bit 2 of the three high bits of it (RDC.PackedLabel:
-/// sequence0Bit2, sequence0Bits3Thru15), so a volume made after 2001 gets
-/// labels that no longer match its root page's ID and cannot be asserted.
-pub fn period_unix_time() -> u64 {
-    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    unix.saturating_sub(PERIOD_SHIFT_SECS)
-}
-const BFI_OFFSET: u16 = 0o3000;
-/// Words of file data per answer packet (3N for the EPROM loader).
-const CHUNK: usize = 3 * 84;
-
-impl BootServer {
-    pub fn new(host: u8, dir: PathBuf) -> BootServer {
-        let bol = dir.is_dir().then(|| std::fs::read(dir.join("BreathOfLife")).ok()).flatten().map(|b| b.chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect());
-        BootServer {
-            host, dir, overrides: BTreeMap::new(), boot_store: None,
-            pending: VecDeque::new(), log: Vec::new(), eftp: None, pup: None,
-            name: "Dunnock".into(), bol, bol_next: BOL_PERIOD_NS, boot: true,
-        }
-    }
-
-    /// A 3 Mb machine's local network services: the boot service of its
-    /// boot folder and boot file table, and the other Pup services from
-    /// the Drongo server on its prefix.
-    pub fn for_machine(cfg: &crate::config::Config, dir: PathBuf) -> Self {
-        let services = crate::localnet::services_for(cfg);
-        let mut server = Self::new(1, dir);
-        server.boot = services.pup_boot;
-        if server.boot {
-            server.configure_boot_files(&services);
-        } else {
-            server.bol = None;
-        }
-        if cfg.net_interface == crate::config::NetInterface::Local {
-            server.pup = Some(crate::localnet::run::pup3_for(cfg));
-        }
-        server
-    }
-
-    /// The Drongo Pup services, once they are up.
-    fn services(&mut self) -> Option<&mut drongo::Pup3> {
-        self.pup.as_mut()?.get()
-    }
-
-    fn configure_boot_files(&mut self, services: &crate::localnet::services::Services) {
-        use crate::localnet::{store::FileStore, BootFile};
-        for file in &services.boot_files {
-            if !file.xns {
-                if let Ok(number) = u16::try_from(file.number) {
-                    self.overrides.entry(number).or_insert_with(|| file.clone());
-                }
-            }
-        }
-        let store = FileStore::new(services.shares.clone());
-        if self.boot && self.bol.is_none() {
-            let source = "[Indigo]<PupGateway>Calaveras>Private>EtherBoot.mesa";
-            self.bol = BootFile::resolve(source, &store)
-                .and_then(|path| std::fs::read(path).ok())
-                .and_then(|bytes| Self::ether_boot(&bytes));
-        }
-        self.boot_store = Some(store);
-    }
-
-    /// EtherBoot.mesa's bootLoaderProgram is an octal array with a
-    /// commented address before each word. Check every address so an
-    /// incomplete source cannot put a truncated loader on the wire.
-    fn ether_boot(bytes: &[u8]) -> Option<Vec<u16>> {
-        let mut packet = Vec::new();
-        let text = String::from_utf8_lossy(bytes);
-        for line in text.split(['\r', '\n']) {
-            let Some((address, data)) = line.trim().strip_prefix("--").and_then(|s| s.split_once("--")) else { continue };
-            let Ok(index) = usize::from_str_radix(address.trim(), 8) else { continue };
-            if index != 0o31 + packet.len() {
-                return None;
-            }
-            let (word, _) = data.trim().split_once('B')?;
-            packet.push(u16::from_str_radix(word, 8).ok()?);
-        }
-        (packet.len() == 0o426 - 0o31 + 1 && packet.starts_with(&[0, 0o602])).then_some(packet)
-    }
-
-    /// The built-in Pup host with its boot service on or off.  Off, it
-    /// answers nothing, as on a wire with no servers.
-    pub fn configured(host: u8, dir: PathBuf, boot: bool) -> BootServer {
-        let mut s = BootServer::new(host, dir);
-        s.boot = boot;
-        if !boot {
-            s.bol = None;
-        }
-        s
-    }
-
-    /// Whether the host answers anything at all.
-    fn on(&self) -> bool {
-        self.boot || self.pup.is_some()
-    }
-
-    fn answers_host(&mut self, dst: u8) -> bool {
-        dst == self.host || self.services().is_some_and(|p| p.has_host(dst))
-    }
-
-    /// The Breath of Life packet: broadcast, from this host, of type 602b,
-    /// carrying the loader after its own two encapsulation words, 256 words
-    /// in all.
-    fn breath_of_life(&self, loader: &[u16]) -> Frame {
-        let mut f = vec![self.host as u16, BREATH_OF_LIFE];
-        f.extend_from_slice(&loader[2.min(loader.len())..]);
-        f.resize(256, 0);
-        f
-    }
-
-    /// Answer BootDirectory requests (MiscServices socket 4, Pup type 257b).
-    fn boot_dir_receive(&mut self, frame: &[u16], now: u64) -> bool {
-        let ptype = frame[3] & 0xff;
-        if !self.boot || frame[7] != 0 || frame[8] != MISC_SOCKET || ptype != 0o257 {
-            return false;
-        }
-        let from = frame[0] as u8;
-        let socket = [frame[10], frame[11]];
-        let id = [frame[4], frame[5]];
-        // A directory longer than one Pup goes out as several
-        // replies, 5 ms apart; the NetExec takes every reply that
-        // comes while it listens.
-        let packets = self.boot_directory();
-        self.log.push(format!("boot directory request from {from:o}: {} packets", packets.len()));
-        for (k, data) in packets.into_iter().enumerate() {
-            let mut f = self.pup(from, socket, MISC_SOCKET, 0o260, id, &data);
-            f[2] = (data.len() * 2 + 22) as u16;
-            self.pending.push_back((now + 2_000_000 + k as u64 * 5_000_000, f, false));
-        }
-        true
-    }
-
-    /// The boot file directory (BootDirReply, 260b): for each boot file
-    /// this server has, its number, creation date (Alto time, seconds since
-    /// 1901) and name as a BCPL string, padded to a word.  The names come
-    /// from a `BootDirectory` file in the boot directory, in the format of
-    /// [Indigo]<Portola>BootDirectory.txt: lines of an octal boot file
-    /// number and a name, `;` and `--` starting comments.  Split into
-    /// packets of at most 532 bytes of data.
-    fn boot_directory(&self) -> Vec<Vec<u16>> {
-        let mut packets = Vec::new();
-        let mut out = Vec::new();
-        let text = if self.dir.is_dir() {
-            std::fs::read_to_string(self.dir.join("BootDirectory")).unwrap_or_default()
-        } else {
-            String::new()
-        };
-        let mut entries = Vec::new();
-        for line in text.lines() {
-            let line = line.split(';').next().unwrap_or("").split("--").next().unwrap_or("");
-            let mut it = line.split_whitespace();
-            let (Some(n), Some(name)) = (it.next(), it.next()) else { continue };
-            let Ok(bfn) = u16::from_str_radix(n, 8) else { continue };
-            if !self.overrides.contains_key(&bfn) {
-                entries.push((bfn, name));
-            }
-        }
-        for (&bfn, file) in &self.overrides {
-            let leaf = file.file.rsplit(['>', '/', '\\']).next().unwrap_or_default();
-            let name = leaf.split('!').next().unwrap_or_default();
-            // CedarNetExec's name would also match its "Cedar" command.
-            let name = if bfn == 0o200 && name.eq_ignore_ascii_case("CedarNetExec.boot") { "NetCedar.boot" } else { name };
-            entries.push((bfn, name));
-        }
-        for (bfn, name) in entries {
-            let Some(meta) = self.path(bfn).and_then(|p| std::fs::metadata(p).ok()) else { continue };
-            let name = name.as_bytes();
-            let record = 3 + 1 + name.len() / 2;
-            if name.len() > 255 {
-                continue;
-            }
-            if (out.len() + record) * 2 > 532 {
-                packets.push(std::mem::take(&mut out));
-            }
-            let unix = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-            // Mirrored archive dates are already in the guest's era.
-            let t = if unix < PERIOD_SHIFT_SECS { unix } else { unix - PERIOD_SHIFT_SECS } + EPOCH_1901_TO_1970;
-            out.extend_from_slice(&[bfn, (t >> 16) as u16, t as u16]);
-            let mut b = vec![name.len() as u8];
-            b.extend_from_slice(name);
-            if b.len() % 2 == 1 {
-                b.push(0);
-            }
-            out.extend(b.chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]])));
-        }
-        packets.push(out);
-        packets
-    }
-
-    /// Boot file `bfn` (octal): `<bfn>.eb` (microcode and Pilot boot files
-    /// in Ethernet format) or `<bfn>.boot` (an Alto boot file, sent as is).
-    fn path(&self, bfn: u16) -> Option<std::path::PathBuf> {
-        if let Some(file) = self.overrides.get(&bfn) {
-            return file.path(self.boot_store.as_ref()?);
-        }
-        if self.dir.as_os_str().is_empty() {
-            return None;
-        }
-        ["eb", "boot"].iter().map(|x| self.dir.join(format!("{bfn:o}.{x}"))).find(|p| p.is_file())
-    }
-
-    fn file(&self, bfn: u16) -> Option<Vec<u16>> {
-        let b = std::fs::read(self.path(bfn)?).ok()?;
-        Some(b.chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect())
-    }
-
-    /// A Pup from this host's `src_socket` to `dst`'s `socket`.
-    fn pup(&self, dst: u8, socket: [u16; 2], src_socket: u16, ptype: u16, id: [u16; 2], data: &[u16]) -> Frame {
-        let mut f = vec![(dst as u16) << 8 | self.host as u16, PUP];
-        f.push(((data.len() * 2) as u16) + 0o26);
-        f.push(ptype);
-        f.extend_from_slice(&id);
-        f.push(dst as u16);
-        f.extend_from_slice(&socket);
-        f.push(self.host as u16);
-        f.push(0);
-        f.push(src_socket);
-        f.extend_from_slice(data);
-        f.push(0xffff);
-        f
-    }
-
-    /// Queue the EFTP packet the transfer is waiting to have acknowledged.
-    fn eftp_send(&mut self, now: u64) {
-        let Some(e) = &self.eftp else { return };
-        let off = e.seq as usize * EFTP_CHUNK;
-        let f = if off < e.data.len() {
-            let end = (off + EFTP_CHUNK).min(e.data.len());
-            self.pup(e.dst, e.socket, EFTP_SOCKET, EFTP_DATA, [0, e.seq], &e.data[off..end])
-        } else {
-            self.pup(e.dst, e.socket, EFTP_SOCKET, EFTP_END, [0, e.seq], &[])
-        };
-        let ending = off >= e.data.len();
-        let e = self.eftp.as_mut().unwrap();
-        e.ending = ending;
-        e.tries = 0;
-        self.pending.retain(|p| !p.2);
-        self.pending.push_back((now + EFTP_TURNAROUND_NS, f, true));
-    }
-
-    fn eftp_receive(&mut self, frame: &[u16], now: u64) {
-        let ptype = frame[3] & 0xff;
-        let from = frame[0] as u8;
-        if ptype == BOOT_FILE_REQUEST {
-            let bfn = frame[5];
-            let socket = [frame[10], frame[11]];
-            let Some(words) = self.file(bfn) else {
-                self.log.push(format!("boot file request for {bfn:o} from {from:o}: no such file"));
-                return;
-            };
-            // A repeated request restarts a transfer to the same requester.
-            self.log.push(format!("boot file request for {bfn:o} from {from:o}: {} words", words.len()));
-            self.eftp = Some(Eftp { dst: from, socket, data: words, seq: 0, ending: false, tries: 0 });
-            self.eftp_send(now);
-            return;
-        }
-        let Some(e) = &mut self.eftp else { return };
-        if from != e.dst || frame[7..9] != [0, EFTP_SOCKET] || frame[5] != e.seq {
-            return;
-        }
-        if ptype == EFTP_ACK {
-            if e.ending {
-                self.log.push(format!("boot file sent to {from:o}"));
-                self.eftp = None;
-                self.pending.retain(|p| !p.2);
-            } else {
-                e.seq += 1;
-                self.eftp_send(now);
-            }
-        }
-    }
-
-    fn answer(&self, dst: u8, socket: [u16; 2], id: u16, seq: u16, data: &[u16]) -> Frame {
-        let mut f = vec![(dst as u16) << 8 | self.host as u16, PUP];
-        f.push(((data.len() * 2) as u16) + 0o26);
-        f.push(MICROCODE_ANSWER);
-        f.push(id);
-        f.push(seq);
-        f.push(dst as u16);
-        f.push(socket[0]);
-        f.push(socket[1]);
-        f.push(self.host as u16);
-        f.push(0);
-        f.push(MISC_SOCKET);
-        f.extend_from_slice(data);
-        f.push(0xffff);
-        f
-    }
-}
-
-impl Ether3Node for BootServer {
-    fn receive(&mut self, frame: &[u16], now: u64) {
-        if std::env::var_os("D0ETHERLOG").is_some() {
-            let head: Vec<String> = frame.iter().take(40).map(|w| format!("{w:o}")).collect();
-            eprintln!("ether3 {now}: D0 sent {} words: {}", frame.len(), head.join(" "));
-        }
-        if !self.on() {
-            return;
-        }
-        if frame.len() >= 17 && frame[1] == NS {
-            if let Some(pup) = self.services() {
-                pup.receive_ns(frame, now);
-            }
-            return;
-        }
-        if frame.len() < 13 || frame[1] != PUP {
-            return;
-        }
-        let dst = (frame[0] >> 8) as u8;
-        if dst != 0 && !self.answers_host(dst) {
-            return;
-        }
-        if self.boot && (dst == 0 || dst == self.host) {
-            if self.boot_dir_receive(frame, now) {
-                return;
-            }
-            let ptype = frame[3] & 0xff;
-            if ptype == MICROCODE_REQUEST {
-                let from = frame[0] as u8;
-                let id = frame[4];
-                let bfi = frame[5];
-                let socket = [frame[10], frame[11]];
-                let bfn = bfi.wrapping_add(BFI_OFFSET);
-                let Some(words) = self.file(bfn) else {
-                    self.log.push(format!("request for {bfn:o} from {from:o}: no such file"));
-                    return;
-                };
-                self.log.push(format!("request for {bfn:o} from {from:o}: {} words", words.len()));
-                self.pending.clear();
-                let body = &words[words.len().min(256)..];
-                let mut t = now + 1_000_000;
-                for (k, c) in body.chunks(CHUNK).enumerate() {
-                    self.pending.push_back((t, self.answer(from, socket, id, k as u16, c), false));
-                    t += (c.len() as u64 + 20) * WORD_NS + 2_000_000;
-                }
-                let n = body.len().div_ceil(CHUNK) as u16;
-                self.pending.push_back((t, self.answer(from, socket, id, n, &[]), false));
-                return;
-            }
-            if ptype == BOOT_FILE_REQUEST || (self.eftp.is_some() && frame[7..9] == [0, EFTP_SOCKET]) {
-                self.eftp_receive(frame, now);
-                return;
-            }
-        }
-        if let Some(pup) = self.services() {
-            pup.receive(frame, now);
-        }
-    }
-
-    fn poll(&mut self, now: u64) -> Option<Frame> {
-        if !self.log.is_empty() && std::env::var_os("D0FTPLOG").is_some() {
-            for l in self.log.drain(..) {
-                eprintln!("{now}: {l}");
-            }
-        }
-        if let Some(f) = self.services().and_then(|p| p.poll(now)) {
-            return Some(f);
-        }
-        if now >= self.bol_next {
-            if let Some(loader) = &self.bol {
-                self.bol_next = now + BOL_PERIOD_NS;
-                if self.eftp.is_none() {
-                    return Some(self.breath_of_life(loader));
-                }
-            }
-        }
-        if self.pending.front().is_some_and(|p| p.0 <= now) {
-            let (_, f, eftp) = self.pending.pop_front().unwrap();
-            if let (true, Some(e)) = (eftp, &mut self.eftp) {
-                // Keep a copy to resend if no acknowledgement comes.
-                e.tries += 1;
-                if e.tries <= 20 {
-                    self.pending.push_back((now + EFTP_RETRY_NS, f.clone(), true));
-                } else {
-                    self.log.push("boot file transfer abandoned".into());
-                    self.eftp = None;
-                }
-            }
-            Some(f)
-        } else {
-            None
-        }
-    }
-
-    fn next_event(&self) -> u64 {
-        let bol = if self.bol.is_some() { self.bol_next } else { u64::MAX };
-        let pup = self.pup.as_ref().and_then(|p| p.ready()).map_or(u64::MAX, |p| p.next_event());
-        self.pending.front().map_or(u64::MAX, |p| p.0).min(pup).min(bol)
-    }
-}
-
-#[cfg(test)]
-mod boot_tests {
-    use super::*;
-    use crate::config::{Config, NetInterface};
-
-    #[test]
-    fn pup_overrides_coexist_with_folder_files_and_resolve_versions() {
-        let dir = std::env::temp_dir().join(format!("dunnock-boot-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("BootDirectory"), "10 NetExec.boot\n200 Old.boot\n").unwrap();
-        std::fs::write(dir.join("10.boot"), [1, 2]).unwrap();
-        std::fs::write(dir.join("200.boot"), [3, 4]).unwrap();
-        std::fs::write(dir.join("New.boot!1"), [5, 6]).unwrap();
-        std::fs::write(dir.join("New.boot!2"), [7, 8]).unwrap();
-        let mut cfg = Config { net_interface: NetInterface::Local, ..Config::default() };
-        cfg.options.insert("localnet.prefix".into(), crate::localnet::run::test_prefix("boot-overrides").display().to_string());
-        cfg.options.insert("localnet.file_share.1.name".into(), "TEST".into());
-        cfg.options.insert("localnet.file_share.1.dir".into(), dir.display().to_string());
-        crate::localnet::services::set_boot_rows(&mut cfg.options, &[
-            "pup 200 [Cyan]<TEST>New.boot".into(),
-            "xns 10 missing".into(),
-            format!("pup 201 {}", dir.join("New.boot!1").display()),
-        ]);
-        cfg.options.insert("localnet.pup_boot".into(), "true".into());
-        let server = BootServer::for_machine(&cfg, dir.clone());
-        assert_eq!(server.file(0o10), Some(vec![0x0102]));
-        assert_eq!(server.file(0o200), Some(vec![0x0708]));
-        assert_eq!(server.file(0o201), Some(vec![0x0506]));
-        let names: Vec<_> = server.boot_directory().into_iter().flatten().flat_map(u16::to_be_bytes).collect();
-        let names = String::from_utf8_lossy(&names);
-        assert!(names.contains("NetExec.boot"));
-        assert!(names.contains("New.boot"));
-        assert!(!names.contains("Old.boot") && !names.contains("!1"));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
 }

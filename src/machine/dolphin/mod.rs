@@ -28,8 +28,6 @@ use cpu::{BootReason, Cpu, IoBus, CYCLE_NS};
 /// Crystal frequencies Dolphins were built with, in MHz; a microinstruction
 /// cycle is four crystal periods (40 MHz: 100 ns).
 pub const CRYSTALS: [f64; 3] = [40.0, 44.5, 50.0];
-/// The option naming the boot server's folder.
-const BOOT_DIR: &str = "dolphin.boot_dir";
 use mem::Storage;
 use std::io;
 
@@ -397,7 +395,7 @@ pub fn default_boards(rom_dir: &std::path::Path) -> Vec<Box<dyn Controller>> {
 
 /// The standard boards plus an RDC, with `disk` mounted as drive 0.
 pub fn boards_with_disk(rom_dir: &std::path::Path, disk: Option<rdc::Sa4000>) -> Vec<Box<dyn Controller>> {
-    let server = ether3::BootServer::new(0o1, rom_dir.join("boot"));
+    let server = ether3::boot_server(rom_dir.join("boot"));
     let mut v: Vec<Box<dyn Controller>> =
         vec![Box::new(ether3::Ether3::new(0o100, Box::new(server))), Box::new(utvfc::Utvfc::new(utvfc::Terminal::Csl))];
     if let Some(d) = disk {
@@ -433,7 +431,7 @@ impl Dolphin {
             None => None,
         };
         let boards: Vec<Box<dyn Controller>> = vec![
-            Box::new(ether3::Ether3::new(ether3::machine_host(cfg), ether3::node_from(cfg, BOOT_DIR))),
+            Box::new(ether3::Ether3::new(ether3::machine_host(cfg), ether3::node_for(cfg))),
             Box::new(utvfc::Utvfc::new(set.terminal)),
             // The RDC is fitted whether or not a pack is mounted.
             Box::new(rdc::Rdc::new(disk)),
@@ -610,7 +608,7 @@ impl Machine for Dolphin {
         if old.network_differs(new) {
             for e in self.bus.boards.iter_mut().filter_map(|b| b.as_ether3()) {
                 e.set_node(Box::new(crate::machine::alto::ether::SilentWire));
-                e.set_node(ether3::node_from(new, BOOT_DIR));
+                e.set_node(ether3::node_for(new));
             }
         }
         failures.finish()

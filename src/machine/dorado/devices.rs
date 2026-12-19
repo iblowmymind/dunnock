@@ -12,11 +12,7 @@ use crate::video::Framebuffer;
 
 /// The node on the Ethernet's wire as `cfg` sets it.
 fn network_node(cfg: &Config) -> Box<dyn crate::machine::dolphin::ether3::Ether3Node> {
-    // D1BOOTDIR: boot-server files from there instead (debugging aid).
-    let dir = cfg.option("dorado.boot_dir").filter(|s| !s.is_empty()).map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("D1BOOTDIR").map(Into::into))
-        .unwrap_or_default();
-    crate::machine::dolphin::ether3::node_for(cfg, dir)
+    crate::machine::dolphin::ether3::node_for(cfg)
 }
 
 /// Plug the Ethernet into the wire `new` sets, if it differs from `old`'s.
