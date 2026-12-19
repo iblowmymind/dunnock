@@ -83,6 +83,9 @@ Dunnock offers some new and exciting features:
 
 ## Changelog 
 
+**Unreleased**
+- Storage ▸ Convert Alto Pack makes an Alto pack (.dsk or .bfs) into a Dorado T-300 (partition 19), Dorado T-80 (partition 5) or Dolphin SA4000 disk image, from any machine's menu. It replaces importing an Alto pack chosen as the Dorado's or Dolphin's rigid disk
+
 **v1.2.0 (12/19/2026)**
 - Add 8010 Trident support (T-80, T-300)
 - Add 8010 Serial console support and emulator built-in console - this coupled with Trident lets the 8000 Services 11.2 software boot and run! (Connectivity currently untested; File, Mail, Print etc. services not included in media)
