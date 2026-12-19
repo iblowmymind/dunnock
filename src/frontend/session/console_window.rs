@@ -10,7 +10,7 @@ pub(super) struct ConsoleWindow {
     pub port: &'static str,
     pipe: Arc<ConsolePipe>,
     terminal: terminal::Terminal,
-    pub view: terminal::View,
+    view: terminal::View,
     pub open: bool,
 }
 
@@ -38,8 +38,23 @@ impl ConsoleWindow {
         input.serial_bytes(screen.application_cursor(), screen.bracketed_paste())
     }
 
+    /// The window's viewport, for machine `id`.
+    fn viewport(&self, id: &str) -> egui::ViewportId {
+        egui::ViewportId::from_hash_of(("console", id, self.port))
+    }
+
+    /// Open the window, or bring it forward if it is open, with the
+    /// keyboard on the terminal (the View menu's item for this port).
+    pub fn bring_forward(&mut self, ctx: &egui::Context, id: &str) {
+        if self.open {
+            ctx.send_viewport_cmd_to(self.viewport(id), egui::ViewportCommand::Focus);
+        }
+        self.open = true;
+        self.view.request_focus();
+    }
+
     pub fn window(&mut self, ctx: &egui::Context, machine: &str, id: &str) {
-        let vid = egui::ViewportId::from_hash_of(("console", id, self.port));
+        let vid = self.viewport(id);
         let builder = egui::ViewportBuilder::default()
             .with_title(format!("{machine} – {} console", self.port))
             .with_inner_size([660., 420.])

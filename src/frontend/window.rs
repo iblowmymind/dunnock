@@ -1157,7 +1157,13 @@ fn monitor(ui: &mut egui::Ui, session: Option<&Session>, name: &str) {
     }
     let label = egui::pos2(screen.left() + 4., (screen.bottom() + rect.bottom()) / 2.);
     widgets::lamp(painter, label + egui::vec2(4., 0.), session.filter(|s| s.error().is_none()).map(|s| style::tally_on_bezel(s.running())), style::ON_BEZEL.gamma_multiply(0.5));
-    painter.text(label + egui::vec2(15., 0.), egui::Align2::LEFT_CENTER, state_text(session), egui::TextStyle::Small.resolve(ui.style()), style::ON_BEZEL);
+    let small = egui::TextStyle::Small.resolve(ui.style());
+    let state = painter.text(label + egui::vec2(15., 0.), egui::Align2::LEFT_CENTER, state_text(session), small.clone(), style::ON_BEZEL);
+    // The maintenance panel beside the state, in figures that keep their
+    // width as the code changes.
+    if let Some(mp) = session.and_then(Session::mp_label) {
+        painter.text(egui::pos2(state.right() + 12., label.y), egui::Align2::LEFT_CENTER, mp, egui::FontId::monospace(small.size), style::ON_BEZEL);
+    }
 }
 
 /// A toolbar button: the icon over its label, flat until the pointer is

@@ -65,8 +65,9 @@ pub enum MenuAction {
     ScanRemove,
     Import,
     Remove,
-    /// Open the serial console windows again.
-    Consoles,
+    /// Open (or bring forward) a serial console's window, by its
+    /// position in the View menu.
+    Console(usize),
     /// Open the colour monitor's window again.
     ColourMonitor,
     /// Make an Alto pack into a Dorado or Dolphin disk (a utility, there
@@ -90,6 +91,7 @@ impl MenuAction {
             MenuAction::Zoom(Zoom::In) => "CmdOrCtrl+=",
             MenuAction::Zoom(Zoom::Out) => "CmdOrCtrl+-",
             MenuAction::StatusBar => "CmdOrCtrl+Shift+B",
+            MenuAction::Console(index) => return CONSOLE_KEYS.get(index).copied(),
             MenuAction::FullScreen if mac => "Ctrl+Cmd+F",
             MenuAction::FullScreen => "F11",
             // The application menu's standard keys; in the window, Ctrl+Q
@@ -110,6 +112,9 @@ impl MenuAction {
         matches!(self, MenuAction::About | MenuAction::Configuration | MenuAction::Exit)
     }
 }
+
+/// The serial consoles' shortcuts, by their position in the View menu.
+const CONSOLE_KEYS: [&str; 9] = ["CmdOrCtrl+1", "CmdOrCtrl+2", "CmdOrCtrl+3", "CmdOrCtrl+4", "CmdOrCtrl+5", "CmdOrCtrl+6", "CmdOrCtrl+7", "CmdOrCtrl+8", "CmdOrCtrl+9"];
 
 /// Further keys for an action besides its menu shortcut.
 const ALIASES: [(MenuAction, egui::Modifiers, egui::Key); 1] = [(MenuAction::Zoom(Zoom::In), egui::Modifiers::COMMAND, egui::Key::Plus)];
@@ -158,8 +163,9 @@ pub(crate) struct MenuState {
     pub display: DisplaySettings,
     /// With an SPO fitted: the page on the scanner glass, if any.
     pub scanner: Option<Option<String>>,
-    /// The machine has serial ports set to `console`.
-    pub consoles: bool,
+    /// The names of the machine's serial ports set to `console`, in View
+    /// menu order; `MenuAction::Console` takes the position.
+    pub consoles: Vec<&'static str>,
     /// The machine has a colour monitor.
     pub colour: bool,
 }
@@ -182,7 +188,7 @@ impl MenuState {
             fullscreen: false,
             display: DisplaySettings::default(),
             scanner: None,
-            consoles: false,
+            consoles: Vec::new(),
             colour: false,
         };
         if let Some(cfg) = cfg {
@@ -253,7 +259,7 @@ fn menus(st: &MenuState) -> Vec<(&'static str, Vec<Node>)> {
     let fixed = on && !st.display.free_stretch;
     let d = st.display;
     let scales = (1..=4).map(|s| radio(MenuAction::Scale(s), format!("{s}×"), fixed, fixed && d.scale == f32::from(s))).collect();
-    let view = vec![
+    let mut view = vec![
         item(MenuAction::Zoom(Zoom::Actual), "Actual Size", fixed),
         item(MenuAction::Zoom(Zoom::In), "Zoom In", fixed),
         item(MenuAction::Zoom(Zoom::Out), "Zoom Out", fixed),
@@ -264,14 +270,21 @@ fn menus(st: &MenuState) -> Vec<(&'static str, Vec<Node>)> {
         check(MenuAction::Linear(false), "Nearest-Neighbour Filtering", on, on && !d.linear),
         check(MenuAction::Linear(true), "Linear Filtering", on, on && d.linear),
         Node::Separator,
+    ];
+    // Each serial console on its own row, with its own key, set off above
+    // the status bar.
+    if !st.consoles.is_empty() {
+        view.extend(st.consoles.iter().enumerate().map(|(i, name)| item(MenuAction::Console(i), *name, on)));
+        view.push(Node::Separator);
+    }
+    view.extend([
         check(MenuAction::StatusBar, "Status Bar", on, on && d.status_bar),
         Node::Separator,
         item(MenuAction::FullScreen, if st.fullscreen { "Exit Full Screen" } else { "Enter Full Screen" }, on),
         item(MenuAction::Screenshot, "Save Screenshot…", on),
-        item(MenuAction::Consoles, "Serial Consoles", on && st.consoles),
         item(MenuAction::ColourMonitor, "Colour Monitor", on && st.colour),
         item(MenuAction::DisplaySettings, "Display Settings…", st.selected),
-    ];
+    ]);
 
     vec![
         (
@@ -938,6 +951,33 @@ mod tests {
         assert!(out.modifiers.command && !out.modifiers.shift);
         let new = MenuAction::NewMachine.shortcut().unwrap();
         assert!(new.modifiers.command && new.modifiers.shift && new.logical_key == egui::Key::N);
+    }
+
+    /// View > Serial Consoles opened every console at once, with no key:
+    /// now each console has its own row and ⌘/Ctrl+number, in a section
+    /// of its own directly above Status Bar.
+    #[test]
+    fn each_serial_console_has_its_own_view_item_and_key_above_the_status_bar() {
+        let mut st = MenuState::idle(None);
+        st.has_machine = true;
+        st.selected = true;
+        st.consoles = vec!["Printer port (TTY)", "RS232C port"];
+        let view = menus(&st).into_iter().find(|(t, _)| *t == "View").unwrap().1;
+        let at = |action| view.iter().position(|n| matches!(n, Node::Item { action: a, .. } if *a == action)).unwrap();
+        let status = at(MenuAction::StatusBar);
+        assert_eq!(at(MenuAction::Console(0)), status - 3);
+        assert_eq!(at(MenuAction::Console(1)), status - 2);
+        assert_eq!(view[status - 1], Node::Separator);
+        assert_eq!(view[status - 4], Node::Separator);
+        assert!(matches!(&view[status - 3], Node::Item { text, enabled: true, .. } if text == "Printer port (TTY)"));
+        let key = MenuAction::Console(1).shortcut().unwrap();
+        assert!(key.modifiers.command && !key.modifiers.shift && key.logical_key == egui::Key::Num2);
+        assert_eq!(MenuAction::Console(9).accelerator(), None, "only nine number keys");
+        // No consoles: no empty section.
+        st.consoles.clear();
+        let view = menus(&st).into_iter().find(|(t, _)| *t == "View").unwrap().1;
+        let status = view.iter().position(|n| matches!(n, Node::Item { action: MenuAction::StatusBar, .. })).unwrap();
+        assert!(view[status - 1] == Node::Separator && view[status - 2] != Node::Separator);
     }
 
     #[test]

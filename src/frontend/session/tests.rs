@@ -443,3 +443,22 @@ fn runner_progresses_during_a_frame_and_parks_on_pause() {
     }
     session.power_off().unwrap();
 }
+
+/// The manager's machine card showed only "Running": the maintenance
+/// panel code was in the machine window's status bar alone. Both now
+/// show the same label.
+#[test]
+fn the_machine_card_and_status_bar_share_the_mp_label() {
+    let (mut session, _) = fake_session("mp-label", false);
+    assert_eq!(session.cfg.model, Model::Dandelion);
+    assert_eq!(session.mp_label().as_deref(), Some("MP ----"), "before the guest sets it");
+    session.mp = Some(150);
+    assert_eq!(session.mp_label().as_deref(), Some("MP 0150"));
+    session.power = Power::Stopped("no PROMs".into());
+    assert_eq!(session.mp_label(), None, "a machine that could not start has no panel to show");
+    session.power = Power::Paused;
+    session.cfg.model = Model::Alto;
+    session.mp = None;
+    assert_eq!(session.mp_label(), None, "the Alto has no maintenance panel");
+    session.power_off_unsaved();
+}

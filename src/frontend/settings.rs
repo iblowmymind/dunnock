@@ -96,6 +96,40 @@ mod layout_tests {
         }
     }
 
+    /// The 8010's Raven was a checkbox on the System page, away from the
+    /// ports, so it read as a duplicate of Printer = printer. It is now a
+    /// choice on the Connectivity page, beside the serial ports, that
+    /// leaves them alone.
+    #[test]
+    fn the_8010_laser_printer_is_chosen_beside_the_serial_ports() {
+        let ctx = egui::Context::default();
+        style::install(&ctx);
+        ctx.memory_mut(|m| m.set_everything_is_visible(true));
+        let mut settings = Settings::new("test".into(), &Config::default(), Page::Network, true, PathBuf::new());
+        let texts = |settings: &mut Settings, page: Page| {
+            let mut width = 0.;
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                ui.set_width(440.);
+                match page {
+                    Page::Network => settings.network(ui),
+                    _ => settings.system(ui),
+                }
+                width = ui.min_size().x;
+            });
+            output.textures_delta.clear();
+            assert!(width <= 441., "{page:?}: {width}");
+            output.shapes.iter().filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        let network = texts(&mut settings, Page::Network);
+        assert!(network.iter().any(|t| t == "Laser printer"), "{network:?}");
+        assert!(network.iter().any(|t| t == "Nothing attached"), "{network:?}");
+        let system = texts(&mut settings, Page::System);
+        assert!(!system.iter().any(|t| t.contains("Raven")), "{system:?}");
+    }
+
     #[test]
     fn alto_hardware_fits_and_preserves_xm_memory() {
         let ctx = egui::Context::default();
@@ -603,8 +637,6 @@ impl Settings {
                             });
                         });
                     });
-                    ui.checkbox(&mut self.edit.print_server, "Laser printer (Raven, on the LSEP)")
-                        .on_hover_text("For print servers: the pages it prints open in the print dialog.");
                 });
                 self.alternate_boot_card(ui, |_, _| {}, "Takes effect at the next reset.");
             }
@@ -1203,6 +1235,19 @@ impl Settings {
             }
         });
         if d {
+            widgets::card(ui, "Laser printer", |ui| {
+                widgets::form(ui, "lsep", |ui| {
+                    widgets::row(ui, "LSEP", |ui| {
+                        let label = |on: bool| if on { "Raven laser printer" } else { "Nothing attached" };
+                        egui::ComboBox::from_id_salt("lsep").width(240.0).selected_text(label(self.edit.print_server)).show_ui(ui, |ui| {
+                            for on in [false, true] {
+                                ui.selectable_value(&mut self.edit.print_server, on, label(on));
+                            }
+                        });
+                    });
+                });
+                widgets::hint(ui, "The Options card's printer port, separate from Serial and Printer above: the Raven is fed scan lines by the processor, not characters. Its pages open in the print dialog.");
+            });
             widgets::card(ui, "Monitor", |ui| {
                 ui.checkbox(&mut self.edit.headless, "Headless operation");
                 widgets::hint(ui, "Disables the monitor, useful for Services operation. Use a serial console on Printer.");

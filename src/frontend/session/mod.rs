@@ -810,11 +810,10 @@ impl Session {
                 ui.label(format!("{:.0}%", self.speed * 100.0));
             }
             // The full error is already in the picture area.
-            let status = match (&self.power, self.mp) {
+            let status = match (&self.power, self.mp_label()) {
                 (Power::Stopped(_), _) => "Stopped".into(),
                 _ if self.halted.is_some() => self.halted.clone().unwrap_or_default(),
-                (_, Some(mp)) => format!("MP {mp:04}"),
-                (_, None) if self.cfg.model.has_mp() => "MP ----".into(),
+                (_, Some(mp)) => mp,
                 (Power::Paused, None) => "Paused".into(),
                 (Power::Running, None) => String::new(),
             };
@@ -918,6 +917,18 @@ impl Session {
         }
     }
 
+    /// The maintenance panel as the status bar and the manager's machine
+    /// card show it: "MP 0150", "MP ----" before the guest has set it, and
+    /// None on a machine without one or that could not start.
+    pub(crate) fn mp_label(&self) -> Option<String> {
+        match (&self.power, self.mp) {
+            (Power::Stopped(_), _) => None,
+            (_, Some(mp)) => Some(format!("MP {mp:04}")),
+            (_, None) if self.cfg.model.has_mp() => Some("MP ----".into()),
+            (_, None) => None,
+        }
+    }
+
     // ---- Menus ----
 
     /// What the menus show for this machine.
@@ -936,7 +947,7 @@ impl Session {
             fullscreen: self.fullscreen,
             display: self.cfg.display,
             scanner: self.scanner.as_ref().map(|glass| glass.page().map(|p| p.name)),
-            consoles: !self.consoles.is_empty(),
+            consoles: self.consoles.iter().map(|c| c.port).collect(),
             colour: self.colour.fitted(),
         }
     }
@@ -947,10 +958,9 @@ impl Session {
         match a {
             MenuAction::StartStop => self.set_running(!self.running()),
             MenuAction::ColourMonitor => self.colour.open = true,
-            MenuAction::Consoles => {
-                for c in &mut self.consoles {
-                    c.open = true;
-                    c.view.request_focus();
+            MenuAction::Console(index) => {
+                if let Some(c) = self.consoles.get_mut(index) {
+                    c.bring_forward(ctx, &self.id);
                 }
             }
             MenuAction::Reset => self.power_on(),
