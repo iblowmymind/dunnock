@@ -33,16 +33,21 @@ impl ScanPage {
     }
 }
 
-static GLASS: Mutex<Option<ScanPage>> = Mutex::new(None);
+/// One scanner's glass, shared between the machine that scans it and the
+/// window that puts pages on it.
+#[derive(Debug, Default)]
+pub struct Glass(Mutex<Option<ScanPage>>);
 
-/// Place a page on the glass (None removes it).
-pub fn place(page: Option<ScanPage>) {
-    *GLASS.lock().unwrap() = page;
-}
+impl Glass {
+    /// Place a page on the glass (None removes it).
+    pub fn place(&self, page: Option<ScanPage>) {
+        *self.0.lock().unwrap() = page;
+    }
 
-/// The page on the glass.
-pub fn page() -> Option<ScanPage> {
-    GLASS.lock().unwrap().clone()
+    /// The page on the glass.
+    pub fn page(&self) -> Option<ScanPage> {
+        self.0.lock().unwrap().clone()
+    }
 }
 
 /// Load the page in `path`.

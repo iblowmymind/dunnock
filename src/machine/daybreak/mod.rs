@@ -1339,6 +1339,10 @@ impl Daybreak {
 }
 
 impl Machine for Daybreak {
+    fn scanner(&self) -> Option<std::sync::Arc<crate::scan::Glass>> {
+        self.io.lpo.scanner.as_ref().map(|s| s.glass.clone())
+    }
+
     fn consoles(&self) -> Vec<(&'static str, std::sync::Arc<crate::serial::ConsolePipe>)> {
         let ports = [("RS232C port A", &self.rs232), ("DCE port", &self.dce)];
         ports.into_iter().filter_map(|(name, l)| l.console().map(|p| (name, p))).collect()

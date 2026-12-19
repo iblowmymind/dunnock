@@ -230,6 +230,11 @@ pub trait Machine: Send {
     fn consoles(&self) -> Vec<(&'static str, std::sync::Arc<crate::serial::ConsolePipe>)> {
         Vec::new()
     }
+    /// The glass of the machine's scanner, if it has one, for the window
+    /// to put pages on.
+    fn scanner(&self) -> Option<std::sync::Arc<crate::scan::Glass>> {
+        None
+    }
     /// Hard reset (power cycle) preserving loaded media.
     fn reset(&mut self);
     /// Keyboard bell / speaker tone currently sounding, in Hz.

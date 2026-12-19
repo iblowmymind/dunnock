@@ -356,13 +356,9 @@ fn main() {
     }
 
     if headless || !cfg!(feature = "gui") {
-        let mut m = match machine::create(&cfg) {
-            Ok(m) => m,
-            Err(e) => {
-                eprintln!("dunnock: {e}");
-                std::process::exit(1);
-            }
-        };
+        // Held to the end of the run: no other machine may write these.
+        let _images = dunnock::media::ImageLocks::acquire(cfg.images()).unwrap_or_else(|e| die(e));
+        let mut m = machine::create(&cfg).unwrap_or_else(|e| die(e));
         // If the emulation panics, what the guest wrote to its disks is
         // still good: save it before going down.
         let run = std::panic::AssertUnwindSafe(|| run_headless(m.as_mut(), seconds, shot, shot_every, print_mp, realtime, script));

@@ -947,6 +947,13 @@ impl Config {
         [&mut self.hard_disk, &mut self.floppy, &mut self.eeprom, &mut self.boot_rom].into_iter().chain(self.trident_disks.iter_mut()).flatten()
     }
 
+    /// The disk images the machine writes to: its rigid disk, packs and
+    /// floppy (see `media::ImageLocks`).
+    pub fn images(&self) -> Vec<PathBuf> {
+        let packs = self.options.iter().filter(|(key, value)| (key.starts_with("alto.trident") || *key == "alto.disk1") && !value.is_empty());
+        [&self.hard_disk, &self.floppy].into_iter().chain(&self.trident_disks).flatten().cloned().chain(packs.map(|(_, value)| PathBuf::from(value))).collect()
+    }
+
     /// Whether the machine uses the 8010's large-disk (Trident) controller.
     pub fn uses_trident(&self) -> bool {
         self.model == Model::Dandelion && self.trident_controller

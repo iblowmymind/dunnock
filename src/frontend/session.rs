@@ -9,8 +9,8 @@ use super::{style, widgets};
 use crate::config::{Config, DateTime};
 use crate::frontend::console;
 use crate::input::{Key, MouseButton};
-use crate::machine::daybreak::sysconfig;
 use crate::machine::{self, Machine, Model};
+use crate::media::ImageLocks;
 use eframe::egui;
 use super::file_dialog::FileDialog;
 use parking_lot::FairMutex;
@@ -302,6 +302,8 @@ pub struct Session {
     mp: Option<u16>,
     pixels: Vec<u32>,
     core: Arc<FairMutex<Core>>,
+    /// The machine's hold on its disk images, against other machines.
+    locks: ImageLocks,
     runner: Option<std::thread::JoinHandle<()>>,
     message: Option<(String, Instant)>,
     phosphor: Vec<f32>,
@@ -326,6 +328,8 @@ pub struct Session {
     shot: Option<Vec<u8>>,
     /// Terminal windows on the serial ports set to `console`.
     consoles: Vec<ConsoleWindow>,
+    /// The glass of the machine's scanner, if it has one.
+    scanner: Option<Arc<crate::scan::Glass>>,
 }
 
 /// A terminal window on a serial port set to `console`.
@@ -410,6 +414,7 @@ impl Session {
             mp: None,
             pixels: Vec::new(),
             core,
+            locks: ImageLocks::default(),
             runner,
             message: None,
             phosphor: Vec::new(),
@@ -429,6 +434,7 @@ impl Session {
             raise: true,
             shot: None,
             consoles: Vec::new(),
+            scanner: None,
         };
         s.power_on();
         s
@@ -456,7 +462,13 @@ impl Session {
         if let Some(mut m) = old {
             m.shutdown();
         }
-        let machine = match machine::create(&self.cfg) {
+        // The old machine's images are free again; take the new one's.
+        self.locks = ImageLocks::default();
+        let created = ImageLocks::acquire(self.cfg.images()).and_then(|locks| {
+            self.locks = locks;
+            machine::create(&self.cfg).map_err(|e| e.to_string())
+        });
+        let machine = match created {
             // After a failed start or a crash the machine is not paused by
             // anyone's choice: it comes back running.
             Ok(m) => {
@@ -466,12 +478,19 @@ impl Session {
                 Some(m)
             }
             Err(e) => {
-                self.power = Power::Stopped(e.to_string());
+                self.locks = ImageLocks::default();
+                self.power = Power::Stopped(e);
                 None
             }
         };
         // Each serial port set to `console` gets a window, open from the start.
         self.consoles = machine.as_ref().map(|m| m.consoles().into_iter().map(|(port, pipe)| ConsoleWindow::new(port, pipe)).collect()).unwrap_or_default();
+        // A page left on the scanner is still there after a power cycle.
+        let scanner = machine.as_ref().and_then(|m| m.scanner());
+        if let (Some(old), Some(new)) = (&self.scanner, &scanner) {
+            new.place(old.page());
+        }
+        self.scanner = scanner;
         {
             let mut g = self.core.lock();
             g.machine = machine;
@@ -507,6 +526,7 @@ impl Session {
         if let Some(mut m) = machine {
             m.shutdown();
         }
+        self.locks = ImageLocks::default();
         if let Some(t) = self.runner.take() {
             let _ = t.join();
         }
@@ -552,10 +572,10 @@ impl Session {
             self.phosphor.clear();
             self.texture = None;
         }
-        self.cfg = cfg;
+        let (floppy, old_floppy) = (cfg.floppy.clone(), self.cfg.floppy.clone());
+        self.cfg = Config { floppy: old_floppy, ..cfg };
         if floppy_changed {
-            let f = self.cfg.floppy.clone();
-            if let Some(Err(e)) = self.with_machine(|m| m.insert_floppy(f.as_deref())) {
+            if let Err(e) = self.set_floppy(floppy) {
                 self.note(format!("Cannot load the floppy: {e}"));
             }
         }
@@ -563,6 +583,26 @@ impl Session {
             self.note("Changes take effect when the machine is reset");
         }
         restart
+    }
+
+    /// Put `floppy` in the drive (None ejects), unless another running
+    /// machine has that image; the configuration follows the drive.
+    fn set_floppy(&mut self, floppy: Option<PathBuf>) -> Result<(), String> {
+        let wanted = Config { floppy, ..self.cfg.clone() };
+        // A lock is per holder, so the old hold goes before the new one is
+        // taken, and comes back if the new one is refused.
+        self.locks = ImageLocks::default();
+        let loaded = ImageLocks::acquire(wanted.images()).and_then(|locks| {
+            self.locks = locks;
+            self.with_machine(|m| m.insert_floppy(wanted.floppy.as_deref())).unwrap_or(Ok(())).map_err(|e| e.to_string())
+        });
+        if loaded.is_ok() {
+            self.cfg.floppy = wanted.floppy;
+        } else {
+            self.locks = ImageLocks::default();
+            self.locks = ImageLocks::acquire(self.cfg.images()).unwrap_or_default();
+        }
+        loaded
     }
 
     pub(crate) fn note(&mut self, msg: impl Into<String>) {
@@ -942,13 +982,9 @@ impl Session {
             write_protect: self.cfg.floppy_write_protect,
             fullscreen: self.fullscreen,
             display: self.cfg.display,
-            scanner: (self.has_scanner()).then(|| crate::scan::page().map(|p| p.name)),
+            scanner: self.scanner.as_ref().map(|glass| glass.page().map(|p| p.name)),
             consoles: !self.consoles.is_empty(),
         }
-    }
-
-    fn has_scanner(&self) -> bool {
-        matches!(self.cfg.model, Model::Daybreak | Model::Duke) && self.cfg.daybreak.laser_option() == sysconfig::LaserOption::Spo
     }
 
     /// Carry out a menu command.
@@ -971,8 +1007,7 @@ impl Session {
             }
             MenuAction::FloppyLoad => self.open(Pick::Floppy),
             MenuAction::FloppyUnload => {
-                self.with_machine(|m| m.insert_floppy(None));
-                self.cfg.floppy = None;
+                let _ = self.set_floppy(None);
                 self.save_config();
             }
             MenuAction::FloppyWriteProtect => {
@@ -1027,8 +1062,10 @@ impl Session {
             MenuAction::Import | MenuAction::Remove | MenuAction::ConvertAltoPack(_) => self.requests.push(Request::Menu(a)),
             MenuAction::ScanPlace => self.open(Pick::ScanPage),
             MenuAction::ScanRemove => {
-                crate::scan::place(None);
-                self.note("Scanner glass cleared");
+                if let Some(glass) = &self.scanner {
+                    glass.place(None);
+                    self.note("Scanner glass cleared");
+                }
             }
         }
         if self.cfg.display != old_display {
@@ -1077,20 +1114,19 @@ impl Session {
 
     fn picked(&mut self, pick: Pick, path: PathBuf) {
         match pick {
-            Pick::ScanPage => match crate::scan::load(&path) {
-                Ok(p) => {
+            Pick::ScanPage => match (crate::scan::load(&path), &self.scanner) {
+                (Ok(p), Some(glass)) => {
                     let (w, h) = p.inches();
-                    self.note(format!("On the scanner: {} ({w:.1} x {h:.1} in)", p.name));
-                    crate::scan::place(Some(p));
+                    let placed = format!("On the scanner: {} ({w:.1} x {h:.1} in)", p.name);
+                    glass.place(Some(p));
+                    self.note(placed);
                 }
-                Err(e) => self.note(format!("Cannot place {}: {e}", path.display())),
+                (Ok(_), None) => self.note("This machine has no scanner"),
+                (Err(e), _) => self.note(format!("Cannot place {}: {e}", path.display())),
             },
-            Pick::Floppy => match self.with_machine(|m| m.insert_floppy(Some(&path))).unwrap_or(Ok(())) {
-                Ok(()) => {
-                    self.cfg.floppy = Some(path);
-                    self.save_config();
-                }
-                Err(e) => self.note(format!("Cannot load {}: {e}", path.display())),
+            Pick::Floppy => match self.set_floppy(Some(path.clone())) {
+                Ok(()) => self.save_config(),
+                Err(e) => self.note(format!("Cannot load {}: {e}", file_name(&path))),
             },
             Pick::RigidLoad => self.confirm("Changing the rigid disk restarts the machine.", move |s| s.load_rigid(path)),
             Pick::Pack(drive) => match drive.refuse(&path) {
@@ -1263,6 +1299,62 @@ mod tests {
         session.reset();
         assert!(session.power == Power::Running && session.core.lock().running);
         session.power_off();
+    }
+
+    /// Two library entries naming one disk could both be started, each
+    /// saving over the other.
+    #[test]
+    fn a_second_machine_cannot_start_on_a_disk_in_use() {
+        let dir = std::env::temp_dir().join(format!("dunnock-shared-disk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let disk = dir.join("shared.dsk");
+        machine::new_disk(Model::Daybreak, "st4026", &disk, 0xaa01_2345).unwrap();
+        let cfg = || Config { model: Model::Daybreak, hard_disk: Some(disk.clone()), throttle: false, ..Config::default() };
+        let mut first = Session::start("lock-first".into(), cfg());
+        assert_eq!(first.power, Power::Running);
+        let mut second = Session::start("lock-second".into(), cfg());
+        assert_eq!(second.error(), Some("shared.dsk is in use by another running machine"));
+        // A floppy in the other machine's drive is refused the same way.
+        let floppy = dir.join("f.img");
+        std::fs::write(&floppy, vec![0u8; 368_640]).unwrap();
+        let mut third = Session::start("lock-third".into(), Config { model: Model::Daybreak, throttle: false, ..Config::default() });
+        first.set_floppy(Some(floppy.clone())).unwrap();
+        assert!(third.set_floppy(Some(floppy.clone())).is_err() && third.cfg.floppy.is_none());
+        first.set_floppy(None).unwrap();
+        third.set_floppy(Some(floppy)).unwrap();
+        // Power off frees the disk: the second machine starts on a reset.
+        first.power_off();
+        second.reset();
+        assert_eq!(second.power, Power::Running);
+        second.power_off();
+        third.power_off();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The glass was one for the whole application: a page placed from
+    /// one machine's window lay on every machine's scanner.
+    #[test]
+    fn each_machine_has_its_own_scanner_glass() {
+        use crate::machine::daybreak::sysconfig::LaserOption;
+        let scanner = |name: &str| {
+            let mut cfg = Config { model: Model::Daybreak, throttle: false, ..Config::default() };
+            cfg.daybreak.set_laser_option(LaserOption::Spo);
+            let mut session = Session::start(name.into(), cfg);
+            session.set_running(false);
+            session
+        };
+        let (mut a, mut b) = (scanner("glass-a"), scanner("glass-b"));
+        let page = crate::scan::ScanPage { name: "memo.pbm".into(), width: 8, height: 1, bits: vec![0xff] };
+        a.scanner.as_ref().unwrap().place(Some(page));
+        assert_eq!(a.menu_state().scanner, Some(Some("memo.pbm".into())));
+        assert_eq!(b.menu_state().scanner, Some(None));
+        a.reset();
+        assert_eq!(a.menu_state().scanner, Some(Some("memo.pbm".into())), "the page stays through a power cycle");
+        let mut plain = Session::start("glass-none".into(), Config { model: Model::Daybreak, ..Config::default() });
+        assert_eq!(plain.menu_state().scanner, None);
+        for s in [&mut a, &mut b, &mut plain] {
+            s.power_off();
+        }
     }
 
     #[test]

@@ -211,14 +211,16 @@ impl Library {
     }
 
     /// Delete machine `index` and its folder, with everything in it.
+    /// If the folder cannot be deleted the machine stays in the list: it
+    /// is still there on disk and would be back at the next start.
     pub fn remove(&mut self, index: usize) -> io::Result<()> {
-        let p = self.profiles.remove(index);
-        self.window_sizes.remove(&p.id);
-        let dir = p.folder();
+        let dir = self.profiles[index].folder();
         // Only ever a folder of the library.
-        if dir.parent() == Some(self.machines_dir().as_path()) {
+        if dir.parent() == Some(self.machines_dir().as_path()) && dir.exists() {
             std::fs::remove_dir_all(dir)?;
         }
+        let p = self.profiles.remove(index);
+        self.window_sizes.remove(&p.id);
         let _ = self.save_prefs();
         Ok(())
     }
