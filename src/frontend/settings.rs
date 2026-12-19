@@ -1171,7 +1171,7 @@ impl Settings {
             }
         });
         if self.edit.net_interface == NetInterface::Local {
-            widgets::warning(ui, crate::localnet::WAITING_FOR_DRONGO);
+            widgets::quiet(ui, crate::localnet::run::describe(&self.edit));
             self.local_services(ui);
         }
         if self.edit.model == Model::Alto {

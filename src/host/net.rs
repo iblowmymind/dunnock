@@ -166,11 +166,11 @@ pub fn open_link(spec: &str, local: [u8; 6]) -> Box<dyn PacketLink> {
 }
 
 /// The machine's Ethernet as its configuration sets it: none, a NetHub,
-/// a host adapter, or the local network services, which answer nothing
-/// until Drongo runs them (see [`crate::localnet::WAITING_FOR_DRONGO`]).
+/// a host adapter, or the local network services: the network of the
+/// Drongo server on the machine's prefix.
 pub fn link_for(cfg: &crate::config::Config, local: [u8; 6]) -> Box<dyn PacketLink> {
     match cfg.net_interface {
-        crate::config::NetInterface::Local => Box::new(NullLink),
+        crate::config::NetInterface::Local => Box::new(crate::localnet::run::Link::new(cfg, local)),
         _ => open_link(&cfg.network_spec(), local),
     }
 }

@@ -542,6 +542,9 @@ pub struct BootServer {
     pending: VecDeque<(u64, Frame, bool)>,
     pub log: Vec<String>,
     eftp: Option<Eftp>,
+    /// The Pup services (FTP, Leaf, LookupFile, Grapevine, name, time,
+    /// gateway) of the Drongo server on the machine's prefix, once it is up.
+    pup: Option<crate::localnet::run::Pending<drongo::Pup3>>,
     /// Name the server answers to in name and address lookups.
     pub name: String,
     /// The Alto Ethernet boot loader (EtherBoot.asm, 254 words starting with
@@ -592,6 +595,9 @@ const EFTP_RETRY_NS: u64 = 1_000_000_000;
 const MISC_SOCKET: u16 = 4;
 /// 3 Mb Ethernet type of a Breath of Life packet.
 const BREATH_OF_LIFE: u16 = 0o602;
+/// 3 Mb Ethernet type of Xerox Network Systems (Internet Datagram Protocol)
+/// packets, which Pilot 11 and later use beside Pup.
+const NS: u16 = 0o3000;
 /// Interval between Breath of Life packets.
 const BOL_PERIOD_NS: u64 = 5_000_000_000;
 /// Seconds from 1 January 1901 (the NS and Pilot epoch) to 1 January 1970.
@@ -621,15 +627,14 @@ impl BootServer {
         let bol = dir.is_dir().then(|| std::fs::read(dir.join("BreathOfLife")).ok()).flatten().map(|b| b.chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect());
         BootServer {
             host, dir, overrides: BTreeMap::new(), boot_store: None,
-            pending: VecDeque::new(), log: Vec::new(), eftp: None,
+            pending: VecDeque::new(), log: Vec::new(), eftp: None, pup: None,
             name: "Dunnock".into(), bol, bol_next: BOL_PERIOD_NS, boot: true,
         }
     }
 
-    /// The boot service of a 3 Mb machine's local network services: its
-    /// boot folder and boot file table.  The other Pup services (FTP,
-    /// Grapevine, name and time) wait for Drongo
-    /// ([`crate::localnet::WAITING_FOR_DRONGO`]).
+    /// A 3 Mb machine's local network services: the boot service of its
+    /// boot folder and boot file table, and the other Pup services from
+    /// the Drongo server on its prefix.
     pub fn for_machine(cfg: &crate::config::Config, dir: PathBuf) -> Self {
         let services = crate::localnet::services_for(cfg);
         let mut server = Self::new(1, dir);
@@ -639,7 +644,15 @@ impl BootServer {
         } else {
             server.bol = None;
         }
+        if cfg.net_interface == crate::config::NetInterface::Local {
+            server.pup = Some(crate::localnet::run::pup3_for(cfg));
+        }
         server
+    }
+
+    /// The Drongo Pup services, once they are up.
+    fn services(&mut self) -> Option<&mut drongo::Pup3> {
+        self.pup.as_mut()?.get()
     }
 
     fn configure_boot_files(&mut self, services: &crate::localnet::services::Services) {
@@ -692,11 +705,11 @@ impl BootServer {
 
     /// Whether the host answers anything at all.
     fn on(&self) -> bool {
-        self.boot
+        self.boot || self.pup.is_some()
     }
 
-    fn answers_host(&self, dst: u8) -> bool {
-        dst == self.host
+    fn answers_host(&mut self, dst: u8) -> bool {
+        dst == self.host || self.services().is_some_and(|p| p.has_host(dst))
     }
 
     /// The Breath of Life packet: broadcast, from this host, of type 602b,
@@ -898,6 +911,12 @@ impl Ether3Node for BootServer {
         if !self.on() {
             return;
         }
+        if frame.len() >= 17 && frame[1] == NS {
+            if let Some(pup) = self.services() {
+                pup.receive_ns(frame, now);
+            }
+            return;
+        }
         if frame.len() < 13 || frame[1] != PUP {
             return;
         }
@@ -934,7 +953,11 @@ impl Ether3Node for BootServer {
             }
             if ptype == BOOT_FILE_REQUEST || (self.eftp.is_some() && frame[7..9] == [0, EFTP_SOCKET]) {
                 self.eftp_receive(frame, now);
+                return;
             }
+        }
+        if let Some(pup) = self.services() {
+            pup.receive(frame, now);
         }
     }
 
@@ -943,6 +966,9 @@ impl Ether3Node for BootServer {
             for l in self.log.drain(..) {
                 eprintln!("{now}: {l}");
             }
+        }
+        if let Some(f) = self.services().and_then(|p| p.poll(now)) {
+            return Some(f);
         }
         if now >= self.bol_next {
             if let Some(loader) = &self.bol {
@@ -972,7 +998,8 @@ impl Ether3Node for BootServer {
 
     fn next_event(&self) -> u64 {
         let bol = if self.bol.is_some() { self.bol_next } else { u64::MAX };
-        self.pending.front().map_or(u64::MAX, |p| p.0).min(bol)
+        let pup = self.pup.as_ref().and_then(|p| p.ready()).map_or(u64::MAX, |p| p.next_event());
+        self.pending.front().map_or(u64::MAX, |p| p.0).min(pup).min(bol)
     }
 }
 
@@ -991,6 +1018,7 @@ mod boot_tests {
         std::fs::write(dir.join("New.boot!1"), [5, 6]).unwrap();
         std::fs::write(dir.join("New.boot!2"), [7, 8]).unwrap();
         let mut cfg = Config { net_interface: NetInterface::Local, ..Config::default() };
+        cfg.options.insert("localnet.prefix".into(), crate::localnet::run::test_prefix("boot-overrides").display().to_string());
         cfg.options.insert("localnet.file_share.1.name".into(), "TEST".into());
         cfg.options.insert("localnet.file_share.1.dir".into(), dir.display().to_string());
         crate::localnet::services::set_boot_rows(&mut cfg.options, &[
