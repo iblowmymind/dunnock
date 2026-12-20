@@ -1,6 +1,12 @@
-# Dunnock
+<p align="center">
+  <img src="packaging/icon.svg" alt="Dunnock logo" width="128" height="128">
+</p>
 
-Dunnock is a multisystem emulator for computers built by Xerox, written in Rust.
+<h1 align="center">Dunnock</h1>
+
+<p align="center">
+Dunnock is a multisystem emulator for computers built by Xerox.
+</p>
 
 ## Status
 
@@ -83,6 +89,9 @@ Dunnock offers some new and exciting features:
 
 ## Changelog 
 
+**Unreleased**
+- Move local services to Drongo
+
 **v1.2.0 (12/19/2026)**
 - Add 8010 Trident disks and serial consoles (8000 Services 11.2 boots!)
 - Add 8010 serial port and LSEP Raven laser printer
@@ -117,19 +126,16 @@ Dunnock offers some new and exciting features:
 
 ## Roadmap
 
-- NS file, auth (maybe mail and print?) for local services
-- Pup (Grapevine) mail for local services
 - Alto tape controller
-- Alto Dover printing and EIA serial: try them with Spruce and a serial program
-- Dolphin printer support, and RS-232 tried with a terminal program
-- Dorado diagnostics (Cedar 6.1 boots from disk to the desktop; Cedar 5.2 stops after login, its release is not archived)
-- 8010 serial and LSEP: try them with RS232C software and a Services print server
-- 6085 Tape drive support
-- 6085 finish SPO: scanning software to test with (none found yet) and the second part of the diagnostics scanner loopback
+- Alto Dover printing and EIA serial testing w/ Spruce and a serial program
+- Dolphin printer support and RS-232 testing w/ a terminal program
+- Dorado diagnostics sweep
+- 6085 Tape drive support (no software)
+- 6085 finish SPO (no software) and the second part of the diagnostics scanner loopback
 
 ## Acknowledgments
 
-Dunnock is licensed under the MIT license, see `license`.
+Dunnock is licensed under the MIT license, see [LICENSE](LICENSE).
 
 "Xerox", "XSoft", "ViewPoint" and "GlobalView" are trademarks of Xerox Corporation, © Xerox Corporation and XSoft. This project is not affiliated with or endorsed by Xerox.
 
