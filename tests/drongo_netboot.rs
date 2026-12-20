@@ -12,8 +12,8 @@ use dunnock::machine::{self, Model};
 use std::path::{Path, PathBuf};
 
 /// A prefix whose Boot Service working directory holds every file of the
-/// floppies in `floppies`, set up by genesis, with its ports picked by
-/// the system.
+/// floppies in `floppies`, set up by genesis and running the Boot Service,
+/// with its ports picked by the system.
 fn etherboot_prefix(floppies: &Path, name: &str) -> PathBuf {
     use drongo::prefix::profile::{NETWORK, SERVER};
     let dir = std::env::temp_dir().join(format!("dunnock-netboot-{name}-{}", std::process::id()));
@@ -26,6 +26,8 @@ fn etherboot_prefix(floppies: &Path, name: &str) -> PathBuf {
     let admin = Admin { name: "Admin".into(), password: "test".into(), description: String::new() };
     let genesis = Genesis { network: 1, server: "Dunnock:Test:Xerox".into(), description: String::new(), admin, file_service: "Files".into() };
     drongo::genesis::run(&p, &genesis).unwrap();
+    // A new prefix runs no service until it is told to.
+    p.set_active(drongo::catalog::Service::Boot, true).unwrap();
     let mut images: Vec<_> = std::fs::read_dir(floppies).unwrap().flatten().map(|e| e.path()).collect();
     images.sort();
     let mut written = 0;
@@ -85,7 +87,11 @@ fn netboot(model: Model, seconds: u64) -> Vec<u16> {
 #[ignore = "needs DUNNOCK_ETHERBOOT_DIR"]
 fn a_6085_boots_the_network_executive_from_drongo() {
     let seen = netboot(Model::Daybreak, 120);
-    assert!(!seen.ends_with(&[201]), "stalled loading the boot file: {seen:?}");
+    // With no boot server the 6085 stops at 329 asking for its microcode
+    // ([0, 256, 329]); a stalled boot file stops at 201.  Booting goes
+    // through many more codes (11 to several hundred, seen with drongo
+    // 32c575d and 0f4e313, both ending at the Executive's menu).
+    assert!(seen.len() >= 10 && !seen.ends_with(&[329]) && !seen.ends_with(&[201]), "stalled: {seen:?}");
 }
 
 #[test]

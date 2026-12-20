@@ -221,16 +221,37 @@ pub fn open_executive(prefix: PathBuf) -> Arc<ConsolePipe> {
     pipe
 }
 
-/// Whether `prefix` still needs genesis before its server can start.
-/// A prefix folder not made yet does; this never makes one.
-pub fn needs_setup(prefix: &Path) -> bool {
-    if let Some(Started::Running(_)) = status(prefix) {
-        return false;
+/// How far a prefix is from serving its machines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Readiness {
+    /// Genesis has not named the server: it cannot start.
+    NeedsSetup,
+    /// Set up, but no service runs (a new prefix runs none until told).
+    NoServices,
+    Serving,
+}
+
+/// How far `prefix` is from serving its machines.  A prefix folder not
+/// made yet needs setting up; this never makes one.
+pub fn readiness(prefix: &Path) -> Readiness {
+    let services = match status(prefix) {
+        Some(Started::Running(s)) => s.contexts(),
+        Some(Started::Failed(_)) | None => {
+            if !prefix.join("config.db").exists() {
+                return Readiness::NeedsSetup;
+            }
+            let Ok(p) = drongo::prefix::Prefix::open(prefix) else { return Readiness::Serving };
+            if !drongo::genesis::done(&p) {
+                return Readiness::NeedsSetup;
+            }
+            p.active()
+        }
+    };
+    if services.is_empty() {
+        Readiness::NoServices
+    } else {
+        Readiness::Serving
     }
-    if !prefix.join("config.db").exists() {
-        return true;
-    }
-    drongo::prefix::Prefix::open(prefix).is_ok_and(|p| !drongo::genesis::done(&p))
 }
 
 /// Run genesis at `term` if `prefix` needs it.
@@ -278,7 +299,8 @@ fn test_genesis() -> drongo::genesis::Genesis {
     }
 }
 
-/// A new prefix in a folder of its own whose NetHub and Executive listen
+/// A new prefix in a folder of its own, set up by genesis and running the
+/// Clearinghouse, Time, Boot and Pup services, whose NetHub and Executive listen
 /// on ports the system picks, so tests run side by side and beside a
 /// running Dunnock or Drongo.
 #[cfg(test)]
@@ -286,6 +308,11 @@ pub fn test_prefix(name: &str) -> PathBuf {
     let dir = new_test_prefix(name);
     let p = drongo::prefix::Prefix::open(&dir).unwrap();
     drongo::genesis::run(&p, &test_genesis()).unwrap();
+    // A new prefix runs no service until it is told to.
+    use drongo::catalog::Service;
+    for s in [Service::Clearinghouse, Service::Time, Service::Boot, Service::Pup] {
+        p.set_active(s, true).unwrap();
+    }
     dir
 }
 
