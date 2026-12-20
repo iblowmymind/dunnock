@@ -94,6 +94,21 @@ mod layout_tests {
         assert_eq!(texts.last().map(String::as_str), Some("Open Services Executive"));
     }
 
+    #[test]
+    fn the_drongo_card_says_when_its_prefix_runs_no_service() {
+        let ctx = egui::Context::default();
+        style::install(&ctx);
+        ctx.memory_mut(|m| m.set_everything_is_visible(true));
+        let prefix = crate::localnet::run::test_prefix("settings-card-idle");
+        let p = drongo::prefix::Prefix::open(&prefix).unwrap();
+        for s in p.active() {
+            p.set_active(s, false).unwrap();
+        }
+        let texts = drongo_card(&ctx, Model::Daybreak, &prefix);
+        assert!(texts.iter().any(|t| t.starts_with("No services are running.")), "{texts:?}");
+        assert_eq!(texts.last().map(String::as_str), Some("Open Services Executive"));
+    }
+
     /// The texts of the Drongo card for `model` on Local network services
     /// with `prefix`.
     fn drongo_card(ctx: &egui::Context, model: Model, prefix: &Path) -> Vec<String> {
@@ -285,9 +300,9 @@ pub struct Settings {
     /// The Services Executive the user asked for (its prefix), for the
     /// app to open in a console window.
     pub open_executive: Option<PathBuf>,
-    /// Whether the prefix the Executive card is for needs genesis, and
-    /// when that was last looked up.
-    setup_needed: Option<(PathBuf, std::time::Instant, bool)>,
+    /// How ready the prefix the Executive card is for is, and when that
+    /// was last looked up.
+    readiness: Option<(PathBuf, std::time::Instant, crate::localnet::run::Readiness)>,
     trident_unit: usize,
     /// The host's Ethernet adapters, listed when the pcap attachment is first shown.
     adapters: Option<Result<Vec<crate::host::net::pcap::Device>, String>>,
@@ -295,6 +310,8 @@ pub struct Settings {
 
 /// What the Drongo card says while its prefix needs genesis.
 const SETUP_NEEDED: &str = "Not set up yet. Open the Services Executive to name this server and its first administrator; machines join its network once that is done.";
+/// What the Drongo card says while its prefix runs no service.
+const NO_SERVICES: &str = "No services are running. In the Services Executive, use Activate Service and Run Service: the Boot Service boots 6085s and 8010s, the Pup Service serves Altos, Dolphins and Dorados.";
 
 impl Settings {
     /// Carry what the machine's window changed (`old` to `new`: its View
@@ -346,7 +363,7 @@ impl Settings {
             disk_dir,
             error: None,
             open_executive: None,
-            setup_needed: None,
+            readiness: None,
             trident_unit: 0,
             adapters: None,
         }
@@ -1225,10 +1242,13 @@ impl Settings {
     /// says so, since its machines stay off the network until it is.
     fn local_services(&mut self, ui: &mut egui::Ui) {
         let prefix = crate::localnet::run::prefix_for(&self.edit);
-        let needed = self.setup_needed(&prefix);
+        let readiness = self.readiness(&prefix);
         widgets::card(ui, "Drongo Services Executive", |ui| {
-            if needed {
-                widgets::hint(ui, SETUP_NEEDED);
+            use crate::localnet::run::Readiness;
+            match readiness {
+                Readiness::NeedsSetup => widgets::hint(ui, SETUP_NEEDED),
+                Readiness::NoServices => widgets::hint(ui, NO_SERVICES),
+                Readiness::Serving => {}
             }
             if ui.button("Open Services Executive").clicked() {
                 self.open_executive = Some(prefix.clone());
@@ -1236,16 +1256,16 @@ impl Settings {
         });
     }
 
-    /// Whether `prefix` needs genesis, looked up again every few seconds
-    /// (the user may be setting it up in the Executive window).
-    fn setup_needed(&mut self, prefix: &Path) -> bool {
+    /// How ready `prefix` is, looked up again every few seconds (the user
+    /// may be setting it up in the Executive window).
+    fn readiness(&mut self, prefix: &Path) -> crate::localnet::run::Readiness {
         const AGAIN: std::time::Duration = std::time::Duration::from_secs(2);
-        match &self.setup_needed {
-            Some((p, at, needed)) if p == prefix && at.elapsed() < AGAIN => *needed,
+        match &self.readiness {
+            Some((p, at, r)) if p == prefix && at.elapsed() < AGAIN => *r,
             _ => {
-                let needed = crate::localnet::run::needs_setup(prefix);
-                self.setup_needed = Some((prefix.to_path_buf(), std::time::Instant::now(), needed));
-                needed
+                let r = crate::localnet::run::readiness(prefix);
+                self.readiness = Some((prefix.to_path_buf(), std::time::Instant::now(), r));
+                r
             }
         }
     }
