@@ -34,7 +34,7 @@ pub fn startup_file(cfg: &Config, name: &str) -> io::Result<PathBuf> {
         io::Error::new(io::ErrorKind::NotFound, format!(
             "Missing {file}. Get it from the Dunnock source folder with\n\
              python3 crates/drongo/scripts/parc-mirror.py -o archive --preset {preset}\n\
-             then, in Connectivity → Open Services Executive, serve it with Add Host File Drawer: \
+             then, in Connectivity → Open Drongo Manager, serve it from its Console with Add Host File Drawer: \
              volume {server}, file drawer {volume}, host folder archive/{server}/{volume}."
         ))
     })

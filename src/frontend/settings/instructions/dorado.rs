@@ -30,7 +30,7 @@ pub(super) const CATEGORIES: &[Category] = &[
             release(
                 "6.1 • BasicCedar and Iago",
                 "Serve a writable empty folder as host file drawer Ivy / CedarUser, and add the user \
-                CedarUser.pa with your password, in the Services Executive.\nStart and enter NetCedar, then Cedar. Wait through \
+                CedarUser.pa with your password, in the Drongo Manager.\nStart and enter NetCedar, then Cedar. Wait through \
                 MP 812. Log in, answer N for automatic initialization and enter Iago.\nEnter set p before \
                 each mapping — Cedar Cyan Cyan, User Ivy Ivy, Fonts $ Cyan. Check list p. Enter create u, \
                 accept 0 Alto partitions, answer N twice and accept 32000 VM pages. Y erases RD0.\n\

@@ -9,6 +9,8 @@ mod file_dialog;
 #[cfg(feature = "gui")]
 pub mod keyboard;
 #[cfg(feature = "gui")]
+mod manager_window;
+#[cfg(feature = "gui")]
 mod menu;
 #[cfg(feature = "gui")]
 mod overview;

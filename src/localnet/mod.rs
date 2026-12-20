@@ -4,7 +4,7 @@
 //! are Drongo's (`crates/drongo`, a submodule), run from a services prefix
 //! that holds all of their settings ([`run`]): a machine set to Local
 //! network services is on the network of the Drongo server on its
-//! prefix, set up in that server's Services Executive.  The files a
+//! prefix, managed in the Drongo Manager bundled with Dunnock.  The files a
 //! machine reads at power-on come from the prefix's file drawers too
 //! ([`startup`]).  [`presets`] is the catalogue of boot files and PARC
 //! volumes each machine's instructions name.

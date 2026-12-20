@@ -88,8 +88,8 @@ struct App {
     selected: usize,
     sessions: Vec<Session>,
     settings: Option<Settings>,
-    /// Services Executives open in console windows, by prefix folder.
-    executives: Vec<(PathBuf, session::console_window::ConsoleWindow)>,
+    /// Drongo Manager windows, one per prefix folder.
+    managers: Vec<super::manager_window::ManagerWindow>,
     new_machine: Option<NewMachine>,
     ask: Option<Ask>,
     about_open: bool,
@@ -117,31 +117,20 @@ struct App {
 }
 
 impl App {
-    /// Open the Services Executive of the Drongo server on `prefix` in a
-    /// console window, or bring its window forward.
-    fn open_executive(&mut self, ctx: &egui::Context, prefix: PathBuf) {
-        let id = prefix.display().to_string();
-        match self.executives.iter_mut().find(|(p, _)| *p == prefix) {
-            Some((_, w)) => w.bring_forward(ctx, &id),
-            None => {
-                let pipe = crate::localnet::run::open_executive(prefix.clone());
-                let mut w = session::console_window::ConsoleWindow::new("Services Executive", pipe);
-                w.bring_forward(ctx, &id);
-                self.executives.push((prefix, w));
-            }
+    /// Open the Drongo Manager on the Drongo server of `prefix`, or bring
+    /// its window forward.
+    fn open_manager(&mut self, ctx: &egui::Context, prefix: PathBuf) {
+        match self.managers.iter().find(|w| w.prefix == prefix) {
+            Some(w) => w.bring_forward(ctx),
+            None => self.managers.push(super::manager_window::ManagerWindow::new(prefix)),
         }
     }
 
-    /// The Services Executive windows; a closed one lets its Executive go.
-    fn executive_windows(&mut self, ctx: &egui::Context) {
-        self.executives.retain(|(_, w)| w.open);
-        let mut output = false;
-        for (prefix, w) in &mut self.executives {
-            output |= w.pump();
-            w.window(ctx, "Drongo", &prefix.display().to_string());
-        }
-        if !self.executives.is_empty() {
-            ctx.request_repaint_after(Duration::from_millis(if output { 16 } else { 50 }));
+    /// The Drongo Manager windows.
+    fn manager_windows(&mut self, ctx: &egui::Context) {
+        self.managers.retain(|w| w.open);
+        for w in &mut self.managers {
+            w.window(ctx);
         }
     }
 
@@ -156,7 +145,7 @@ impl App {
             selected: 0,
             sessions: Vec::new(),
             settings: None,
-            executives: Vec::new(),
+            managers: Vec::new(),
             new_machine: None,
             ask: None,
             about_open: false,
@@ -1063,10 +1052,10 @@ impl eframe::App for App {
         }
 
         // Settings.
-        if let Some(prefix) = self.settings.as_mut().and_then(|s| s.open_executive.take()) {
-            self.open_executive(&ctx, prefix);
+        if let Some(prefix) = self.settings.as_mut().and_then(|s| s.open_manager.take()) {
+            self.open_manager(&ctx, prefix);
         }
-        self.executive_windows(&ctx);
+        self.manager_windows(&ctx);
         if let Some(st) = self.settings.as_mut() {
             st.running = self.sessions.iter().any(|s| s.id == st.id);
             if let Some(out) = st.show(&ctx) {

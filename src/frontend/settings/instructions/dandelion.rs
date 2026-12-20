@@ -215,7 +215,7 @@ pub(super) const CATEGORIES: &[Category] = &[
     Category {
         title: "Cedar",
         setup: "Choose 1536 KW, 16K control store and −40 years. Set Ethernet to Local network services, \
-                and in the Services Executive set the Time Service clock offset to −40 years, \
+                and in the Drongo Manager set the Time Service clock offset to −40 years, \
                 give Ivy / CedarUser an empty writable host file drawer, and add a user such as \
                 CedarUser.pa.\nIf login text remains over CommandTool after rollback, click Idle at the far \
                 right of the top bar, even if the label is missing. Press Space and log in again to \

@@ -138,7 +138,7 @@ fn network_setup(ui: &mut egui::Ui, preset: &presets::Preset, extra_trees: &str)
         widgets::hint(ui, &format!("Supply {} in the prefix's boot folder.", files.join(", ")));
     }
     widgets::hint(ui, &format!(
-        "In Connectivity → Open Services Executive, type Boot Service, then Add Boot Preset {}. \
+        "In Connectivity → Open Drongo Manager, go to its Console and type Boot Service, then Add Boot Preset {}. \
          Then, in File Service, Add Host File Drawer for each volume below: the volume, the file drawer, and its folder.",
         preset.id
     ));

@@ -1,5 +1,4 @@
-//! The terminal window on a serial port set to `console`, or on a
-//! Drongo Services Executive.
+//! The terminal window on a serial port set to `console`.
 
 use crate::frontend::{menu, terminal};
 use crate::host::serial::ConsolePipe;

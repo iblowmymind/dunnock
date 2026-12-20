@@ -72,13 +72,13 @@ mod layout_tests {
     /// Executive: the page holds the button that opens it and nothing of
     /// the old per-machine tables.
     #[test]
-    fn local_network_services_are_one_button_to_the_services_executive() {
+    fn local_network_services_are_one_button_to_the_drongo_manager() {
         let ctx = egui::Context::default();
         style::install(&ctx);
         ctx.memory_mut(|m| m.set_everything_is_visible(true));
         let prefix = crate::localnet::run::test_prefix("settings-card");
         for model in Model::ALL {
-            assert_eq!(drongo_card(&ctx, model, &prefix), ["Drongo Services Executive", "Open Services Executive"], "{model:?}");
+            assert_eq!(drongo_card(&ctx, model, &prefix), ["Drongo", "Open Drongo Manager"], "{model:?}");
         }
     }
 
@@ -89,9 +89,9 @@ mod layout_tests {
         ctx.memory_mut(|m| m.set_everything_is_visible(true));
         let prefix = crate::localnet::run::new_test_prefix("settings-card-new");
         let texts = drongo_card(&ctx, Model::Daybreak, &prefix);
-        assert_eq!(texts[0], "Drongo Services Executive");
+        assert_eq!(texts[0], "Drongo");
         assert!(texts.iter().any(|t| t.starts_with("Not set up yet.")), "{texts:?}");
-        assert_eq!(texts.last().map(String::as_str), Some("Open Services Executive"));
+        assert_eq!(texts.last().map(String::as_str), Some("Open Drongo Manager"));
     }
 
     #[test]
@@ -106,7 +106,7 @@ mod layout_tests {
         }
         let texts = drongo_card(&ctx, Model::Daybreak, &prefix);
         assert!(texts.iter().any(|t| t.starts_with("No services are running.")), "{texts:?}");
-        assert_eq!(texts.last().map(String::as_str), Some("Open Services Executive"));
+        assert_eq!(texts.last().map(String::as_str), Some("Open Drongo Manager"));
     }
 
     /// The texts of the Drongo card for `model` on Local network services
@@ -297,9 +297,9 @@ pub struct Settings {
     /// Where new disks are made (the machine's own `disks` folder).
     disk_dir: PathBuf,
     error: Option<String>,
-    /// The Services Executive the user asked for (its prefix), for the
-    /// app to open in a console window.
-    pub open_executive: Option<PathBuf>,
+    /// The Drongo Manager the user asked for (its prefix), for the app to
+    /// open in a window of its own.
+    pub open_manager: Option<PathBuf>,
     /// How ready the prefix the Executive card is for is, and when that
     /// was last looked up.
     readiness: Option<(PathBuf, std::time::Instant, crate::localnet::run::Readiness)>,
@@ -309,9 +309,9 @@ pub struct Settings {
 }
 
 /// What the Drongo card says while its prefix needs genesis.
-const SETUP_NEEDED: &str = "Not set up yet. Open the Services Executive to name this server and its first administrator; machines join its network once that is done.";
+const SETUP_NEEDED: &str = "Not set up yet. Open the Drongo Manager to name this server and its first administrator; machines join its network once that is done.";
 /// What the Drongo card says while its prefix runs no service.
-const NO_SERVICES: &str = "No services are running. In the Services Executive, use Activate Service and Run Service: the Boot Service boots 6085s and 8010s, the Pup Service serves Altos, Dolphins and Dorados.";
+const NO_SERVICES: &str = "No services are running. Turn them on in the Drongo Manager: the Boot Service boots 6085s and 8010s, the Pup Service serves Altos, Dolphins and Dorados.";
 
 impl Settings {
     /// Carry what the machine's window changed (`old` to `new`: its View
@@ -362,7 +362,7 @@ impl Settings {
             pick: None,
             disk_dir,
             error: None,
-            open_executive: None,
+            open_manager: None,
             readiness: None,
             trident_unit: 0,
             adapters: None,
@@ -1238,20 +1238,20 @@ impl Settings {
     }
 
     /// Local network services: the Drongo server on the machine's prefix,
-    /// set up in its Services Executive.  A prefix genesis has not set up
+    /// managed in the Drongo Manager.  A prefix genesis has not set up
     /// says so, since its machines stay off the network until it is.
     fn local_services(&mut self, ui: &mut egui::Ui) {
         let prefix = crate::localnet::run::prefix_for(&self.edit);
         let readiness = self.readiness(&prefix);
-        widgets::card(ui, "Drongo Services Executive", |ui| {
+        widgets::card(ui, "Drongo", |ui| {
             use crate::localnet::run::Readiness;
             match readiness {
                 Readiness::NeedsSetup => widgets::hint(ui, SETUP_NEEDED),
                 Readiness::NoServices => widgets::hint(ui, NO_SERVICES),
                 Readiness::Serving => {}
             }
-            if ui.button("Open Services Executive").clicked() {
-                self.open_executive = Some(prefix.clone());
+            if ui.button("Open Drongo Manager").clicked() {
+                self.open_manager = Some(prefix.clone());
             }
         });
     }
