@@ -24,7 +24,7 @@ fn etherboot_prefix(floppies: &Path, name: &str) -> PathBuf {
     }
     use drongo::genesis::{Admin, Genesis};
     let admin = Admin { name: "Admin".into(), password: "test".into(), description: String::new() };
-    let genesis = Genesis { network: 1, server: "Dunnock:Test:Xerox".into(), description: String::new(), processor: None, admin, file_service: "Files".into() };
+    let genesis = Genesis { network: 1, server: "Dunnock:Test:Xerox".into(), description: String::new(), admin, file_service: "Files".into() };
     drongo::genesis::run(&p, &genesis).unwrap();
     let mut images: Vec<_> = std::fs::read_dir(floppies).unwrap().flatten().map(|e| e.path()).collect();
     images.sort();
