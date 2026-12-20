@@ -221,6 +221,18 @@ pub fn open_executive(prefix: PathBuf) -> Arc<ConsolePipe> {
     pipe
 }
 
+/// Whether `prefix` still needs genesis before its server can start.
+/// A prefix folder not made yet does; this never makes one.
+pub fn needs_setup(prefix: &Path) -> bool {
+    if let Some(Started::Running(_)) = status(prefix) {
+        return false;
+    }
+    if !prefix.join("config.db").exists() {
+        return true;
+    }
+    drongo::prefix::Prefix::open(prefix).is_ok_and(|p| !drongo::genesis::done(&p))
+}
+
 /// Run genesis at `term` if `prefix` needs it.
 fn set_up(prefix: &Path, term: &mut PipeTerm) -> Result<(), String> {
     let p = drongo::prefix::Prefix::open(prefix).map_err(|e| format!("Drongo on {}: {e}", prefix.display()))?;
@@ -280,7 +292,7 @@ pub fn test_prefix(name: &str) -> PathBuf {
 
 /// A test prefix genesis has not set up yet.
 #[cfg(test)]
-fn new_test_prefix(name: &str) -> PathBuf {
+pub fn new_test_prefix(name: &str) -> PathBuf {
     use drongo::prefix::profile::{NETWORK, SERVER};
     let dir = std::env::temp_dir().join(format!("dunnock-drongo-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

@@ -11,7 +11,7 @@ use super::session::file_name;
 use super::{style, widgets};
 use eframe::egui;
 use super::file_dialog::FileDialog;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod instructions;
@@ -76,20 +76,39 @@ mod layout_tests {
         let ctx = egui::Context::default();
         style::install(&ctx);
         ctx.memory_mut(|m| m.set_everything_is_visible(true));
+        let prefix = crate::localnet::run::test_prefix("settings-card");
         for model in Model::ALL {
-            let cfg = Config { model, net_interface: NetInterface::Local, ..Default::default() };
-            let mut settings = Settings::new("test".into(), &cfg, Page::Network, true, PathBuf::new());
-            let mut output = ctx.run_ui(Default::default(), |ui| {
-                ui.set_width(440.);
-                settings.local_services(ui);
-            });
-            output.textures_delta.clear();
-            let texts: Vec<String> = output.shapes.iter().filter_map(|c| match &c.shape {
-                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
-                _ => None,
-            }).collect();
-            assert_eq!(texts, ["Drongo Services Executive", "Open Services Executive"], "{model:?}");
+            assert_eq!(drongo_card(&ctx, model, &prefix), ["Drongo Services Executive", "Open Services Executive"], "{model:?}");
         }
+    }
+
+    #[test]
+    fn the_drongo_card_says_when_its_prefix_needs_setting_up() {
+        let ctx = egui::Context::default();
+        style::install(&ctx);
+        ctx.memory_mut(|m| m.set_everything_is_visible(true));
+        let prefix = crate::localnet::run::new_test_prefix("settings-card-new");
+        let texts = drongo_card(&ctx, Model::Daybreak, &prefix);
+        assert_eq!(texts[0], "Drongo Services Executive");
+        assert!(texts.iter().any(|t| t.starts_with("Not set up yet.")), "{texts:?}");
+        assert_eq!(texts.last().map(String::as_str), Some("Open Services Executive"));
+    }
+
+    /// The texts of the Drongo card for `model` on Local network services
+    /// with `prefix`.
+    fn drongo_card(ctx: &egui::Context, model: Model, prefix: &Path) -> Vec<String> {
+        let mut cfg = Config { model, net_interface: NetInterface::Local, ..Default::default() };
+        cfg.options.insert("localnet.prefix".into(), prefix.display().to_string());
+        let mut settings = Settings::new("test".into(), &cfg, Page::Network, true, PathBuf::new());
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(440.);
+            settings.local_services(ui);
+        });
+        output.textures_delta.clear();
+        output.shapes.iter().filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        }).collect()
     }
 
     /// The 8010's Raven was a checkbox on the System page, away from the
@@ -266,10 +285,16 @@ pub struct Settings {
     /// The Services Executive the user asked for (its prefix), for the
     /// app to open in a console window.
     pub open_executive: Option<PathBuf>,
+    /// Whether the prefix the Executive card is for needs genesis, and
+    /// when that was last looked up.
+    setup_needed: Option<(PathBuf, std::time::Instant, bool)>,
     trident_unit: usize,
     /// The host's Ethernet adapters, listed when the pcap attachment is first shown.
     adapters: Option<Result<Vec<crate::host::net::pcap::Device>, String>>,
 }
+
+/// What the Drongo card says while its prefix needs genesis.
+const SETUP_NEEDED: &str = "Not set up yet. Open the Services Executive to name this server and its first administrator; machines join its network once that is done.";
 
 impl Settings {
     /// Carry what the machine's window changed (`old` to `new`: its View
@@ -321,6 +346,7 @@ impl Settings {
             disk_dir,
             error: None,
             open_executive: None,
+            setup_needed: None,
             trident_unit: 0,
             adapters: None,
         }
@@ -1195,13 +1221,33 @@ impl Settings {
     }
 
     /// Local network services: the Drongo server on the machine's prefix,
-    /// set up in its Services Executive.
+    /// set up in its Services Executive.  A prefix genesis has not set up
+    /// says so, since its machines stay off the network until it is.
     fn local_services(&mut self, ui: &mut egui::Ui) {
+        let prefix = crate::localnet::run::prefix_for(&self.edit);
+        let needed = self.setup_needed(&prefix);
         widgets::card(ui, "Drongo Services Executive", |ui| {
+            if needed {
+                widgets::hint(ui, SETUP_NEEDED);
+            }
             if ui.button("Open Services Executive").clicked() {
-                self.open_executive = Some(crate::localnet::run::prefix_for(&self.edit));
+                self.open_executive = Some(prefix.clone());
             }
         });
+    }
+
+    /// Whether `prefix` needs genesis, looked up again every few seconds
+    /// (the user may be setting it up in the Executive window).
+    fn setup_needed(&mut self, prefix: &Path) -> bool {
+        const AGAIN: std::time::Duration = std::time::Duration::from_secs(2);
+        match &self.setup_needed {
+            Some((p, at, needed)) if p == prefix && at.elapsed() < AGAIN => *needed,
+            _ => {
+                let needed = crate::localnet::run::needs_setup(prefix);
+                self.setup_needed = Some((prefix.to_path_buf(), std::time::Instant::now(), needed));
+                needed
+            }
+        }
     }
 
     /// The clock: host local time, host time shifted by a signed offset, or
