@@ -746,7 +746,7 @@ impl Settings {
                     });
                 });
             });
-            widgets::hint(ui, "Cedar and Interlisp-D need the DispM board and large format monitor.");
+            widgets::hint(ui, "Cedar 6.1 and Interlisp-D draw a 1024-pixel screen: pick Large format, or the right side is cut off. DispM adds a colour monitor.");
         });
         opts.insert("dorado.memory_mw".into(), mem);
         opts.insert("dorado.dispm".into(), dispm);

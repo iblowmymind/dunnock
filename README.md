@@ -122,7 +122,7 @@ Dunnock offers some new and exciting features:
 - Alto tape controller
 - Alto Dover printing and EIA serial: try them with Spruce and a serial program
 - Dolphin printer support, and RS-232 tried with a terminal program
-- Dorado diagnostics and Cedar 5.2 boot
+- Dorado diagnostics (Cedar 6.1 boots from disk to the desktop; Cedar 5.2 stops after login, its release is not archived)
 - 8010 serial and LSEP: try them with RS232C software and a Services print server
 - 6085 Tape drive support
 - 6085 finish SPO: scanning software to test with (none found yet) and the second part of the diagnostics scanner loopback
