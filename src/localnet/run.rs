@@ -23,18 +23,36 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-/// A prefix's server: running, or why it could not start.  A failed start
-/// is tried again the next time a machine asks.
+/// A prefix's server as the rest of Dunnock sees it.
 #[derive(Clone)]
 pub enum Started {
     Running(Arc<Server>),
+    /// Not set up: the setup API is waiting for the Drongo Manager.
+    SettingUp,
+    /// It could not start; tried again the next time a machine asks.
+    Failed(String),
+}
+
+/// What this process holds for a prefix.
+enum Entry {
+    Running {
+        server: Arc<Server>,
+        /// Where its management API listens, or why it does not.
+        api: Result<std::net::SocketAddr, String>,
+    },
+    /// The setup API of a prefix genesis has not set up, and its token.
+    SettingUp(drongo::api::setup::Setup),
     Failed(String),
 }
 
 /// The servers, by prefix folder.  Machines on one prefix share its
 /// server, as they share its databases and its NetHub; this is the one
 /// piece of process-wide state the network services keep.
-static SERVERS: Mutex<BTreeMap<PathBuf, Started>> = Mutex::new(BTreeMap::new());
+static SERVERS: Mutex<BTreeMap<PathBuf, Entry>> = Mutex::new(BTreeMap::new());
+
+fn lock() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, Entry>> {
+    SERVERS.lock().unwrap_or_else(|p| p.into_inner())
+}
 
 /// The prefix folder `cfg`'s machine uses: its own (`localnet.prefix`),
 /// or the one Dunnock keeps in its data folder.
@@ -45,12 +63,24 @@ pub fn prefix_for(cfg: &Config) -> PathBuf {
     }
 }
 
-/// The server on `prefix`, started now if it is not running.  This opens
+/// The server on `prefix`, started now if it is not running (closing
+/// the setup API, whose address its management API takes).  This opens
 /// databases and listens on ports: call it on a thread of its own.
 pub fn server(prefix: &Path) -> Result<Arc<Server>, String> {
-    let mut servers = SERVERS.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(Started::Running(s)) = servers.get(prefix) {
-        return Ok(s.clone());
+    start(&mut lock(), prefix)
+}
+
+fn start(servers: &mut BTreeMap<PathBuf, Entry>, prefix: &Path) -> Result<Arc<Server>, String> {
+    match servers.remove(prefix) {
+        Some(Entry::Running { server, api }) => {
+            servers.insert(prefix.to_path_buf(), Entry::Running { server: server.clone(), api });
+            return Ok(server);
+        }
+        Some(Entry::SettingUp(setup)) => {
+            drongo::api::setup::finish(prefix, &setup);
+            setup.close();
+        }
+        Some(Entry::Failed(_)) | None => {}
     }
     let started = drongo::prefix::Prefix::open(prefix)
         .and_then(Server::start)
@@ -60,17 +90,81 @@ pub fn server(prefix: &Path) -> Result<Arc<Server>, String> {
             if let Err(e) = s.serve_executives() {
                 s.log("Executive", &format!("not listening at {}: {e}", s.profile(drongo::prefix::profile::SERVER, "Executive Address")));
             }
-            Started::Running(s.clone())
+            let api = drongo::api::serve(s).map_err(|e| format!("The management API is not listening at {}: {e}", s.profile(drongo::prefix::profile::SERVER, "Management Address")));
+            if let Err(e) = &api {
+                s.log("Management", e);
+            }
+            Entry::Running { server: s.clone(), api }
         }
-        Err(e) => Started::Failed(e.clone()),
+        Err(e) => Entry::Failed(e.clone()),
     };
     servers.insert(prefix.to_path_buf(), entry);
     started
 }
 
-/// The state of the server on `prefix`, if a machine has asked for it.
+/// The state of the server on `prefix`, if anything has asked for it.
 pub fn status(prefix: &Path) -> Option<Started> {
-    SERVERS.lock().unwrap_or_else(|p| p.into_inner()).get(prefix).cloned()
+    lock().get(prefix).map(|e| match e {
+        Entry::Running { server, .. } => Started::Running(server.clone()),
+        Entry::SettingUp(_) => Started::SettingUp,
+        Entry::Failed(e) => Started::Failed(e.clone()),
+    })
+}
+
+/// Where the Drongo Manager reaches a prefix's server, and with what.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Management {
+    /// `host:port` of the management API.
+    pub address: String,
+    /// An admin token for a set-up prefix; the setup token for one
+    /// genesis has not set up (the Manager then runs genesis).
+    pub token: String,
+}
+
+/// The name of the admin token Dunnock makes for its Drongo Manager; it
+/// is made again (and the old secret dropped) each time it is asked for.
+pub const MANAGER_TOKEN: &str = "Dunnock";
+
+/// The management API of the server on `prefix` and a token for it,
+/// starting the server, or for a prefix that is not set up the setup
+/// API.  Once genesis is done through it, the server starts in its
+/// place.  This opens databases and listens: call it off the UI thread.
+pub fn management(prefix: &Path) -> Result<Management, String> {
+    let failed = |e: &dyn std::fmt::Display| format!("Drongo on {}: {e}", prefix.display());
+    let mut servers = lock();
+    if let Some(Entry::SettingUp(setup)) = servers.get(prefix) {
+        return Ok(Management { address: setup.addr.to_string(), token: setup.token.clone() });
+    }
+    let p = drongo::prefix::Prefix::open(prefix).map_err(|e| failed(&e))?;
+    if !drongo::genesis::done(&p) {
+        let setup = drongo::api::setup::serve(prefix).map_err(|e| failed(&e))?;
+        let m = Management { address: setup.addr.to_string(), token: setup.token.clone() };
+        let done = setup.done.clone();
+        servers.insert(prefix.to_path_buf(), Entry::SettingUp(setup));
+        let prefix = prefix.to_path_buf();
+        // Genesis may also be done at the Executive window or a machine
+        // may start the server first; either way the setup API goes.
+        let _ = std::thread::Builder::new().name("drongo setup".into()).spawn(move || loop {
+            std::thread::sleep(SETUP_POLL);
+            let set_up = done.load(std::sync::atomic::Ordering::SeqCst) || drongo::prefix::Prefix::open(&prefix).is_ok_and(|p| drongo::genesis::done(&p));
+            let mut servers = lock();
+            match servers.get(&prefix) {
+                Some(Entry::SettingUp(_)) if set_up => {
+                    let _ = start(&mut servers, &prefix);
+                    return;
+                }
+                Some(Entry::SettingUp(_)) => {}
+                Some(Entry::Running { .. } | Entry::Failed(_)) | None => return,
+            }
+        });
+        return Ok(m);
+    }
+    let server = start(&mut servers, prefix)?;
+    let Some(Entry::Running { api, .. }) = servers.get(prefix) else { return Err(failed(&"not running")) };
+    let address = api.clone()?.to_string();
+    drongo::api::tokens::delete(&server.prefix.config, MANAGER_TOKEN);
+    let token = drongo::api::tokens::create(&server.prefix.config, MANAGER_TOKEN, drongo::api::tokens::Scope::Admin).map_err(|r| failed(&r.message()))?;
+    Ok(Management { address, token })
 }
 
 /// Something made on a thread of its own and taken when it is ready.
@@ -236,6 +330,7 @@ pub enum Readiness {
 pub fn readiness(prefix: &Path) -> Readiness {
     let services = match status(prefix) {
         Some(Started::Running(s)) => s.contexts(),
+        Some(Started::SettingUp) => return Readiness::NeedsSetup,
         Some(Started::Failed(_)) | None => {
             if !prefix.join("config.db").exists() {
                 return Readiness::NeedsSetup;
@@ -402,6 +497,31 @@ mod tests {
         })
         .expect("the Executive's herald");
         assert!(text.contains("\r\n"), "lines end as a terminal expects: {text:?}");
+    }
+
+    #[test]
+    fn the_manager_gets_a_set_up_prefixs_management_api_and_one_fresh_admin_token() {
+        let prefix = test_prefix("manager");
+        let first = management(&prefix).expect("the management API");
+        let second = management(&prefix).expect("asked again");
+        assert_eq!(first.address, second.address);
+        assert_ne!(first.token, second.token, "a fresh secret each time");
+        let Some(Started::Running(s)) = status(&prefix) else { panic!("the server runs") };
+        let ours: Vec<_> = drongo::api::tokens::list(&s.prefix.config).into_iter().filter(|t| t.name == MANAGER_TOKEN).collect();
+        assert_eq!(ours.len(), 1, "the old token is replaced, not piled up");
+    }
+
+    #[test]
+    fn the_manager_sets_up_a_new_prefix_and_the_server_starts_once_genesis_is_done() {
+        let prefix = new_test_prefix("manager-genesis");
+        let setup = management(&prefix).expect("the setup API");
+        assert!(setup.token.starts_with("drongo-setup-"), "{}", setup.token);
+        assert!(matches!(status(&prefix), Some(Started::SettingUp)));
+        assert_eq!(management(&prefix).unwrap(), setup, "one setup API per prefix");
+        drongo::genesis::run(&drongo::prefix::Prefix::open(&prefix).unwrap(), &test_genesis()).unwrap();
+        let running = until(|| matches!(status(&prefix), Some(Started::Running(_))).then_some(()));
+        assert!(running.is_some(), "the server starts in the setup API's place");
+        assert!(!prefix.join(drongo::api::setup::TOKEN_FILE).exists(), "the setup token is gone");
     }
 
     #[test]
