@@ -463,4 +463,217 @@ mod tests {
         assert!(!prefix.join(drongo::api::setup::TOKEN_FILE).exists(), "the setup token is gone");
     }
 
+    fn parse_nethub_addr(srv: &Server) -> (String, u16) {
+        let st = srv.attachment();
+        let rest = st.strip_prefix("Hosting NetHub at ").unwrap_or_else(|| panic!("not hosting NetHub: {st}"));
+        let addr = rest.split_whitespace().next().unwrap();
+        let (h, p) = addr.rsplit_once(':').unwrap();
+        (h.to_string(), p.parse().unwrap())
+    }
+
+    fn setup_pup_server(tag: &str) -> (PathBuf, Arc<Server>) {
+        use drongo::catalog::Service;
+        let prefix = new_test_prefix(tag);
+        let p = drongo::prefix::Prefix::open(&prefix).unwrap();
+        drongo::genesis::run(&p, &test_genesis()).unwrap();
+        for s in [Service::Clearinghouse, Service::File, Service::Time, Service::Boot, Service::Pup] {
+            p.set_active(s, true).unwrap();
+        }
+        let srv = server(&prefix).unwrap();
+        srv.fs.create("Files").unwrap();
+        srv.fs.set_state("Files", drongo::volumes::State::Online).unwrap();
+        srv.fs.add_drawer("Files", "Boot", "Admin:Test:Xerox", 0).unwrap();
+        let boot_dir = srv.fs.drawer_dir("Files", "Boot");
+        std::fs::create_dir_all(&boot_dir).unwrap();
+        // Minimal 512-byte Alto boot file (loops in place at start, never halts).
+        std::fs::write(boot_dir.join("NetExec.boot!1"), vec![0u8; 512]).unwrap();
+        srv.boot.put(drongo::boot_service::PROFILE_FILE, b"Key: Alto Boot 10 [Files]<Boot>NetExec.boot\n").unwrap();
+        srv.reload_boot_profile();
+        srv.refresh_services();
+        (prefix, srv)
+    }
+
+    fn pup_word_req(ptype: u8, id: u32, socket: u32, data: &[u8]) -> Vec<u16> {
+        let p = Pup {
+            ptype,
+            id,
+            dst: PupAddr { net: 0, host: 0, socket },
+            src: PupAddr { net: 0, host: 0o100, socket: 0o777 },
+            data: data.to_vec(),
+        };
+        let mut w = vec![0o100u16, 0o1000];
+        w.extend(make_pup(&p).chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])));
+        w
+    }
+
+    fn parse_pup_word_frame(f: &[u16]) -> Option<Pup> {
+        if f.get(1) != Some(&0o1000) {
+            return None;
+        }
+        let b: Vec<u8> = f[2..].iter().flat_map(|w| w.to_be_bytes()).collect();
+        parse_pup(&b)
+    }
+
+    #[test]
+    fn pup_services_answer_time_name_gateway_and_echo_over_local_and_nethub() {
+        let (prefix, srv) = setup_pup_server("pup-misc-both");
+        let (host, port) = parse_nethub_addr(&srv);
+
+        // 1. Local (3 Mb Pup3)
+        let mut local_cfg = Config { model: Model::Alto, net_interface: NetInterface::Local, ..Config::default() };
+        local_cfg.options.insert("localnet.prefix".into(), prefix.display().to_string());
+        let mut local = crate::machine::dolphin::ether3::node_for(&local_cfg);
+        // 2. NetHub (3 Mb HostEther3 0xBEEF -> LocalLink)
+        let hub_cfg = Config {
+            model: Model::Alto,
+            net_interface: NetInterface::NetHub,
+            nethub_host: host,
+            nethub_port: port,
+            ..Config::default()
+        };
+        let mut hub = crate::machine::dolphin::ether3::node_for(&hub_cfg);
+
+        for (label, node) in [("local", &mut local), ("nethub", &mut hub)] {
+            let mut now = 0u64;
+            let mut ask = |ptype: u8, id: u32, socket: u32, data: &[u8], want: u8| {
+                let req = pup_word_req(ptype, id, socket, data);
+                let mut seen = Vec::new();
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                let mut attempt = 0u32;
+                while std::time::Instant::now() < deadline {
+                    if attempt.is_multiple_of(10) {
+                        node.receive(&req, now);
+                    }
+                    attempt += 1;
+                    for _ in 0..20 {
+                        now += 2_000_000;
+                        if let Some(f) = node.poll(now) {
+                            seen.push((f.first().copied(), f.get(1).copied(), f.get(3).copied()));
+                            if let Some(p) = parse_pup_word_frame(&f) {
+                                if p.ptype == want {
+                                    return p;
+                                }
+                            }
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let rows: Vec<(String, String)> = {
+                    let c = srv.prefix.config.lock();
+                    let mut q = c.prepare("SELECT source, message FROM log").unwrap();
+                    q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().flatten().collect()
+                };
+                panic!("{label}: timed out waiting for Pup type {want:o}; seen={seen:?}; log={rows:?}");
+            };
+            let gw = ask(0o200, 1, 2, &[], 0o201);
+            assert_eq!(gw.dst.net, 5, "{label}: gateway fills dst.net");
+            let st = ask(0o200, 2, 4, &[], 0o201);
+            assert_eq!(st.dst.net, 5, "{label}: string time");
+            let ot = ask(0o204, 3, 4, &[], 0o205);
+            assert_eq!(ot.data.len(), 4, "{label}: old alto time");
+            let nt = ask(0o206, 4, 4, &[], 0o207);
+            assert_eq!(nt.data.len(), 10, "{label}: new alto time");
+            let nm = ask(0o220, 5, 4, b"Files", 0o221);
+            assert_eq!(nm.dst.net, 5, "{label}: name lookup fills dst.net");
+            let ec = ask(1, 6, 5, b"ping", 2);
+            assert_eq!(ec.data, b"ping", "{label}: echo");
+        }
+        let rows: Vec<(String, String)> = {
+            let c = srv.prefix.config.lock();
+            let mut q = c.prepare("SELECT source, message FROM log").unwrap();
+            q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().flatten().collect()
+        };
+        assert!(rows.iter().any(|(src, msg)| src == "Time Service" && msg.contains("time to 0#100#")), "{rows:?}");
+    }
+
+    #[test]
+    fn real_alto_rom_etherboots_from_local_and_nethub() {
+        use crate::machine::Machine;
+        // Local mode
+        {
+            let (prefix, srv) = setup_pup_server("alto-local");
+            let mut cfg = Config { model: Model::Alto, net_interface: NetInterface::Local, ..Config::default() };
+            cfg.options.insert("localnet.prefix".into(), prefix.display().to_string());
+            cfg.options.insert("alto.boot_keys".into(), "BS '".into());
+            let mut alto = crate::machine::alto::system::Alto::new(&cfg).expect("Alto ROMs loaded");
+            let mut sent = 0;
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                alto.run_for_deferred(20_000_000);
+                sent = srv.boot.stats.boot_sent.load(std::sync::atomic::Ordering::Relaxed);
+                if sent >= 1 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let asked = srv.boot.stats.boot_requested.load(std::sync::atomic::Ordering::Relaxed);
+            let rows: Vec<(String, String)> = {
+                let c = srv.prefix.config.lock();
+                let mut q = c.prepare("SELECT source, message FROM log").unwrap();
+                q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().flatten().collect()
+            };
+            assert!(asked >= 1 && sent >= 1, "local Alto EtherBoot failed: requested={asked} sent={sent} log={rows:?}");
+            assert!(rows.iter().any(|(src, msg)| src == "Boot Service" && msg.contains("boot file request")), "{rows:?}");
+        }
+        // NetHub mode (0xBEEF over TCP NetHub)
+        {
+            let (_prefix, srv) = setup_pup_server("alto-nethub");
+            let (host, port) = parse_nethub_addr(&srv);
+            let mut cfg = Config {
+                model: Model::Alto,
+                net_interface: NetInterface::NetHub,
+                nethub_host: host,
+                nethub_port: port,
+                ..Config::default()
+            };
+            cfg.options.insert("alto.boot_keys".into(), "BS '".into());
+            let mut alto = crate::machine::alto::system::Alto::new(&cfg).expect("Alto ROMs loaded");
+            let mut sent = 0;
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                alto.run_for_deferred(20_000_000);
+                sent = srv.boot.stats.boot_sent.load(std::sync::atomic::Ordering::Relaxed);
+                if sent >= 1 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let asked = srv.boot.stats.boot_requested.load(std::sync::atomic::Ordering::Relaxed);
+            let rows: Vec<(String, String)> = {
+                let c = srv.prefix.config.lock();
+                let mut q = c.prepare("SELECT source, message FROM log").unwrap();
+                q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().flatten().collect()
+            };
+            assert!(asked >= 1 && sent >= 1, "NetHub Alto EtherBoot failed: requested={asked} sent={sent} log={rows:?}");
+            assert!(rows.iter().any(|(src, msg)| src == "Boot Service" && msg.contains("boot file request")), "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn dolphin_and_dorado_reconnect_wakes_ether_polling() {
+        use crate::machine::dolphin::ether3::{node_for, Ether3, Quiet};
+        use crate::machine::dolphin::Controller;
+        use crate::machine::dorado::devices::reconnect as dorado_reconnect;
+        use crate::machine::dorado::ether::Ether as DoradoEther;
+
+        let off = Config { model: Model::Dolphin, net_interface: NetInterface::None, ..Config::default() };
+        let on = Config {
+            model: Model::Dolphin,
+            net_interface: NetInterface::NetHub,
+            nethub_host: "127.0.0.1".into(),
+            nethub_port: 1,
+            ..Config::default()
+        };
+        let mut e3 = Ether3::new(0o100, Box::new(Quiet));
+        assert_eq!(e3.next_event(), u64::MAX);
+        e3.set_node(node_for(&on));
+        assert!(e3.next_event() < u64::MAX, "Dolphin Ether3 wakes once NetHub node is attached");
+
+        let mut cpu = crate::machine::dorado::cpu::Cpu::new(1024);
+        cpu.io.push(Box::new(DoradoEther::new(0o100, Box::new(Quiet))));
+        assert_eq!(cpu.io[0].next_event(), u64::MAX);
+        dorado_reconnect(&mut cpu, &off, &on);
+        assert!(cpu.io[0].next_event() < u64::MAX, "Dorado Ether wakes after reconnect");
+    }
+
 }

@@ -610,6 +610,7 @@ impl Machine for Dolphin {
                 e.set_node(Box::new(crate::machine::alto::ether::SilentWire));
                 e.set_node(ether3::node_for(new));
             }
+            self.bus.refresh();
         }
         failures.finish()
     }

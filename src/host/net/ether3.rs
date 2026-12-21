@@ -73,7 +73,11 @@ impl HostEther3 {
     }
 
     fn fill(&mut self) {
+        let me = mac(self.host);
         while let Some(f) = self.link.poll() {
+            if f.len() >= 12 && f[6..12] == me {
+                continue;
+            }
             if let Some(p) = decapsulate(&f) {
                 if self.queue.len() < 64 {
                     self.queue.push_back(p);

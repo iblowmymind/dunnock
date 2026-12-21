@@ -47,7 +47,7 @@ mod tests {
                 server.receive(&lookup, now);
                 now += 10_000_000;
                 std::thread::sleep(std::time::Duration::from_millis(10));
-                server.poll(now)
+                server.poll(now).filter(|f| f.get(1) == Some(&0o1000))
             });
             let reply = reply.unwrap_or_else(|| panic!("{model:?}: no answer from the prefix's server"));
             let bytes: Vec<_> = reply[2..].iter().flat_map(|w| w.to_be_bytes()).collect();

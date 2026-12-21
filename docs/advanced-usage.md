@@ -113,7 +113,6 @@ paused machine gets none of it until it is resumed.
 | Variable | Effect |
 |---|---|
 | `DUNNOCK_DATA_DIR` | the manager's data folder |
-| `DUNNOCK_NETLOG` | log the built-in network services to standard error (`2`: every frame) |
 | `XDG_DESKTOP_DIR` | where print jobs are saved where there is no print dialog |
 
 The many other `DUNNOCK_*`, `D0*` and `AL*` variables in the source are

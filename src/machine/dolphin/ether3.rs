@@ -501,7 +501,12 @@ pub fn node_for(cfg: &crate::config::Config) -> Box<dyn Ether3Node> {
             }
         },
         crate::config::NetInterface::Local => Box::new(Drongo::new(crate::localnet::run::pup3_for(cfg))),
-        crate::config::NetInterface::None | crate::config::NetInterface::NetHub => Box::new(Quiet),
+        crate::config::NetInterface::NetHub => {
+            let host = machine_host(cfg);
+            let link = crate::host::net::open_link(&cfg.network_spec(), crate::host::net::ether3::mac(host));
+            Box::new(crate::host::net::ether3::HostEther3::new(host, link))
+        }
+        crate::config::NetInterface::None => Box::new(Quiet),
     }
 }
 

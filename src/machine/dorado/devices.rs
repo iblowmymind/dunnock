@@ -26,6 +26,7 @@ pub fn reconnect(cpu: &mut Cpu, old: &Config, new: &Config) {
             e.set_node(network_node(new));
         }
     }
+    cpu.poke_io();
 }
 
 pub fn attach(cpu: &mut Cpu, cfg: &Config) -> std::io::Result<()> {
