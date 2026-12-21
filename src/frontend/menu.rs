@@ -34,6 +34,8 @@ pub enum MenuAction {
     StartStop,
     Reset,
     PowerOff,
+    /// Push the boot button this many times.
+    BootButton(u32),
     /// Choose the alternate boot (a `Model::alternate_boots` key).
     Boot(&'static str),
     FloppyLoad,
@@ -250,6 +252,10 @@ fn menus(st: &MenuState) -> Vec<(&'static str, Vec<Node>)> {
         item(MenuAction::Reset, "Reset", on),
         item(MenuAction::PowerOff, "Power Off", on),
     ];
+    if st.selected && !st.model.boot_pushes().is_empty() {
+        let pushes = st.model.boot_pushes().map(|n| item(MenuAction::BootButton(n), format!("{n}-Boot"), st.running)).collect();
+        machine.push(submenu("Boot Button", st.running, pushes));
+    }
     if st.selected && st.model.has_alternate_boot() {
         let devices = st.model.alternate_boots().into_iter().map(|b| radio(MenuAction::Boot(b.key), b.label, on, st.boot == b.key)).collect();
         machine.push(submenu("Alternate Boot", on, devices));
@@ -1014,6 +1020,28 @@ mod tests {
         let view = menus(&st).into_iter().find(|(t, _)| *t == "View").unwrap().1;
         let status = view.iter().position(|n| matches!(n, Node::Item { action: MenuAction::StatusBar, .. })).unwrap();
         assert!(view[status - 1] == Node::Separator && view[status - 2] != Node::Separator);
+    }
+
+    #[test]
+    fn a_running_dorado_has_the_boot_button_above_alternate_boot() {
+        let machine_menu = |model, running| {
+            let mut st = MenuState::idle(None);
+            (st.has_machine, st.selected, st.model, st.running) = (true, true, model, running);
+            menus(&st).into_iter().find(|(t, _)| *t == "Machine").unwrap().1
+        };
+        let at = |nodes: &[Node], name: &str| nodes.iter().position(|n| matches!(n, Node::Submenu { text, .. } if text == name));
+        for nodes in [machine_menu(Model::Dorado, true), native_nodes(machine_menu(Model::Dorado, true))] {
+            let button = at(&nodes, "Boot Button").unwrap();
+            assert_eq!(at(&nodes, "Alternate Boot"), Some(button + 1));
+            let pushes = [(1, "1-Boot"), (2, "2-Boot"), (3, "3-Boot"), (4, "4-Boot")].map(|(n, text)| item(MenuAction::BootButton(n), text, true));
+            assert_eq!(nodes[button], submenu("Boot Button", true, pushes.to_vec()));
+        }
+        // A paused machine cannot feel a push.
+        let paused = machine_menu(Model::Dorado, false);
+        assert!(matches!(paused[at(&paused, "Boot Button").unwrap()], Node::Submenu { enabled: false, .. }));
+        for model in Model::ALL.into_iter().filter(|m| *m != Model::Dorado) {
+            assert_eq!(at(&machine_menu(model, true), "Boot Button"), None, "{model:?}");
+        }
     }
 
     #[test]

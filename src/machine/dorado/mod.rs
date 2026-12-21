@@ -1,5 +1,6 @@
 //! Xerox Dorado (D1): processor, memory system, IFU and I/O.
 
+pub mod baseboard;
 pub mod cpu;
 pub mod display;
 pub mod devices;

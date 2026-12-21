@@ -358,8 +358,8 @@ fn dorado_session() {
             }
             "boot" => {
                 // boot [N]: push the boot button N times (default 1).
-                let n: u32 = arg.trim().parse().unwrap_or(1);
-                d.push_boot_button(n);
+                use crate::machine::Machine;
+                d.push_boot_button(arg.trim().parse().unwrap_or(1));
                 Some("ok".into())
             }
             "bstat" => {
@@ -387,4 +387,73 @@ fn initial_symbols() {
     for (a, n) in v {
         println!("{a:04o} {n}");
     }
+}
+
+/// A Dorado with no disk, network or keys, `ms` after power-on.
+fn dorado_after(ms: u64) -> system::Dorado {
+    let cfg = crate::config::Config { model: crate::machine::Model::Dorado, ..Default::default() };
+    let mut d = system::Dorado::new(&cfg).unwrap();
+    run_ms(&mut d, ms);
+    d
+}
+
+fn run_ms(d: &mut system::Dorado, ms: u64) {
+    use crate::machine::Machine;
+    for _ in 0..ms / 10 {
+        d.run_for_deferred(10_000_000);
+    }
+}
+
+/// Every push count looked alike to the microcode, and four pushes
+/// reloaded it as three do. Marks in the control store and main memory
+/// tell the boots apart.
+#[test]
+fn one_two_and_three_boot_button_pushes_restart_the_dorado_more_and_more() {
+    use crate::machine::Machine;
+    const IM_MARK: usize = 0o5000;
+    const MEM_MARK: usize = 0o400_000;
+    // Halted: one push is the microcode's to answer, so nothing happens.
+    for (pushes, runs, im_kept) in [(1, false, true), (2, true, true), (3, true, false)] {
+        let mut d = dorado_after(400);
+        let mark = mi(1, 2, 3, 4, 5, false, 6, 7);
+        d.cpu.im[IM_MARK] = mark;
+        // What two pushes start: a loop at InitMap.
+        d.cpu.im[0o1076] = ImWord::self_loop(0o1076);
+        d.cpu.mem.storage[MEM_MARK] = 0o1234;
+        d.cpu.halted = Some("breakpoint".into());
+        d.push_boot_button(pushes);
+        // 0.6 s a push and 1.5 s to settle, less the last push's 0.3 s up.
+        run_ms(&mut d, 600 * u64::from(pushes) + 1_000);
+        assert!(d.cpu.halted.is_some(), "{pushes}: too early");
+        run_ms(&mut d, 300);
+        assert_eq!(d.cpu.halted.is_none(), runs, "{pushes}: {}", d.last_boot);
+        assert_eq!(d.cpu.im[IM_MARK] == mark, im_kept, "{pushes}: control store");
+        assert_eq!(d.cpu.pc == 0o1076, pushes == 2, "{pushes}: {}", d.status());
+        if pushes < 3 {
+            assert_eq!(d.cpu.mem.storage[MEM_MARK], 0o1234, "{pushes}: clearing memory is the microcode's work");
+        }
+    }
+}
+
+#[test]
+fn four_boot_button_pushes_shut_the_dorado_down_until_the_next_push() {
+    use crate::machine::Machine;
+    let mut d = dorado_after(10);
+    assert_eq!(d.halted(), None);
+    d.push_boot_button(4);
+    run_ms(&mut d, 4_000);
+    assert!(d.halted().is_some_and(|h| h.contains("Shut down")));
+    d.refresh_display();
+    assert!(d.framebuffer().pixels.iter().all(|p| *p == crate::video::Framebuffer::new(1, 1).pixels[0]), "the screen is dark");
+    let (cycle, now) = (d.cpu.cycle, d.now_ns());
+    run_ms(&mut d, 1_000);
+    assert_eq!(d.cpu.cycle, cycle, "the processor is off");
+    assert!(d.now_ns() > now, "time goes on");
+    // One push on the keyboard, not the menu: the same button.
+    d.key(display::BOOT_KEY, true);
+    run_ms(&mut d, 100);
+    d.key(display::BOOT_KEY, false);
+    run_ms(&mut d, 1_600);
+    assert_eq!(d.halted(), None);
+    assert!(d.cpu.cycle > cycle && d.last_boot.starts_with("Initial"), "{}", d.last_boot);
 }

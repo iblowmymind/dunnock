@@ -989,6 +989,15 @@ impl Session {
             }
             MenuAction::Reset => self.power_on(),
             MenuAction::PowerOff => self.requests.push(Request::PowerOff),
+            MenuAction::BootButton(pushes) => {
+                if let Some(m) = self.core.lock().machine.as_mut() {
+                    m.push_boot_button(pushes);
+                }
+                self.note(match pushes {
+                    1 => "Boot button pushed once".into(),
+                    n => format!("Boot button pushed {n} times"),
+                });
+            }
             MenuAction::Boot(b) => {
                 self.cfg.set_alternate_boot(b);
                 self.save_config();

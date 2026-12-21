@@ -127,9 +127,6 @@ const FIFO_LIMIT: u32 = 240;
 /// tick/38 us" per scan line (A/DisplayDefs.mc 252).
 const ALTO_PIXEL_PS: u64 = 50_125;
 const LF_PIXEL_PS: u64 = 25_806;
-/// The boot button pushed by `push_boot_button` is held this many lines
-/// (about 0.1 s; the microcode wants 8 ms .. 2.5 s, A/DisplayAux.mc 269-288).
-const BOOT_PUSH_LINES: u32 = 2600;
 
 /// Hardware configuration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -805,7 +802,6 @@ struct Terminal {
     dy: i32,
     rebroadcast: usize,
     boot_down: bool,
-    boot_auto: u32,
     quiet: u32,
 }
 
@@ -822,7 +818,6 @@ impl Terminal {
             dy: 0,
             rebroadcast: 0,
             boot_down: false,
-            boot_auto: 0,
             quiet: 0,
         }
     }
@@ -862,12 +857,6 @@ impl Terminal {
 
     /// Clock the next bit onto the back channel (once per scan line).
     fn next_line(&mut self) {
-        if self.boot_auto > 0 {
-            self.boot_auto -= 1;
-            if self.boot_auto == 0 {
-                self.set_boot(false);
-            }
-        }
         if self.boot_down {
             self.bit = true;
             return;
@@ -1008,14 +997,15 @@ impl Display {
 
     /// Hold the boot button down or let it up.
     pub fn boot_button(&mut self, down: bool) {
-        self.term.boot_auto = 0;
         self.term.set_boot(down);
     }
 
-    /// A single short push of the boot button (about 0.1 s).
-    pub fn push_boot_button(&mut self) {
-        self.term.set_boot(true);
-        self.term.boot_auto = BOOT_PUSH_LINES;
+    /// The power has gone: nothing on the screens.
+    pub fn go_dark(&mut self) {
+        for fb in std::iter::once(&mut self.fb).chain(self.colour.as_mut().map(|c| &mut c.fb)) {
+            fb.clear();
+            fb.frames += 1;
+        }
     }
 
     /// The bit the back channel is presenting on this scan line.

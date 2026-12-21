@@ -91,6 +91,7 @@ Dunnock offers some new and exciting features:
 
 **Unreleased**
 - Move local services to Drongo
+- Add Boot Button menu for Dorado
 
 **v1.2.0 (12/19/2026)**
 - Add 8010 Trident disks and serial consoles (8000 Services 11.2 boots!)

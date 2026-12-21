@@ -10,6 +10,7 @@ enum Seen {
     Button(MouseButton, bool),
     Saved,
     Reconnected,
+    BootButton(u32),
 }
 
 /// A machine that only keeps time and a record; `fail` makes its
@@ -43,6 +44,9 @@ impl Machine for Fake {
     fn mouse_move(&mut self, _: i32, _: i32) {}
     fn mouse_button(&mut self, button: MouseButton, down: bool) {
         self.seen.lock().push(Seen::Button(button, down));
+    }
+    fn push_boot_button(&mut self, pushes: u32) {
+        self.seen.lock().push(Seen::BootButton(pushes));
     }
     fn mp_code(&self) -> Option<u16> {
         None
@@ -484,4 +488,16 @@ fn the_machine_card_and_status_bar_share_the_mp_label() {
     session.mp = None;
     assert_eq!(session.mp_label(), None, "the Alto has no maintenance panel");
     session.power_off_unsaved();
+}
+
+#[test]
+fn the_boot_button_menu_pushes_the_button_and_keeps_the_machine() {
+    let (mut session, seen) = fake_session("boot-button-test", false);
+    let before = session.cfg.alternate_boot();
+    for n in 1..=4 {
+        session.act(&egui::Context::default(), MenuAction::BootButton(n));
+    }
+    assert_eq!(*seen.lock(), [1, 2, 3, 4].map(Seen::BootButton), "not reset or made anew");
+    assert_eq!(session.cfg.alternate_boot(), before);
+    session.power_off().unwrap();
 }

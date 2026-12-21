@@ -139,6 +139,15 @@ impl Model {
         }
     }
 
+    /// The numbers of boot-button pushes that each restart the machine in
+    /// their own way: the Dorado's baseboard counts them.
+    pub fn boot_pushes(self) -> std::ops::RangeInclusive<u32> {
+        match self {
+            Model::Dorado => 1..=4,
+            Model::Alto | Model::Dolphin | Model::Dandelion | Model::Daybreak | Model::Duke | Model::ViewBoard(_) => std::ops::RangeInclusive::new(1, 0),
+        }
+    }
+
     /// Which serial ports the host can attach to.
     pub fn serial_ports(self) -> SerialPorts {
         match self {
@@ -229,6 +238,8 @@ pub trait Machine: Send {
     fn peek(&mut self, _addr: u32, _len: usize) -> Vec<u8> {
         Vec::new()
     }
+    /// Push the boot button this many times (see `Model::boot_pushes`).
+    fn push_boot_button(&mut self, _pushes: u32) {}
     /// Relative mouse motion, in the guest's units.
     fn mouse_move(&mut self, dx: i32, dy: i32);
     fn mouse_button(&mut self, button: MouseButton, down: bool);

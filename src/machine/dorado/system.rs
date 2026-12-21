@@ -2,8 +2,8 @@
 //! I/O complement (terminal/display, Trident disk, Ethernet), driven by a
 //! front end through the `Machine` trait.
 //!
-//! Booting follows the real machine (BootstrapMain.mc, InitialMain.mc)
-//! At power-on, on Reset and on a CoolBoot the baseboard puts Bootstrap 
+//! Booting follows the real machine (BootstrapMain.mc, InitialMain.mc).
+//! At power-on, on Reset and on a full boot the baseboard puts Bootstrap
 //! (IM 7700-7777) and Initial (IM 6000-7677, with LoadRam on page 76)
 //! into the control store and starts Initial.  The real baseboard jams
 //! Bootstrap through Midas's path and streams Initial to it over CPReg;
@@ -16,14 +16,16 @@
 //! Ethernet), else the Initial region of the disk (cylinder 0, head 0,
 //! sector 4), else Alto/Mesa (110) from the Ethernet.
 //!
-//! The baseboard also counts boot-button pushes (doradocontinuous.masm):
-//! one push is the running microcode's own software boot; two restart the
-//! microcode at InitMap (1076); three to six reload Bootstrap and Initial.
+//! The baseboard also counts boot-button pushes (`baseboard`): one is the
+//! running microcode's own software boot, two restart the microcode at
+//! InitMap (1076), three reload Bootstrap and Initial, four shut the
+//! machine down until the button is pushed again.
 //! A software boot is the microcode writing manifold 2264: the baseboard
 //! reloads Initial, which finds the boot parameter in the stack.
 
 use std::io;
 
+use super::baseboard::{self, BootButton};
 use super::cpu::{Cpu, CYCLE_NS};
 use super::{eb, mb};
 use crate::config::Config;
@@ -47,8 +49,6 @@ const INITIAL_DEBUG: u16 = 0o7503;
 const INIT_MAP: u16 = 0o1076;
 /// Manifold address of the software-boot request.
 const SOFTWARE_BOOT: u16 = 0o2264;
-/// The baseboard acts this long after the last boot-button release.
-const PUSH_WAIT_NS: u64 = 1_500_000_000;
 /// Boot keys are let go this long after Initial started, unless Initial
 /// has handed over to the loaded microcode before then (it reads the keys
 /// about 100 ms after it starts the terminal).
@@ -95,7 +95,7 @@ fn is_digit(k: Key) -> bool {
     matches!(k, Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 | Key::Num5 | Key::Num6 | Key::Num7 | Key::Num8 | Key::Num9)
 }
 
-/// What the baseboard loads at a CoolBoot: Bootstrap and Initial, and the
+/// What the baseboard loads at a full boot: Bootstrap and Initial, and the
 /// keys held down at power-on.
 struct Boot {
     bootstrap: mb::Mb,
@@ -103,8 +103,17 @@ struct Boot {
     keys: Vec<Key>,
 }
 
+/// The main power supplies, which the baseboard switches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Power {
+    On,
+    /// Shut down by the boot button; any number of pushes boots it again.
+    ShutDown,
+}
+
 pub struct Dorado {
     pub cpu: Cpu,
+    power: Power,
     boot: Boot,
     fb: Framebuffer,
     /// The colour monitor's picture (DispM fitted).
@@ -116,10 +125,7 @@ pub struct Dorado {
     /// Initial has handed over since the keys went down.
     handed_over: bool,
     manifold_seen: u64,
-    /// Boot button: pushes counted, whether it is down, last release.
-    pushes: u32,
-    button_down: bool,
-    released_at: u64,
+    button: BootButton,
     /// How the last boot was started.
     pub last_boot: String,
 }
@@ -139,8 +145,10 @@ fn bad(path: &std::path::Path, e: String) -> io::Error {
 impl Dorado {
     fn run_cycles(&mut self, ns: u64) {
         let n = ns / CYCLE_NS;
-        for _ in 0..n {
-            self.cpu.step();
+        if self.power == Power::On {
+            for _ in 0..n {
+                self.cpu.step();
+            }
         }
         self.now_ns += n * CYCLE_NS;
     }
@@ -160,6 +168,7 @@ impl Dorado {
         let cpu = Cpu::new(mw << 20);
         let mut d = Dorado {
             cpu,
+            power: Power::On,
             boot,
             fb: Framebuffer::new(656, 838),
             colour_fb: None,
@@ -168,9 +177,7 @@ impl Dorado {
             release_at: 0,
             handed_over: false,
             manifold_seen: 0,
-            pushes: 0,
-            button_down: false,
-            released_at: 0,
+            button: BootButton::new(),
             last_boot: String::new(),
         };
         super::devices::attach(&mut d.cpu, cfg)?;
@@ -182,6 +189,10 @@ impl Dorado {
     /// into IM, start Initial.  `keys`: hold the configured boot keys (power
     /// on and Reset; a software boot passes its choice in the stack).
     fn cool_boot(&mut self, keys: bool) {
+        self.power = Power::On;
+        if keys {
+            self.release_keys(true);
+        }
         for d in self.cpu.io.iter_mut() {
             d.reset();
         }
@@ -263,40 +274,50 @@ impl Dorado {
                 return;
             }
         }
-        if self.pushes > 0 && !self.button_down && self.now_ns >= self.released_at + PUSH_WAIT_NS {
-            match std::mem::take(&mut self.pushes) {
-                2 => {
-                    self.cpu.halted = None;
-                    self.cpu.ifu.reset();
-                    self.cpu.start(INIT_MAP);
-                    self.last_boot = "restarted at InitMap".into();
-                }
-                3..=6 => self.cool_boot(true),
-                _ => {}
-            }
+        if let Some(down) = self.button.due(self.now_ns) {
+            self.move_boot_button(down);
+        }
+        match (self.power, self.button.settled(self.now_ns)) {
+            (_, None) => {}
+            (Power::ShutDown, Some(_)) => self.cool_boot(true),
+            // The microcode has timed the push itself (DisplayMain.mc,
+            // BootCheck).
+            (Power::On, Some(baseboard::Boot::Software)) => self.last_boot = "one push, left to the microcode".into(),
+            (Power::On, Some(baseboard::Boot::Microcode)) => self.restart_microcode(),
+            (Power::On, Some(baseboard::Boot::Full)) => self.cool_boot(true),
+            (Power::On, Some(baseboard::Boot::ShutDown)) => self.shut_down(),
         }
     }
 
-    /// Note a boot-button transition for the baseboard's push count.
-    fn boot_button(&mut self, down: bool) {
-        if down && !self.button_down {
-            self.pushes += 1;
-        } else if !down && self.button_down {
-            self.released_at = self.now_ns;
+    /// The baseboard's StartDoradoAtInitmap: I/O reset, then the microcode
+    /// in the control store from the top.
+    fn restart_microcode(&mut self) {
+        for d in self.cpu.io.iter_mut() {
+            d.reset();
         }
-        self.button_down = down;
+        self.cpu.ifu.reset();
+        self.cpu.start(INIT_MAP);
+        self.last_boot = "restarted at InitMap".into();
     }
 
-    /// Push the boot button `n` times, as the baseboard counts them; the
-    /// running microcode sees one short push.
-    pub fn push_boot_button(&mut self, n: u32) {
-        for _ in 0..n {
-            self.boot_button(true);
-            self.boot_button(false);
+    /// The baseboard's ShutDownTheDorado: the processor stops and the
+    /// screen goes dark.
+    fn shut_down(&mut self) {
+        for d in self.cpu.io.iter_mut() {
+            d.reset();
         }
-        if let Some(x) = super::devices::display(&mut self.cpu) {
-            x.push_boot_button();
+        self.release_keys(true);
+        self.power = Power::ShutDown;
+        if let Some(disp) = super::devices::display(&mut self.cpu) {
+            disp.go_dark();
         }
+        self.last_boot = "shut down".into();
+    }
+
+    /// Move the boot button; the baseboard and the terminal both feel it.
+    fn move_boot_button(&mut self, down: bool) {
+        self.button.set(down, self.now_ns);
+        super::devices::key(&mut self.cpu, super::display::BOOT_KEY, down);
     }
 }
 
@@ -340,9 +361,19 @@ impl Machine for Dorado {
     }
     fn key(&mut self, key: Key, down: bool) {
         if key == super::display::BOOT_KEY {
-            self.boot_button(down);
+            self.move_boot_button(down);
+        } else {
+            super::devices::key(&mut self.cpu, key, down);
         }
-        super::devices::key(&mut self.cpu, key, down);
+    }
+    fn push_boot_button(&mut self, pushes: u32) {
+        self.button.push(pushes);
+    }
+    fn halted(&self) -> Option<String> {
+        match self.power {
+            Power::On => None,
+            Power::ShutDown => Some("Shut down (push the boot button to start)".into()),
+        }
     }
     fn mouse_move(&mut self, dx: i32, dy: i32) {
         super::devices::mouse_move(&mut self.cpu, dx, dy);
@@ -360,6 +391,9 @@ impl Machine for Dorado {
         super::devices::flush(&mut self.cpu)
     }
     fn status(&self) -> String {
+        if self.power == Power::ShutDown {
+            return "shut down".into();
+        }
         let h = match &self.cpu.halted {
             Some(h) if self.cpu.pc >> 6 >= 0o60 => format!(" halted in Initial ({h})"),
             Some(_) => " halted".into(),
@@ -368,7 +402,7 @@ impl Machine for Dorado {
         format!("task {} pc {:04o}{h}", self.cpu.ctask, self.cpu.pc)
     }
     fn reset(&mut self) {
-        self.release_keys(true);
+        self.button = BootButton::new();
         self.cool_boot(true);
     }
 }
