@@ -8,7 +8,9 @@ use crate::machine::sched::{EventId, Scheduler};
 use std::collections::VecDeque;
 
 const DEFER_NS: u64 = 51_200;
-const TX_WORD_NS: u64 = 1200;
+/// 16 bits at 10 Mb/s. Any faster and the FIFO runs dry before the microcode,
+/// which is paced for this rate, has handed over the end of the packet.
+const TX_WORD_NS: u64 = 1600;
 const IPG_NS: u64 = 9600;
 const RX_WORD_NS: u64 = 1600;
 const RX_LOOPBACK_NS: u64 = 25_600;
@@ -389,5 +391,57 @@ impl Ethernet {
         } else {
             *wake &= !(1 << T_ETHER);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::{Sender, channel};
+
+    struct Wire(Sender<Vec<u8>>);
+
+    impl PacketLink for Wire {
+        fn send(&mut self, frame: &[u8]) {
+            self.0.send(frame.to_vec()).unwrap();
+        }
+        fn poll(&mut self) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    /// The microcode's share of the clicks is a little over 10 Mb/s, so it can
+    /// only just keep ahead of the transmitter.
+    #[test]
+    fn a_long_packet_filled_at_wire_speed_goes_out_whole() {
+        const FILL_NS: u64 = 1500;
+        let (tx, wire) = channel();
+        let mut eth = Ethernet::new(Box::new(Wire(tx)));
+        let (mut sched, mut wake) = (Scheduler::new(), 0u8);
+        let preamble = [0x5555, 0x5555, 0x5555, 0x55d5];
+        let packet: Vec<u16> = (0..300).collect();
+        eth.eictl(0, &mut sched, &mut wake);
+        eth.eoctl(1, &mut sched, &mut wake);
+        let mut run = |eth: &mut Ethernet, wake: &mut u8, ns: u64| {
+            for _ in 0..ns / 100 {
+                sched.advance(100);
+                while let Some((ev, _)) = sched.pop_due() {
+                    assert!(matches!(ev, Ev::EtherTx));
+                    eth.tx_tick(&mut sched, wake);
+                }
+            }
+        };
+        for &word in preamble.iter().chain(&packet) {
+            if wake & 1 << T_ETHER == 0 {
+                run(&mut eth, &mut wake, TX_WORD_NS);
+            }
+            eth.eodata(word);
+            eth.estrobe(1, &mut Scheduler::new(), &mut wake);
+            run(&mut eth, &mut wake, FILL_NS);
+        }
+        eth.eoctl(3, &mut Scheduler::new(), &mut wake);
+        run(&mut eth, &mut wake, 20 * TX_WORD_NS);
+        let sent: Vec<u8> = packet.iter().flat_map(|w| w.to_be_bytes()).collect();
+        assert_eq!(wire.try_recv(), Ok(sent));
     }
 }
