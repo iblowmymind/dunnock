@@ -1,9 +1,9 @@
 //! Machines boot from the Ethernet through Drongo, end to end: a prefix's
-//! Boot Service holds Xerox's Standard Etherboot Files, and a 6085 or an
+//! File Service holds Xerox's Standard Etherboot Files, and a 6085 or an
 //! 8010 on Local network services boots from it.
 //!
-//! The floppies are Xerox software and not in the repository: these run
-//! when DUNNOCK_ETHERBOOT_DIR names a folder of their ImageDisk files
+//! The files are Xerox software and not in the repository: these run when
+//! DUNNOCK_ETHERBOOT_DIR names a folder of them, taken off their floppies
 //! (bitsavers bits/Xerox/Services/Standard_Etherboot_Files_*.zip), as
 //! `cargo test --test drongo_netboot -- --ignored --nocapture`.
 
@@ -11,10 +11,10 @@ use dunnock::config::{BootDevice, Config, NetInterface};
 use dunnock::machine::{self, Model};
 use std::path::{Path, PathBuf};
 
-/// A prefix whose Boot Service working directory holds every file of the
-/// floppies in `floppies`, set up by genesis and running the Boot Service,
-/// with its ports picked by the system.
-fn etherboot_prefix(floppies: &Path, name: &str) -> PathBuf {
+/// A prefix with the boot files of `files` in a file drawer, mapped to the
+/// numbers their BootService.profile gives them, set up by genesis and
+/// running the Boot Service, with its ports picked by the system.
+fn etherboot_prefix(files: &Path, name: &str) -> PathBuf {
     use drongo::prefix::profile::{NETWORK, SERVER};
     let dir = std::env::temp_dir().join(format!("dunnock-netboot-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -23,28 +23,32 @@ fn etherboot_prefix(floppies: &Path, name: &str) -> PathBuf {
         p.set(section, entry, "127.0.0.1:0").unwrap();
     }
     use drongo::genesis::{Admin, Genesis};
-    let admin = Admin { name: "Admin".into(), password: "test".into(), description: String::new() };
+    let admin = Admin { name: "Admin".into(), password: "testpass".into(), description: String::new() };
     let genesis = Genesis { network: 1, server: "Dunnock:Test:Xerox".into(), description: String::new(), admin, file_service: "Files".into() };
     drongo::genesis::run(&p, &genesis).unwrap();
     // A new prefix runs no service until it is told to.
     p.set_active(drongo::catalog::Service::Boot, true).unwrap();
-    let mut images: Vec<_> = std::fs::read_dir(floppies).unwrap().flatten().map(|e| e.path()).collect();
-    images.sort();
-    let mut written = 0;
-    for image in images.iter().filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("imd"))) {
-        let Ok(floppy) = drongo::floppy::Floppy::open(image) else { continue };
-        for f in &floppy.files {
-            let piece = floppy.read(f).unwrap();
-            let path = dir.join("boot").join(&f.name);
-            let mut whole = std::fs::read(&path).unwrap_or_default();
-            let at = f.offset as usize;
-            whole.resize(whole.len().max(at + piece.len()).max(f.length as usize), 0);
-            whole[at..at + piece.len()].copy_from_slice(&piece);
-            std::fs::write(&path, whole).unwrap();
-            written += 1;
+    let volumes = drongo::volumes::Volumes::open(&dir.join("fs")).unwrap();
+    volumes.create("Test").unwrap();
+    volumes.set_state("Test", drongo::volumes::State::Online).unwrap();
+    volumes.add_drawer("Test", "Boot Files", "Admin", 0).unwrap();
+    let drawer = volumes.drawer_dir("Test", "Boot Files");
+    let mut profile = String::new();
+    for f in std::fs::read_dir(files).unwrap().flatten() {
+        let data = std::fs::read(f.path()).unwrap();
+        if f.file_name() == "BootService.profile" {
+            let text = String::from_utf8_lossy(&data).replace('\r', "\n");
+            for key in text.lines().filter(|l| l.starts_with("Key:")) {
+                let (entry, file) = key.trim_end().rsplit_once(' ').unwrap();
+                profile.push_str(&format!("{entry} [Test]<Boot Files>{file}\n"));
+            }
+        } else {
+            std::fs::write(drawer.join(f.file_name()), data).unwrap();
         }
     }
-    assert!(written > 0, "no Pilot floppy files in {}", floppies.display());
+    assert!(!profile.is_empty(), "no BootService.profile in {}", files.display());
+    std::fs::create_dir_all(dir.join("boot")).unwrap();
+    std::fs::write(dir.join("boot/BootService.profile"), profile).unwrap();
     dir
 }
 
@@ -64,10 +68,10 @@ fn mp_codes(m: &mut dyn machine::Machine, seconds: u64) -> Vec<u16> {
 }
 
 fn netboot(model: Model, seconds: u64) -> Vec<u16> {
-    let Some(floppies) = std::env::var_os("DUNNOCK_ETHERBOOT_DIR") else {
-        panic!("set DUNNOCK_ETHERBOOT_DIR to a folder of Standard Etherboot floppy images");
+    let Some(files) = std::env::var_os("DUNNOCK_ETHERBOOT_DIR") else {
+        panic!("set DUNNOCK_ETHERBOOT_DIR to a folder of the Standard Etherboot Files");
     };
-    let prefix = etherboot_prefix(Path::new(&floppies), &format!("{model:?}"));
+    let prefix = etherboot_prefix(Path::new(&files), &format!("{model:?}"));
     let mut cfg = Config { model, net_interface: NetInterface::Local, ..Config::default() };
     cfg.options.insert("localnet.prefix".into(), prefix.display().to_string());
     cfg.set_alternate_boot(BootDevice::Ethernet.key());

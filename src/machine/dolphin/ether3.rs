@@ -524,8 +524,8 @@ impl Ether3Node for drongo::Pup3 {
         }
     }
     fn poll(&mut self, now_ns: u64) -> Option<Frame> {
-        if let Some(boot) = self.boot.as_mut().filter(|_| std::env::var_os("D0FTPLOG").is_some()) {
-            for l in boot.log.drain(..) {
+        if std::env::var_os("D0FTPLOG").is_some() {
+            for l in self.boot.log.drain(..) {
                 eprintln!("{now_ns}: {l}");
             }
         }

@@ -48,7 +48,7 @@ impl ManagerWindow {
             if let State::Connecting(pending) = &mut self.state {
                 if let Some(m) = pending.get() {
                     let launch = drongo_manager::ui::Launch {
-                        connect: Some(drongo_manager::saved::SavedServer { label: "This computer".into(), address: m.address.clone(), token: m.token.clone() }),
+                        connect: Some(drongo_manager::saved::SavedServer { label: "This computer".into(), address: m.address.clone(), token: m.token.clone(), name: String::new() }),
                         settings: Some(crate::library::data_dir().join("drongo-manager.json")),
                     };
                     self.state = State::Ready(Box::new(drongo_manager::ui::App::embedded(&ctx, launch)));

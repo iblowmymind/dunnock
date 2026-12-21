@@ -135,7 +135,7 @@ fn network_setup(ui: &mut egui::Ui, preset: &presets::Preset, extra_trees: &str)
     }
     let files = presets::own_media(preset).collect::<Vec<_>>();
     if !files.is_empty() {
-        widgets::hint(ui, &format!("Supply {} in the prefix's boot folder.", files.join(", ")));
+        widgets::hint(ui, &format!("Put {} in a file drawer of the File Service, and map it in the Drongo Manager's Boot Service page.", files.join(", ")));
     }
     widgets::hint(ui, &format!(
         "In Connectivity → Open Drongo Manager, go to its Console and type Boot Service, then Add Boot Preset {}. \

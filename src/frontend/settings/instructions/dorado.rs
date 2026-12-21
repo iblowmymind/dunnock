@@ -177,8 +177,8 @@ pub(super) const CATEGORIES: &[Category] = &[
     },
     Category {
         title: "Smalltalk",
-        setup: "Set Ethernet to Local network services. Put your DSemu Ethernet image in the prefix's boot folder as SmalltalkDorado.eb \
-                and add Key: Dorado Microcode 3111 SmalltalkDorado.eb to its BootService.profile. Set Alternate boot to Smalltalk.",
+        setup: "Set Ethernet to Local network services. In the Drongo Manager, put your DSemu Ethernet image in a file drawer as \
+                SmalltalkDorado.eb and map it in Boot Service as Dorado microcode number 3111. Set Alternate boot to Smalltalk.",
         releases: &[
             release(
                 "76 • XM",
