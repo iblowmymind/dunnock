@@ -44,14 +44,8 @@ fn mirror_volumes(p: &Preset) -> Vec<(&str, &str)> {
             volumes.push((server, volume));
         }
     }
-    if p.id.starts_with("1132-") {
-        volumes.push(("_CD8_", "dorado"));
-    }
     if matches!(p.id, "1132-lisp" | "1100-alto") {
         volumes.push(("_CD8_", "alto"));
-    }
-    if p.id.starts_with("alto-") || p.id.starts_with("1100-") || p.id.starts_with("1132-") {
-        volumes.push(("Indigo", "PupGateway"));
     }
     if cedar_install(p) {
         volumes.extend([("Cyan", "CedarChest6.1"), ("Cyan", "CedarFonts")]);
@@ -86,20 +80,14 @@ mod tests {
                 for (server, volume) in &volumes {
                     assert_eq!(volumes.iter().filter(|v| **v == (*server, *volume)).count(), 1);
                 }
-                if matches!(model, Model::Dorado | Model::Alto | Model::Dolphin) {
-                    assert!(volumes.contains(&("Indigo", "PupGateway")));
-                }
-                if model == Model::Dorado {
-                    assert!(volumes.contains(&("_CD8_", "dorado")));
-                }
             }
         }
         let cedar = for_model(Model::Dorado).find(|p| p.id == "1132-cedar61").unwrap();
         assert_eq!(mirror_command(&cedar).unwrap(),
             "python3 parc-mirror.py -o archive --preset 1132-cedar61 --cedar-fonts cyan/cedar6.1 cyan/cedarchest6.1 cyan/cedarfonts");
         assert_eq!(mirror_volumes(&cedar), [
-            ("Cyan", "Cedar6.1"), ("IO", "Murray"), ("_CD8_", "dorado"),
-            ("Indigo", "PupGateway"), ("Cyan", "CedarChest6.1"), ("Cyan", "CedarFonts"),
+            ("Cyan", "Cedar6.1"), ("IO", "Murray"),
+            ("Cyan", "CedarChest6.1"), ("Cyan", "CedarFonts"),
         ]);
     }
 

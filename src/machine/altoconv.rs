@@ -67,8 +67,10 @@ fn initial_alto_d0(machines: &[Config]) -> Result<Vec<u8>, String> {
             Err(e) => last = Some(e.to_string()),
         }
     }
-    let fallback = || crate::localnet::startup::startup_file(&Config { model: Model::Dolphin, ..Config::default() }, "InitialAltoD0.eb").err().map(|e| e.to_string());
-    Err(last.or_else(fallback).unwrap_or_else(|| "InitialAltoD0.eb not found".into()))
+    match crate::localnet::startup::startup_file(&Config { model: Model::Dolphin, ..Config::default() }, "InitialAltoD0.eb") {
+        Ok(path) => std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) => Err(last.unwrap_or_else(|| e.to_string())),
+    }
 }
 
 /// Make the Alto pack at `pack` into `disk` at `out`, replacing any file
@@ -127,14 +129,14 @@ mod tests {
     }
 
     #[test]
-    fn dolphin_without_microcode_says_where_to_get_it() {
+    fn dolphin_conversion_uses_bundled_initial_microcode() {
         let dir = std::env::temp_dir().join(format!("dunnock-altoconv-d0-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let pack = blank_pack(&dir);
         let out = dir.join("d0.img");
-        let e = convert(&pack, AltoDisk::Sa4000, &out, &[]).unwrap_err();
-        assert!(e.contains("InitialAltoD0"), "{e}");
-        assert!(!out.exists());
+        let msg = convert(&pack, AltoDisk::Sa4000, &out, &[]).unwrap();
+        assert!(msg.contains("Dolphin SA4000"), "{msg}");
+        assert!(out.is_file());
         let _ = std::fs::remove_dir_all(dir);
     }
 }
