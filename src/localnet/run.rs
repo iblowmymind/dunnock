@@ -5,8 +5,8 @@
 //! A 10 Mb machine joins the server's network as a station
 //! (`Server::attach`): on a NetHub the server hosts, it is a station in
 //! this process and also meets the hub's other stations.  A 3 Mb machine
-//! (Alto, Dolphin, Dorado) gets the server's Pup services on a wire of its
-//! own (`Server::attach3`).
+//! (Alto, Dolphin, Dorado) joins the same way, its packets carried in 10 Mb
+//! frames (`host::net::ether3`).
 //!
 //! A new prefix has no server name or network number until genesis sets
 //! it up, which the Drongo Manager does over the setup API.  Until then machines on the prefix wait off the emulation
@@ -15,7 +15,7 @@
 use crate::config::Config;
 use crate::host::net::PacketLink;
 use drongo::server::Server;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, Weak};
@@ -253,15 +253,31 @@ impl PacketLink for drongo::net::Station {
     }
 }
 
-/// A 10 Mb machine's Ethernet on its prefix's server: quiet until the
-/// server is up and the machine has joined its network.
-pub struct Link(Pending<Box<dyn PacketLink>>);
+/// A machine's Ethernet on its prefix's server.  What the machine sends
+/// before the server is up, such as the boot request of its power-on, goes
+/// out once it has joined the network.
+pub struct Link {
+    station: Pending<Box<dyn PacketLink>>,
+    early: VecDeque<Vec<u8>>,
+}
+
+/// How many frames wait for the server; the oldest go first.
+const EARLY_FRAMES: usize = 16;
 
 impl Link {
     pub fn new(cfg: &Config, local: [u8; 6]) -> Link {
         let prefix = prefix_for(cfg);
         let name = cfg.display_name();
-        Link(Pending::spawn(move |wanted| join(&*server_when_set_up(&prefix, wanted)?, &name, local)))
+        let station = Pending::spawn(move |wanted| join(&*server_when_set_up(&prefix, wanted)?, &name, local));
+        Link { station, early: VecDeque::new() }
+    }
+
+    fn station(&mut self) -> Option<&mut Box<dyn PacketLink>> {
+        let station = self.station.get()?;
+        for f in self.early.drain(..) {
+            station.send(&f);
+        }
+        Some(station)
     }
 }
 
@@ -284,19 +300,18 @@ fn join(server: &Server, name: &str, local: [u8; 6]) -> Result<Box<dyn PacketLin
 
 impl PacketLink for Link {
     fn send(&mut self, frame: &[u8]) {
-        if let Some(l) = self.0.get() {
+        if let Some(l) = self.station() {
             l.send(frame);
+        } else if self.station.failure().is_none() {
+            if self.early.len() == EARLY_FRAMES {
+                self.early.pop_front();
+            }
+            self.early.push_back(frame.to_vec());
         }
     }
     fn poll(&mut self) -> Option<Vec<u8>> {
-        self.0.get()?.poll()
+        self.station()?.poll()
     }
-}
-
-/// A 3 Mb machine's Pup services from its prefix's server.
-pub fn pup3_for(cfg: &Config) -> Pending<drongo::Pup3> {
-    let prefix = prefix_for(cfg);
-    Pending::spawn(move |wanted| Ok(server_when_set_up(&prefix, wanted)?.attach3()))
 }
 
 /// How far a prefix is from serving its machines.
@@ -519,11 +534,11 @@ mod tests {
         let (prefix, srv) = setup_pup_server("pup-misc-both");
         let (host, port) = parse_nethub_addr(&srv);
 
-        // 1. Local (3 Mb Pup3)
+        // 1. Local network services
         let mut local_cfg = Config { model: Model::Alto, net_interface: NetInterface::Local, ..Config::default() };
         local_cfg.options.insert("localnet.prefix".into(), prefix.display().to_string());
         let mut local = crate::machine::dolphin::ether3::node_for(&local_cfg);
-        // 2. NetHub (3 Mb HostEther3 0xBEEF -> LocalLink)
+        // 2. A NetHub
         let hub_cfg = Config {
             model: Model::Alto,
             net_interface: NetInterface::NetHub,

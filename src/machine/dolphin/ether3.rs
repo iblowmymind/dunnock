@@ -479,7 +479,7 @@ impl Controller for Ether3 {
 }
 
 /// The 3 Mb host number of the machine `cfg` describes: the low byte of its
-/// host ID, but 100 for 0 (broadcast), 1 (the built-in server) and 377.
+/// host ID, but 100 for 0 (broadcast), 1 (a server's) and 377 (boot loaders).
 pub fn machine_host(cfg: &crate::config::Config) -> u8 {
     match (cfg.host_id & 0o377) as u8 {
         0 | 0o1 | 0o377 => 0o100,
@@ -487,27 +487,16 @@ pub fn machine_host(cfg: &crate::config::Config) -> u8 {
     }
 }
 
-/// What is on the other end of the machine's 3 Mb wire, as `cfg` sets
-/// it: a host Ethernet adapter, carrying it as ContrAlto does; the Pup
-/// services and boot server of the Drongo server on the machine's prefix;
-/// or nothing.
+/// What is on the other end of the machine's 3 Mb wire, as `cfg` sets it:
+/// the network a 10 Mb machine would be on, with the wire's packets carried
+/// in its frames, or nothing.
 pub fn node_for(cfg: &crate::config::Config) -> Box<dyn Ether3Node> {
-    match cfg.net_interface {
-        crate::config::NetInterface::Pcap => match crate::host::net::ether3::HostEther3::open(&cfg.pcap_device, machine_host(cfg)) {
-            Ok(n) => Box::new(n),
-            Err(e) => {
-                eprintln!("dunnock: cannot open network adapter {}: {e}; network disabled", cfg.pcap_device);
-                Box::new(Quiet)
-            }
-        },
-        crate::config::NetInterface::Local => Box::new(Drongo::new(crate::localnet::run::pup3_for(cfg))),
-        crate::config::NetInterface::NetHub => {
-            let host = machine_host(cfg);
-            let link = crate::host::net::open_link(&cfg.network_spec(), crate::host::net::ether3::mac(host));
-            Box::new(crate::host::net::ether3::HostEther3::new(host, link))
-        }
-        crate::config::NetInterface::None => Box::new(Quiet),
+    use crate::host::net::{ether3, link_for};
+    if cfg.net_interface == crate::config::NetInterface::None {
+        return Box::new(Quiet);
     }
+    let host = machine_host(cfg);
+    Box::new(ether3::HostEther3::new(host, link_for(cfg, ether3::mac(host))))
 }
 
 /// A wire with nothing else on it.
@@ -530,7 +519,6 @@ impl Ether3Node for drongo::Pup3 {
             eprintln!("ether3 {now_ns}: D0 sent {} words: {}", frame.len(), head.join(" "));
         }
         match frame.get(1) {
-            Some(&NS) if frame.len() >= 17 => drop(self.receive_ns(frame, now_ns)),
             Some(&PUP) if frame.len() >= 13 => drop(self.receive(frame, now_ns)),
             _ => {}
         }
@@ -548,61 +536,6 @@ impl Ether3Node for drongo::Pup3 {
     }
 }
 
-/// How often `Drongo` checks whether its server thread has finished starting
-/// (in emulated time), so Alto/Dolphin/Dorado controllers keep polling
-/// instead of parking at `u64::MAX`.
-const DRONGO_WAIT_POLL_NS: u64 = 100_000;
-
-/// The Drongo server's Pup services, once it is up.
-pub struct Drongo {
-    pending: crate::localnet::run::Pending<drongo::Pup3>,
-    now: u64,
-    /// Frames transmitted by the machine while the server was still starting;
-    /// replayed as soon as `Pup3` is ready so power-on boot requests are not lost.
-    queued: VecDeque<(Frame, u64)>,
-}
-
-impl Drongo {
-    fn new(pending: crate::localnet::run::Pending<drongo::Pup3>) -> Self {
-        Self { pending, now: 0, queued: VecDeque::new() }
-    }
-
-    fn ready_mut(&mut self) -> Option<&mut drongo::Pup3> {
-        let p = self.pending.get()?;
-        while let Some((frame, at)) = self.queued.pop_front() {
-            Ether3Node::receive(p, &frame, at.max(self.now));
-        }
-        Some(p)
-    }
-}
-
-impl Ether3Node for Drongo {
-    fn receive(&mut self, frame: &[u16], now_ns: u64) {
-        self.now = self.now.max(now_ns);
-        if let Some(p) = self.ready_mut() {
-            Ether3Node::receive(p, frame, now_ns);
-        } else if self.pending.failure().is_none() {
-            if self.queued.len() >= 16 {
-                self.queued.pop_front();
-            }
-            self.queued.push_back((frame.to_vec(), now_ns));
-        }
-    }
-    fn poll(&mut self, now_ns: u64) -> Option<Frame> {
-        self.now = self.now.max(now_ns);
-        Ether3Node::poll(self.ready_mut()?, now_ns)
-    }
-    fn next_event(&self) -> u64 {
-        if let Some(p) = self.pending.ready() {
-            Ether3Node::next_event(p)
-        } else if self.pending.failure().is_some() {
-            u64::MAX
-        } else {
-            self.now.saturating_add(DRONGO_WAIT_POLL_NS)
-        }
-    }
-}
-
 /// A Pup boot server alone on a wire, serving the boot files in `dir`
 /// (`<octal>.eb`, `<octal>.boot`, BootDirectory, BreathOfLife), for the
 /// machines' test harnesses.
@@ -611,11 +544,8 @@ pub fn boot_server(dir: PathBuf) -> drongo::Pup3 {
     drongo::Pup3::new(1, services, -(PERIOD_SHIFT_SECS as i64))
 }
 
-/// The 3 Mb Ethernet types the services answer.
+/// The Pup packet type on the 3 Mb Ethernet.
 const PUP: u16 = 0o1000;
-/// Xerox Network Systems (Internet Datagram Protocol) packets, which
-/// Pilot 11 and later use beside Pup.
-const NS: u16 = 0o3000;
 
 /// The 14610 days (40 years, ten leap days) from 1986 to 2026: the
 /// emulated network's clock runs this far behind the host's, keeping the
