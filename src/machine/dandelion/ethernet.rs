@@ -18,8 +18,23 @@ pub const RX_POLL_NS: u64 = 51_200;
 /// How long the receiver may be off, in polls (about 10 ms), before what
 /// arrives is lost.
 const RX_OFF_POLLS: u32 = 200;
+/// Polls after which the next packet comes in though the last was not purged.
+const RX_PURGE_POLLS: u32 = 2;
 /// The CRC residue Darkstar's loopback diagnostics were tuned against.
 const GOOD_CRC: u32 = 0x2144_df1c;
+
+/// Where the receiver is with a packet.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reception {
+    /// Ready for the next one.
+    Idle,
+    /// Its words are coming in.
+    Arriving,
+    /// The microcode has read it to the end and is still putting it away. Its
+    /// last step purges the receiver, which would take a packet that began
+    /// meanwhile with it. Counts the polls since.
+    Read(u32),
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RxState {
@@ -48,7 +63,7 @@ pub struct Ethernet {
     in_attn: bool,
     last_rword: bool,
     tx_running: bool,
-    rx_running: bool,
+    reception: Reception,
     even_len: bool,
     out_data: u16,
     out_latched: bool,
@@ -88,7 +103,7 @@ impl Ethernet {
             in_attn: false,
             last_rword: false,
             tx_running: false,
-            rx_running: false,
+            reception: Reception::Idle,
             even_len: false,
             out_data: 0,
             out_latched: false,
@@ -126,6 +141,7 @@ impl Ethernet {
         self.in_attn = false;
         self.last_rword = false;
         self.tx_running = false;
+        self.reception = Reception::Idle;
         self.even_len = false;
         self.out_data = 0;
         self.out_latched = false;
@@ -206,7 +222,7 @@ impl Ethernet {
             self.crc.reset();
             // An abandoned packet must not leave the receiver busy.
             sched.cancel(self.rx_ev);
-            self.rx_running = false;
+            self.reception = Reception::Idle;
         }
         self.update_wakeup(wake);
     }
@@ -238,7 +254,7 @@ impl Ethernet {
             self.last_rword = false;
             self.rx_mode_n = true;
             sched.cancel(self.rx_ev);
-            self.rx_running = false;
+            self.reception = Reception::Idle;
             self.update_wakeup(wake);
         }
     }
@@ -252,7 +268,7 @@ impl Ethernet {
             value = self.fifo_head;
         }
         if self.fifo.is_empty() && (self.last_rword || self.loop_back || self.local_loop) {
-            self.rx_running = false;
+            self.reception = if self.loop_back || self.local_loop { Reception::Idle } else { Reception::Read(0) };
             self.last_rword = false;
             self.in_attn = true;
             self.rx_mode_n = false;
@@ -337,10 +353,10 @@ impl Ethernet {
 
     fn run_receiver(&mut self, sched: &mut Scheduler<Ev>) {
         self.rx_mode_n = false;
-        if !self.rx_running && self.enable_rcv {
+        if self.reception != Reception::Arriving && self.enable_rcv {
             let d = if self.local_loop || self.loop_back { RX_LOOPBACK_NS } else { RX_WORD_NS };
             self.rx_ev = sched.schedule(d, Ev::EtherRx);
-            self.rx_running = true;
+            self.reception = Reception::Arriving;
         }
     }
 
@@ -351,8 +367,11 @@ impl Ethernet {
     pub fn rx_poll(&mut self, sched: &mut Scheduler<Ev>) {
         let off = !self.enable_rcv || !self.turn_off_n;
         self.off_polls = if off { self.off_polls.saturating_add(1) } else { 0 };
+        if let Reception::Read(polls) = self.reception {
+            self.reception = if polls + 1 < RX_PURGE_POLLS { Reception::Read(polls + 1) } else { Reception::Idle };
+        }
         if !(off || self.enable_tx || self.tx_running || self.local_loop || self.loop_back)
-            && !self.rx_running
+            && self.reception == Reception::Idle
         {
             if let Some(pkt) = self.link.poll() {
                 // The hardware also hands the microcode the 4 CRC bytes; the
@@ -494,11 +513,55 @@ mod tests {
             }
             eth.eictl(1, &mut sched, &mut wake);
             eth.rx_poll(&mut sched);
-            eth.rx_running
+            eth.reception == Reception::Arriving
         };
         assert!(taken_after(1));
         assert!(taken_after(RX_OFF_POLLS));
         assert!(!taken_after(RX_OFF_POLLS + 1), "nothing old is left for a machine that starts listening");
+    }
+
+    /// A wire with packets one right behind the other.
+    struct Queue(VecDeque<Vec<u8>>);
+
+    impl PacketLink for Queue {
+        fn send(&mut self, _: &[u8]) {}
+        fn poll(&mut self) -> Option<Vec<u8>> {
+            self.0.pop_front()
+        }
+    }
+
+    #[test]
+    fn a_packet_right_behind_another_of_any_length_is_not_purged_with_it() {
+        // Star 5.2 hung a minute listing a drawer with one document in it: the
+        // answer was 170 bytes, the packet behind it began while the microcode
+        // was putting that one away, and every retransmission went the same way.
+        const PUT_AWAY_NS: u64 = 16_000;
+        for bytes in (60..=590).step_by(2) {
+            let mut eth = Ethernet::new(Box::new(Queue([vec![1; bytes], vec![2; 60]].into())));
+            let (mut sched, mut wake) = (Scheduler::new(), 0u8);
+            eth.eictl(1, &mut sched, &mut wake);
+            sched.schedule(RX_POLL_NS, Ev::EtherPoll);
+            let (mut read, mut purge_at) = (Vec::new(), None);
+            for now in (0..1_000_000).step_by(400) {
+                sched.advance(400);
+                while let Some((ev, _)) = sched.pop_due() {
+                    match ev {
+                        Ev::EtherRx => eth.rx_tick(&mut sched, &mut wake),
+                        Ev::EtherPoll => eth.rx_poll(&mut sched),
+                        _ => {}
+                    }
+                }
+                if purge_at.is_some_and(|t| now >= t) {
+                    eth.estrobe(2, &mut sched, &mut wake);
+                    purge_at = None;
+                } else if purge_at.is_none() && wake & 1 << T_ETHER != 0 {
+                    let last = eth.ether_disp() != 0;
+                    read.push(eth.eidata(2, &mut sched, &mut wake));
+                    purge_at = last.then_some(now + PUT_AWAY_NS);
+                }
+            }
+            assert!(read.contains(&0x0202), "the packet behind one of {bytes} bytes");
+        }
     }
 
     struct Wire(Sender<Vec<u8>>);
