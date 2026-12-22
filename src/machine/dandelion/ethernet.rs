@@ -253,8 +253,19 @@ impl Ethernet {
             self.rx_good_crc = if self.loop_back || self.local_loop { self.crc.value() == GOOD_CRC } else { true };
             self.rx_even_len = if self.loop_back || self.local_loop { true } else { self.even_len };
         }
+        self.signal_last_word();
         self.update_wakeup(wake);
         value
+    }
+
+    /// Attention comes with the last word of a packet, not after it: the
+    /// input loop (EtherDLion.mc EInLoop) tests it in the click that stores
+    /// that word. A word late, the loop stores one too many, and a packet
+    /// that fills its buffer is taken for too long.
+    fn signal_last_word(&mut self) {
+        if self.last_rword && self.fifo.len() == 1 && !self.loop_back && !self.local_loop {
+            self.in_attn = true;
+        }
     }
 
     fn start_tx(&mut self, sched: &mut Scheduler<Ev>) {
@@ -376,6 +387,7 @@ impl Ethernet {
             self.rx_ev = sched.schedule(RX_WORD_NS, Ev::EtherRx);
         } else {
             self.last_rword = true;
+            self.signal_last_word();
             self.update_wakeup(wake);
         }
     }
@@ -398,6 +410,64 @@ impl Ethernet {
 mod tests {
     use super::*;
     use std::sync::mpsc::{Sender, channel};
+
+    /// A wire that brings one packet.
+    struct Incoming(Option<Vec<u8>>);
+
+    impl PacketLink for Incoming {
+        fn send(&mut self, _: &[u8]) {}
+        fn poll(&mut self) -> Option<Vec<u8>> {
+            self.0.take()
+        }
+    }
+
+    /// EtherDLion.mc's receive loop: the words it reports as used, or None
+    /// for a packet too long for a buffer of `size` words.
+    fn receive(packet: &[u8], size: usize) -> Option<(usize, Vec<u16>)> {
+        let mut eth = Ethernet::new(Box::new(Incoming(Some(packet.to_vec()))));
+        let (mut sched, mut wake) = (Scheduler::new(), 0u8);
+        eth.eictl(1, &mut sched, &mut wake);
+        eth.rx_poll(&mut sched);
+        let mut stored = Vec::new();
+        let mut left = size;
+        for _ in 0..20_000 {
+            sched.advance(400);
+            while let Some((ev, _)) = sched.pop_due() {
+                if matches!(ev, Ev::EtherRx) {
+                    eth.rx_tick(&mut sched, &mut wake);
+                }
+            }
+            if wake & 1 << T_ETHER == 0 {
+                continue;
+            }
+            // The first three words are the destination, read before the loop.
+            let end = stored.len() >= 3 && eth.ether_disp() != 0;
+            if left == 0 {
+                return None;
+            }
+            stored.push(eth.eidata(2, &mut sched, &mut wake));
+            if end {
+                return Some((size - left - 1, stored));
+            }
+            left -= 1;
+        }
+        panic!("the packet never ended");
+    }
+
+    #[test]
+    fn a_packet_that_fills_its_buffer_is_taken_whole() {
+        // 576 bytes of XNS, the most there is, and 14 of header. Pilot gives
+        // the receiver room for that and the 4 CRC bytes. The 8010 Installer
+        // never took the list of scripts, whose packets are this long.
+        for bytes in [60, 458, 590] {
+            let packet: Vec<u8> = (0..bytes).map(|i| i as u8).collect();
+            let (used, stored) = receive(&packet, 297).expect("it fits");
+            assert_eq!(used * 2, bytes, "the length leaves the CRC out");
+            let data: Vec<u8> = stored.iter().flat_map(|w| w.to_be_bytes()).take(bytes).collect();
+            assert_eq!(data, packet);
+        }
+        assert_eq!(receive(&[0; 592], 297), None);
+    }
 
     struct Wire(Sender<Vec<u8>>);
 
