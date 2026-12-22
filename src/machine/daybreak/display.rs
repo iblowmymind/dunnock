@@ -18,6 +18,10 @@ const R_QUADWORDS: usize = 0xec88 - 0xe800;
 const R_BITMAP_LO: usize = 0xec89 - 0xe800;
 const R_BITMAP_HI: usize = 0xec8a - 0xe800;
 const R_TYPE_SIZE: u16 = 0xeccc;
+/// The gate-array display chip, the 6085's first and the one all its
+/// software drives. Software from before the CMOS chip (ViewPoint 1.0)
+/// does not read `R_TYPE_SIZE` and programs the cursor for this one.
+const GATE_ARRAY: u8 = 0b10;
 const CURSOR_BUF: usize = 0xed00 - 0xe800;
 const SOFT_RESET: u16 = 0xed60;
 pub const BORDER: usize = 32;
@@ -27,7 +31,7 @@ pub struct Display {
     border_top: u8,
     border_bottom: u8,
     border_toggle: bool,
-    /// ECCC: bit1 = gate-array DCM, bit0 = 15" monitor.  0 = CMOS DCM + 19".
+    /// ECCC: bit1 = gate-array DCM (clear = CMOS), bit0 = 15" monitor (clear = 19").
     pub type_size: u8,
 }
 
@@ -39,7 +43,7 @@ impl Default for Display {
 
 impl Display {
     pub fn new() -> Display {
-        Display { reg: vec![0; 0x800], border_top: 0, border_bottom: 0, border_toggle: false, type_size: 0 }
+        Display { reg: vec![0; 0x800], border_top: 0, border_bottom: 0, border_toggle: false, type_size: GATE_ARRAY }
     }
 
     pub fn handles(port: u16) -> bool {
@@ -125,7 +129,9 @@ impl Display {
         let q = self.quadwords();
         let xoff = if q >= 16 { 304 } else { 208 };
         let x = self.reg[R_CURSOR_X_HI] as i32 * 16 + (self.reg[R_CURSOR_X_LO] & 0xf) as i32 - xoff + BORDER as i32;
-        let line = self.reg[R_CURSOR_Y_LO] as i32 | ((self.reg[R_CURSOR_Y_HI] as i32 & 3) << 8);
+        // DsplHdlr.asm DaybreakCursorPosition: the low 6 bits, then the 4
+        // above them. (The CMOS chip takes 8 and 2.)
+        let line = (self.reg[R_CURSOR_Y_LO] as i32 & 0x3f) | (self.reg[R_CURSOR_Y_HI] as i32 & 0xf) << 6;
         (x, line - 32 + BORDER as i32)
     }
 
@@ -197,6 +203,19 @@ impl Display {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewpoint_1_0_puts_the_cursor_on_the_line_it_asks_for() {
+        // Its display handler (DsplHdlr.asm, 1985) writes a line as 6 bits
+        // and 4 bits, whatever the chip says it is.
+        let mut display = Display::new();
+        assert_eq!(display.read(R_TYPE_SIZE) & GATE_ARRAY, GATE_ARRAY);
+        for line in [32, 63, 64, 324, 492, 860] {
+            display.write(0xec85, (line & 0x3f) as u8);
+            display.write(0xec86, (line >> 6) as u8);
+            assert_eq!(display.cursor_pos().1, line - 32 + BORDER as i32);
+        }
+    }
 
     #[test]
     fn all_cursor_mixes_across_the_border_and_wrapped_bitmap() {
