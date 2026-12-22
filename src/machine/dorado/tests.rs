@@ -56,6 +56,16 @@ fn the_cedar_netexec_chord_keeps_bs_and_x_down_for_altomesa_and_lets_return_go()
 }
 
 #[test]
+fn an_ethernet_boot_chord_stays_down_while_initial_fetches_the_microcode() {
+    use crate::input::Key;
+    // A diskless Dorado on a NetHub: Initial was still taking
+    // AltoMesaDorado off the Ethernet 3 s after power-on. Keys let go then
+    // made EtherBoot ask for boot file 0 (DMT) instead of 10 (NetExec).
+    assert!(system::initial_hold_ns(&Key::chord("BS QUOTE")) >= 15_000_000_000);
+    assert_eq!(system::initial_hold_ns(&Key::chord("C 3")), 3_000_000_000);
+}
+
+#[test]
 fn conditional_branch_and_call() {
     let mut c = Cpu::new(1 << 18);
     std_alufm(&mut c);

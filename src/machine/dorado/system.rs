@@ -53,12 +53,19 @@ const PUSH_WAIT_NS: u64 = 1_500_000_000;
 /// has handed over to the loaded microcode before then (it reads the keys
 /// about 100 ms after it starts the terminal).
 const KEY_HOLD_NS: u64 = 3_000_000_000;
+/// With BS down Initial fetches the microcode over the Ethernet before it
+/// hands over, which alone takes longer than `KEY_HOLD_NS`; the keys then
+/// stay down this long for it.
+const ETHER_INITIAL_HOLD_NS: u64 = 30_000_000_000;
 /// AltoMesaDorado samples the keyboard after initializing memory
 /// (AEm0.mc ABoot, 158-166). With 4 MW this takes over a second.
 const ALTO_KEY_HOLD_NS: u64 = 2_000_000_000;
 /// EtherBoot reads the boot file number from the keys when it receives
-/// the first Breath of Life, broadcast every five seconds.
-const ETHER_KEY_HOLD_NS: u64 = 6_000_000_000;
+/// the first Breath of Life, broadcast every five seconds, and listens only
+/// once the microcode has initialized memory.
+const ETHER_KEY_HOLD_NS: u64 = 8_000_000_000;
+const BREATH_OF_LIFE_PERIOD_NS: u64 = 5_000_000_000;
+const _: () = assert!(ETHER_KEY_HOLD_NS >= ALTO_KEY_HOLD_NS + BREATH_OF_LIFE_PERIOD_NS, "a Breath of Life comes while the keys are down");
 
 /// The Alto emulator's partition keys (AEm0.mc 180-193): 1-5 select
 /// partitions 1-5, 6-9 partitions 16-19.  (key, partition)
@@ -77,6 +84,11 @@ pub(super) fn kept_after_initial(k: Key, ether: bool) -> bool {
     } else {
         is_digit(k) || k == Key::Quote
     }
+}
+
+/// How long the power-on keys stay down for Initial if it does not hand over.
+pub(super) fn initial_hold_ns(keys: &[Key]) -> u64 {
+    if keys.contains(&Key::Backspace) { ETHER_INITIAL_HOLD_NS } else { KEY_HOLD_NS }
 }
 
 fn is_digit(k: Key) -> bool {
@@ -201,7 +213,7 @@ impl Dorado {
                         disp.key(key, true);
                     }
                 }
-                self.release_at = self.now_ns + KEY_HOLD_NS;
+                self.release_at = self.now_ns + initial_hold_ns(&k);
                 self.last_boot = if k.is_empty() { "Initial".into() } else { format!("Initial, keys held: {k:?}") };
                 self.held = k;
                 self.handed_over = false;
