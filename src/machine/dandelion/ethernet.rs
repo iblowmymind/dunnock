@@ -15,6 +15,9 @@ const IPG_NS: u64 = 9600;
 const RX_WORD_NS: u64 = 1600;
 const RX_LOOPBACK_NS: u64 = 25_600;
 pub const RX_POLL_NS: u64 = 51_200;
+/// How long the receiver may be off, in polls (about 10 ms), before what
+/// arrives is lost.
+const RX_OFF_POLLS: u32 = 200;
 /// The CRC residue Darkstar's loopback diagnostics were tuned against.
 const GOOD_CRC: u32 = 0x2144_df1c;
 
@@ -58,6 +61,8 @@ pub struct Ethernet {
     defer_ev: EventId,
     tx_ev: EventId,
     rx_ev: EventId,
+    /// Polls in a row that found the receiver off.
+    off_polls: u32,
 }
 
 impl Ethernet {
@@ -96,6 +101,7 @@ impl Ethernet {
             defer_ev: EventId::NONE,
             tx_ev: EventId::NONE,
             rx_ev: EventId::NONE,
+            off_polls: 0,
         };
         e.reset();
         e
@@ -338,8 +344,14 @@ impl Ethernet {
         }
     }
 
+    /// The microcode turns the receiver off and on again after every packet.
+    /// The link hands over packets the moment they are sent, so the next one
+    /// may already be here, though on the wire it would still be on its way:
+    /// it waits, and is lost only when the receiver stays off.
     pub fn rx_poll(&mut self, sched: &mut Scheduler<Ev>) {
-        if !(!self.enable_rcv || !self.turn_off_n || self.enable_tx || self.tx_running || self.local_loop || self.loop_back)
+        let off = !self.enable_rcv || !self.turn_off_n;
+        self.off_polls = if off { self.off_polls.saturating_add(1) } else { 0 };
+        if !(off || self.enable_tx || self.tx_running || self.local_loop || self.loop_back)
             && !self.rx_running
         {
             if let Some(pkt) = self.link.poll() {
@@ -357,8 +369,7 @@ impl Ethernet {
                 self.even_len = pkt.len() % 2 == 0;
                 self.run_receiver(sched);
             }
-        } else if !self.enable_rcv || !self.turn_off_n {
-            // Receiver off: drop anything that arrives.
+        } else if self.off_polls > RX_OFF_POLLS {
             while self.link.poll().is_some() {}
         }
         sched.schedule(RX_POLL_NS, Ev::EtherPoll);
@@ -467,6 +478,27 @@ mod tests {
             assert_eq!(data, packet);
         }
         assert_eq!(receive(&[0; 592], 297), None);
+    }
+
+    #[test]
+    fn a_packet_waits_while_the_receiver_is_reset_but_not_while_it_stays_off() {
+        // Drongo answers Star 5.2 with two packets at once; the second came
+        // while the microcode reset the receiver after the first, and Star
+        // waited a second for it to be sent again.
+        let taken_after = |polls_off: u32| {
+            let mut eth = Ethernet::new(Box::new(Incoming(Some(vec![0; 60]))));
+            let (mut sched, mut wake) = (Scheduler::new(), 0u8);
+            eth.eictl(0, &mut sched, &mut wake);
+            for _ in 0..polls_off {
+                eth.rx_poll(&mut sched);
+            }
+            eth.eictl(1, &mut sched, &mut wake);
+            eth.rx_poll(&mut sched);
+            eth.rx_running
+        };
+        assert!(taken_after(1));
+        assert!(taken_after(RX_OFF_POLLS));
+        assert!(!taken_after(RX_OFF_POLLS + 1), "nothing old is left for a machine that starts listening");
     }
 
     struct Wire(Sender<Vec<u8>>);
