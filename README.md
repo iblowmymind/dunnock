@@ -90,10 +90,14 @@ Dunnock offers some new and exciting features:
 
 ## Changelog 
 
-**Unreleased**
+**v1.2.1 (12/23/2026)**
 - Move local services to Drongo
 - Add Boot Button menu for Dorado
 - Add Edit > Type Clipboard Text
+- Add ViewPoint RemoteCom over the 6085 serial port
+- Add Alto Dover, HyType and Versatec printers (untested)
+- Add Dolphin and Dorado color displays, Alto and Dolphin serial ports (untested)
+- Fix 8010 network issues, 6085 pointer in ViewPoint 1.0
 
 **v1.2.0 (12/19/2026)**
 - Add 8010 Trident disks and serial consoles (8000 Services 11.2 boots!)
