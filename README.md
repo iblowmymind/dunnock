@@ -84,7 +84,8 @@ Dunnock offers some new and exciting features:
 - Dorado and Dolphin
 - LPO printing and SPO scanning for 6085 for local laser printing to a 4045 and scanning from a 7650
 - PC Emulation board for 6085, featuring the 80186, boots to DOS 3.10 with VP PC Emulation 2.0
-- Networking through a Dodo NetHub or a host Ethernet adapter (Npcap / libpcap) + Built-in simple XNS and Pup services (boot, file, time, authentication)
+- Networking through a Dodo NetHub or a host Ethernet adapter (Npcap / libpcap)
+- Built-in [Drongo](https://github.com/iblowmymind/drongo) XNS and Pup services
 - Read/write IMD, DMK and raw floppy disk image support
 
 ## Changelog 
