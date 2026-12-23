@@ -1,16 +1,13 @@
 name: CI
 
+# Every branch push and pull request.  A vX.Y.Z tag runs it through the
+# Release workflow instead, and a push to main starts the nightly release
+# once it passes, so no push is left out by its paths.
 on:
   push:
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
-      - "packaging/**"
-      - "scripts/package-*"
-      - ".github/workflows/package.yml"
-      - ".github/workflows/release.yml"
-      - ".github/workflows/test.yml"
+    branches: ["**"]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read

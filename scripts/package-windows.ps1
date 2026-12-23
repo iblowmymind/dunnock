@@ -1,10 +1,13 @@
-# Build dist/dunnock-VERSION-windows-x86_64.zip: Dunnock.exe (icon and version
+# Build dist/dunnock-LABEL-windows-x86_64.zip: Dunnock.exe (icon and version
 # resource, static C runtime) next to its roms folder.
+# Usage: scripts/package-windows.ps1 [LABEL]   (default: the version in Cargo.toml)
+param([string]$Label)
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 New-Item -ItemType Directory -Force target/packaging, dist | Out-Null
 $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
 if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed' }
+if (-not $Label) { $Label = $version }
 $icon = (Resolve-Path packaging/icon.ico).Path.Replace('\', '/')
 $resource = Join-Path (Get-Location) 'target/packaging/dunnock.res'
 $rc = @"
@@ -55,7 +58,7 @@ New-Item -ItemType Directory -Force $dir | Out-Null
 Copy-Item target/x86_64-pc-windows-msvc/release/dunnock.exe "$dir/Dunnock.exe"
 Copy-Item -Recurse roms "$dir/roms"
 Copy-Item README.md "$dir/README.md"
-$zip = "dist/dunnock-$version-windows-x86_64.zip"
+$zip = "dist/dunnock-$Label-windows-x86_64.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path $dir -DestinationPath $zip
 Write-Host "Built $zip"

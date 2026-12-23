@@ -1,12 +1,14 @@
 #!/bin/bash
-# Build dist/dunnock-VERSION-ARCH.AppImage with the ROMs inside
+# Build dist/dunnock-LABEL-ARCH.AppImage with the ROMs inside
 # (usr/share/dunnock/roms, which Dunnock finds next to its executable).
+# Usage: scripts/package-linux.sh [LABEL]   (default: the version in Cargo.toml)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 arch=$(uname -m)
 case "$arch" in x86_64|aarch64) ;; *) echo "Unsupported AppImage architecture: $arch" >&2; exit 1;; esac
 cargo build --locked --release --bin dunnock
 version=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')
+label=${1:-$version}
 mkdir -p dist target/packaging
 appdir="$PWD/target/packaging/AppDir-$arch"
 rm -rf "$appdir"
@@ -23,7 +25,7 @@ if [ ! -f "$tool" ]; then
   curl --fail --location --retry 3 "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-$arch.AppImage" -o "$tool"
 fi
 chmod +x "$tool"
-export ARCH="$arch" VERSION="$version" OUTPUT="$PWD/dist/dunnock-$version-$arch.AppImage"
+export ARCH="$arch" VERSION="$label" OUTPUT="$PWD/dist/dunnock-$label-$arch.AppImage"
 # No FUSE or privileged mounts are needed on CI.
 export APPIMAGE_EXTRACT_AND_RUN=1
 "$tool" --appdir "$appdir" --executable "$appdir/usr/bin/dunnock" --desktop-file "$appdir/dunnock.desktop" --icon-file "$appdir/dunnock.png" --output appimage

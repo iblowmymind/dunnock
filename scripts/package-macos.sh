@@ -1,6 +1,7 @@
 #!/bin/bash
 # Build dist/Dunnock.app (universal: Apple silicon and Intel) with the ROMs in
-# Contents/Resources/roms, and a tar.gz of it.
+# Contents/Resources/roms, and dist/dunnock-LABEL-macos-universal.tar.gz of it.
+# Usage: scripts/package-macos.sh [LABEL]   (default: the version in Cargo.toml)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
@@ -9,6 +10,7 @@ for target in aarch64-apple-darwin x86_64-apple-darwin; do
   cargo build --locked --release --target "$target" --bin dunnock
 done
 version=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')
+label=${1:-$version}
 app="$PWD/dist/Dunnock.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
@@ -35,5 +37,5 @@ plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 # tar keeps the executable mode and the bundle layout through a CI download.
-tar -czf "dist/dunnock-$version-macos-universal.tar.gz" -C dist 'Dunnock.app'
+tar -czf "dist/dunnock-$label-macos-universal.tar.gz" -C dist 'Dunnock.app'
 echo "Built $app"

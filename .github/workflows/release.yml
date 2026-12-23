@@ -1,6 +1,17 @@
 name: Release
 
+# Two kinds of release:
+#
+# - nightly: every push to main whose CI passes replaces the "nightly"
+#   pre-release with packages built from that commit;
+# - vX.Y.Z: a tag of that form, matching the version in Cargo.toml, is
+#   tested, built and published as a regular release marked Latest, with
+#   the commits since the previous tag.
 on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
   push:
     tags:
       - "v*"
@@ -9,48 +20,79 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event_name == 'push' && github.ref || 'nightly' }}
   cancel-in-progress: false
 
 jobs:
-  version:
-    name: Verify tag and Cargo.toml version
+  prepare:
+    name: Version
+    # A nightly comes only from a passing CI run of a push to this
+    # repository's main (not a pull request from a fork's "main").
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-22.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
-      version: ${{ steps.check.outputs.version }}
+      sha: ${{ steps.version.outputs.sha }}
+      label: ${{ steps.version.outputs.label }}
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
-      - id: check
-        name: Check the tagged version
+      - id: version
+        name: Name the release
         env:
+          EVENT: ${{ github.event_name }}
           TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          if ! [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "::error::Tag '$TAG' must be a version in vX.Y.Z form."
-            exit 1
-          fi
-          version=$(awk '
-            /^\[package\]$/ { in_package = 1; next }
-            /^\[/ { in_package = 0 }
-            in_package && $1 == "version" { gsub(/[\"]/, "", $3); print $3; exit }
-          ' Cargo.toml)
-          tagged_version=${TAG#v}
-          if [ "$version" != "$tagged_version" ]; then
-            echo "::error file=Cargo.toml::Cargo.toml version is $version but the tag is $TAG"
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "Tag $TAG matches Cargo.toml version $version."
+          SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: bash scripts/release-version.sh "$EVENT" "$TAG" "$SHA" >> "$GITHUB_OUTPUT"
 
-  release:
-    name: Build and publish tagged release
-    needs: version
-    permissions:
-      contents: write
+  # A tagged commit is tested here; a nightly's CI has already passed.
+  ci:
+    name: CI
+    needs: prepare
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    name: Package
+    needs: [prepare, ci]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      (needs.ci.result == 'success' || needs.ci.result == 'skipped')
     uses: ./.github/workflows/package.yml
     with:
-      release-version: ${{ needs.version.outputs.version }}
+      sha: ${{ needs.prepare.outputs.sha }}
+      label: ${{ needs.prepare.outputs.label }}
+
+  publish:
+    name: Publish GitHub release
+    needs: [prepare, package]
+    if: ${{ !cancelled() && needs.package.result == 'success' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: dunnock-*-${{ needs.prepare.outputs.sha }}
+          path: dist
+          merge-multiple: true
+      - name: Create or replace the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: bash scripts/release-publish.sh "$TAG" "$SHA" dist

@@ -56,7 +56,7 @@ Alto Invaders on the Dorado
 
 ## Running
 
-You can grab a prebuilt release from the [Releases](https://github.com/iblowmymind/dunnock/releases) page for your platform.
+You can grab a prebuilt release from the [Releases](https://github.com/iblowmymind/dunnock/releases) page for your platform. The `nightly` pre-release there is built from the newest commit on main that passes its tests.
 
 ### Build from source
 
