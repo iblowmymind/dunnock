@@ -4,6 +4,12 @@
 //! the extent diagnostics need: MCtl can force check bits to be written
 //! inverted, which makes subsequent reads of those words report an error.
 
+use crate::machine::key_watch::KeyWatch;
+
+/// Where the IOP puts the keyboard in the I/O page (Pilot's and
+/// Interlisp's alike).
+const KEYBOARD: u32 = 0x2003d;
+
 pub struct Memory {
     pub words: Vec<u16>,
     /// Per-word check-bit perturbation (non-zero => uncorrectable on read).
@@ -13,13 +19,14 @@ pub struct Memory {
     md: u16,
     md_valid: bool,
     pub mstatus: u16,
+    pub keys: KeyWatch,
 }
 
 impl Memory {
     /// `kwords` of memory (Xerox's boards go to 768 KW; the XSIS 1108's MCC-P2 to 1792 KW, with a 21st real-address bit).
     pub fn new(kwords: usize) -> Memory {
         let n = kwords * 1024;
-        Memory { words: vec![0; n], ecc: vec![0; n], mctl_invert: 0, mar: 0, md: 0, md_valid: true, mstatus: 0 }
+        Memory { words: vec![0; n], ecc: vec![0; n], mctl_invert: 0, mar: 0, md: 0, md_valid: true, mstatus: 0, keys: KeyWatch::new(KEYBOARD) }
     }
 
     pub fn reset(&mut self) {
@@ -83,6 +90,9 @@ impl Memory {
     #[inline]
     pub fn load_mdr(&mut self, v: u16) {
         if let Some(a) = self.backing_index(self.mar) {
+            if self.words[a] != v {
+                self.keys.changed(self.mar);
+            }
             self.words[a] = v;
             self.ecc[a] = self.mctl_invert;
         }
@@ -90,6 +100,7 @@ impl Memory {
 
     #[inline]
     pub fn read_md(&mut self, task: usize) -> (u16, bool) {
+        self.keys.read(self.mar);
         if !self.md_valid {
             self.mstatus |= 0x80 >> task;
             self.mstatus |= 0x100;

@@ -6,6 +6,9 @@
 //! map translates virtual pages (`VA[2:15]`) to a 12-bit real page plus the
 //! flags LogSE, WP, Dirty and Ref (5.4).
 
+use crate::machine::alto_keyboard::KEYBOARD;
+use crate::machine::key_watch::KeyWatch;
+
 /// A map entry: flags in bits 0-3 (LogSE, WP, Dirty, Ref), real page in
 /// bits 4-15 (MSB-first bit numbering).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -35,6 +38,8 @@ pub struct Storage {
     /// Present 32K blocks, indexed by real address bits `[0:4]`.
     present: [bool; 32],
     pub map: Vec<MapEntry>,
+    /// Where the microcode puts the keyboard, by virtual address.
+    pub keys: KeyWatch,
 }
 
 impl Storage {
@@ -48,7 +53,7 @@ impl Storage {
                 present[slot * 4 + b] = true;
             }
         }
-        Storage { words: vec![0; 1 << 20], present, map: vec![MapEntry(0); 1 << 14] }
+        Storage { words: vec![0; 1 << 20], present, map: vec![MapEntry(0); 1 << 14], keys: KeyWatch::new(KEYBOARD) }
     }
 
     pub fn total_words(&self) -> usize {

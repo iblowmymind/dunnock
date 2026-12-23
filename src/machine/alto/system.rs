@@ -119,6 +119,13 @@ impl Machine for Alto {
         }
         self.cpu.dev.key(key, down);
     }
+    fn key_for(&self, c: char) -> Option<(Key, bool)> {
+        crate::machine::alto_keyboard::key_for(c)
+    }
+    fn key_watch(&self) -> Option<&crate::machine::key_watch::KeyWatch> {
+        Some(&self.cpu.dev.key_watch)
+    }
+
     fn mouse_move(&mut self, dx: i32, dy: i32) {
         self.cpu.dev.mouse_move(dx, dy);
     }

@@ -499,3 +499,76 @@ fn the_boot_button_menu_pushes_the_button_and_keeps_the_machine() {
     assert_eq!(session.cfg.alternate_boot(), before);
     session.power_off().unwrap();
 }
+
+/// Edit > Type Clipboard Text, with this on the clipboard.
+fn type_clipboard(session: &mut Session, text: Option<&str>) {
+    super::super::menu::set_clipboard(text);
+    session.act(&egui::Context::default(), MenuAction::TypeClipboard);
+}
+
+fn message(session: &Session) -> &str {
+    session.message.as_ref().map_or("", |(m, _)| m)
+}
+
+#[test]
+fn the_clipboard_is_typed_on_the_machines_keyboard() {
+    let ctx = egui::Context::default();
+    let (mut session, seen) = fake_session("clipboard-test", false);
+    type_clipboard(&mut session, Some("a漢"));
+    session.begin_frame(&ctx, false);
+    assert!(session.menu_state().typing);
+    session.set_running(true);
+    wait_for(|| session.core.lock().typist.is_empty());
+    session.begin_frame(&ctx, false);
+    assert!(!session.menu_state().typing);
+    assert_eq!(seen.lock()[..2], [Seen::Key(Key::A, true), Seen::Key(Key::A, false)]);
+    assert_eq!(message(&session), "Clipboard text typed, without U+6F22 (not on this keyboard)");
+    session.power_off().unwrap();
+}
+
+#[test]
+fn many_characters_left_out_are_counted_not_listed() {
+    assert_eq!(typed_note(&[]), "Clipboard text typed");
+    assert_eq!(typed_note(&['\\', '|']), "Clipboard text typed, without \\ | (not on this keyboard)");
+    let many: Vec<char> = ('漢'..).take(1_000).collect();
+    let note = typed_note(&many);
+    assert!(note.contains("and 992 more characters") && note.len() < 150, "{note}");
+}
+
+#[test]
+fn a_clipboard_that_cannot_be_typed_is_explained() {
+    let (mut session, seen) = fake_session("clipboard-empty-test", false);
+    type_clipboard(&mut session, None);
+    assert_eq!(message(&session), "There is no text on the clipboard");
+    type_clipboard(&mut session, Some(&"x".repeat(TYPING_MAX + 1)));
+    assert!(message(&session).contains("too long to type"), "{}", message(&session));
+    type_clipboard(&mut session, Some("漢字"));
+    assert!(message(&session).contains("has none of"), "{}", message(&session));
+    assert!(!session.menu_state().typing && seen.lock().is_empty());
+    session.power_off().unwrap();
+}
+
+#[test]
+fn the_users_keys_wait_for_the_typing_and_escape_stops_it() {
+    let ctx = egui::Context::default();
+    style::install(&ctx);
+    let (mut session, seen) = fake_session("clipboard-stop-test", false);
+    let press = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    let frame = |session: &mut Session, key| {
+        let input = egui::RawInput { focused: true, events: vec![press(key)], ..Default::default() };
+        ctx.run_ui(input, |ui| session.window(ui)).textures_delta.clear();
+    };
+    type_clipboard(&mut session, Some("abc"));
+    frame(&mut session, egui::Key::X);
+    assert!(session.typing.is_some() && seen.lock().is_empty(), "{:?}", seen.lock());
+    frame(&mut session, egui::Key::Escape);
+    assert!(session.typing.is_none() && session.core.lock().typist.is_empty());
+    assert_eq!(message(&session), "Typing stopped after 0 of 3 characters");
+    frame(&mut session, egui::Key::Y);
+    assert_eq!(*seen.lock(), [Seen::Key(Key::Y, true)]);
+    // The menu item stops it too.
+    type_clipboard(&mut session, Some("abc"));
+    session.act(&egui::Context::default(), MenuAction::TypeClipboard);
+    assert!(session.typing.is_none() && session.core.lock().typist.is_empty());
+    session.power_off().unwrap();
+}

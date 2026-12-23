@@ -15,6 +15,7 @@
 //! The semantics follow the Doovke emulator's measured findings.
 
 use crate::cp::micro::{fsy, fsz, fx, fyd, fzn, StackTest};
+use crate::machine::key_watch::KeyWatch;
 use crate::cp::{Alu, IbState, MicroOp};
 
 pub const BANKS: usize = 4;
@@ -28,6 +29,7 @@ pub struct CpMemory<'a> {
     /// Parity state: Mesa writes give words good or bad parity, and Mesa
     /// reads are checked like IOP reads.
     pub parity: &'a mut super::memory::Parity,
+    pub keys: &'a KeyWatch,
 }
 
 impl CpMemory<'_> {
@@ -41,6 +43,7 @@ impl CpMemory<'_> {
         if self.parity.active() {
             self.parity.read(b);
         }
+        self.keys.read((b >> 1) as u32);
         ((self.ram[b] as u16) << 8) | self.ram[(b + 1) & mask] as u16
     }
     #[inline]
@@ -1169,13 +1172,13 @@ fn lrot(v: u16, fz: u8) -> u16 {
 #[cfg(test)]
 mod parity_tests {
     use super::super::memory::Parity;
-    use super::CpMemory;
+    use super::{CpMemory, KeyWatch};
 
     #[test]
     fn a_mesa_read_of_a_bad_parity_word_raises_peint_and_logs_the_fault() {
         let mut ram = vec![0u8; 2 * 1024 * 1024];
         let mut parity = Parity::default();
-        let mut mem = CpMemory { top: ram.len(), ram: &mut ram, parity: &mut parity };
+        let mut mem = CpMemory { top: ram.len(), ram: &mut ram, parity: &mut parity, keys: &KeyWatch::new(0) };
         // Word 0x10208 is byte 0x20410, on MCC #1 (the display block).
         mem.parity.even[0] = true;
         mem.write(0x10208, 0x1234);

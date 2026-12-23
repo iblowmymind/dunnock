@@ -27,6 +27,7 @@
 
 use crate::machine::daybreak::cp::{ControlStore, CpMemory, DaybreakCp};
 use crate::machine::daybreak::memory::Parity;
+use crate::machine::key_watch::KeyWatch;
 
 /// Which host bus, and so which register decoding, the board has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +71,7 @@ pub struct Board {
     pub cs: ControlStore,
     pub ram: Vec<u8>,
     parity: Parity,
+    pub keys: KeyWatch,
     pub prom: IdProm,
     /// Last target register number written.
     target: u16,
@@ -111,6 +113,7 @@ impl Board {
             cs,
             ram: vec![0; MEMORY_BYTES],
             parity: Parity::default(),
+            keys: KeyWatch::new(super::host::KBD),
             prom: IdProm::new(id),
             target: 0,
             host_irq_enable: false,
@@ -144,7 +147,7 @@ impl Board {
         if self.halt || self.reset || self.cs_load {
             return;
         }
-        let mut mem = CpMemory { top: MEMORY_BYTES, ram: &mut self.ram, parity: &mut self.parity };
+        let mut mem = CpMemory { top: MEMORY_BYTES, ram: &mut self.ram, parity: &mut self.parity, keys: &self.keys };
         self.cp.run_cycles(clocks, &self.cs, &mut mem);
         self.cycles += clocks as u64;
         if self.cp.mesa_int_edge {

@@ -62,7 +62,7 @@ time (`0`: until `quit` on standard input, or until standard input closes).
 |---|---|
 | `--screenshot PATH` | write the screen as PNG at the end |
 | `--shot-every S` | also write `PATH.<n>.png` every S emulated seconds |
-| `--type-text TEXT@T` | type TEXT at emulated time T (`\n` is Return) |
+| `--type-text TEXT@T` | type TEXT at emulated time T (`\n` is Return), at the speed of Edit > Type Clipboard Text |
 | `--key NAME@T` | press and release a key at time T |
 | `--tty-text TEXT@T` | send TEXT to the maintenance TTY at time T |
 | `--swap PATH@T` | change the floppy at time T |

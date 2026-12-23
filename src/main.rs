@@ -423,7 +423,6 @@ fn run_headless(
     script.reverse();
     script.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     let start = Instant::now();
-    let slice = 10_000_000u64; // 10 ms
     let mut last_mp = None;
     let consoles = m.consoles();
     let mut next_shot = shot_every.map(|s| (s * 1e9) as u64);
@@ -456,7 +455,8 @@ fn run_headless(
             console::apply(m, &mut typist, c);
         }
         typist.feed(m);
-        m.run_for_deferred(slice);
+        // Typing goes at the guest's pace only if it is fed often enough.
+        m.run_for_deferred(if typist.is_empty() { 10_000_000 } else { 1_000_000 });
         if checkpoint.due(true) {
             if let Some(e) = checkpoint.done(m.save()) {
                 eprintln!("dunnock: not saved: {e}; trying again");

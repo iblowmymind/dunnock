@@ -375,6 +375,12 @@ impl Machine for Dorado {
             Power::ShutDown => Some("Shut down (push the boot button to start)".into()),
         }
     }
+    fn key_for(&self, c: char) -> Option<(Key, bool)> {
+        crate::machine::alto_keyboard::key_for(c)
+    }
+    fn key_watch(&self) -> Option<&crate::machine::key_watch::KeyWatch> {
+        Some(&self.cpu.mem.keys)
+    }
     fn mouse_move(&mut self, dx: i32, dy: i32) {
         super::devices::mouse_move(&mut self.cpu, dx, dy);
     }

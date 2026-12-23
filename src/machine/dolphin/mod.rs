@@ -585,6 +585,12 @@ impl Machine for Dolphin {
     fn key(&mut self, key: Key, down: bool) {
         self.host_input(HostInput::Key(key, down));
     }
+    fn key_for(&self, c: char) -> Option<(Key, bool)> {
+        crate::machine::alto_keyboard::key_for(c)
+    }
+    fn key_watch(&self) -> Option<&crate::machine::key_watch::KeyWatch> {
+        Some(&self.cpu.mem.keys)
+    }
     fn mouse_move(&mut self, dx: i32, dy: i32) {
         self.host_input(HostInput::MouseMove(dx, dy));
     }

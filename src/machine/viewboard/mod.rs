@@ -348,6 +348,10 @@ impl crate::machine::Machine for ViewBoard {
         let _ = std::fs::write(format!("{p}.ram"), &self.board.ram);
     }
 
+    fn key_watch(&self) -> Option<&crate::machine::key_watch::KeyWatch> {
+        Some(&self.board.keys)
+    }
+
     fn mouse_move(&mut self, dx: i32, dy: i32) {
         self.host.mouse_move(dx, dy);
     }

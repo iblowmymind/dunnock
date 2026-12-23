@@ -12,6 +12,14 @@ pub const EPROM_SIZE: usize = 0x4000;
 pub const SRAM_SIZE: usize = 0x4000;
 const NIL_MAP: u8 = 0xff;
 
+/// Where the boot EPROM's I/O region puts the keyboard words: the 6085's
+/// EPROM and the 6085-2's. Found by watching memory while a key went up
+/// and down; ViewPoint, XWS and Interlisp all leave it there.
+const KEYBOARD: u32 = 0x53d62;
+const KEYBOARD_DUKE: u32 = 0x53d6a;
+
+use crate::machine::key_watch::KeyWatch;
+
 pub struct IopMemory {
     pub rom: Vec<u8>,
     /// Where the boot EPROM starts: it ends at 0xFFFFF.
@@ -23,6 +31,7 @@ pub struct IopMemory {
     pub top: usize,
     pub map: [u8; 16],
     pub parity: Parity,
+    pub keys: KeyWatch,
 }
 
 /// The memory controllers' parity logic (Daybreak Technical Reference 4.3).
@@ -115,7 +124,8 @@ impl IopMemory {
     pub fn new(rom: Vec<u8>, dram_bytes: usize) -> IopMemory {
         let dram = vec![0; dram_bytes.next_power_of_two()];
         let rom_base = 0x100000 - rom.len() as u32;
-        IopMemory { rom, rom_base, sram: vec![0; SRAM_SIZE], top: dram.len(), dram, map: [NIL_MAP; 16], parity: Parity::default() }
+        let keyboard = if rom_base == EPROM_BASE { KEYBOARD } else { KEYBOARD_DUKE };
+        IopMemory { rom, rom_base, sram: vec![0; SRAM_SIZE], top: dram.len(), dram, map: [NIL_MAP; 16], parity: Parity::default(), keys: KeyWatch::new(keyboard) }
     }
 
     #[inline]
@@ -183,6 +193,9 @@ impl IopMemory {
             self.sram[a as usize] = v;
         } else if let Some(i) = self.translate(a) {
             if i < self.top {
+                if self.dram[i] != v {
+                    self.keys.changed((i >> 1) as u32);
+                }
                 self.dram[i] = v;
                 if self.parity.active() {
                     self.parity.wrote(i);

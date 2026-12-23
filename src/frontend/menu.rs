@@ -61,6 +61,8 @@ pub enum MenuAction {
     ShowManager,
     NewMachine,
     Exit,
+    /// Type the host clipboard's text on the guest's keyboard, or stop.
+    TypeClipboard,
     Keyboard,
     About,
     ScanPlace,
@@ -93,6 +95,7 @@ impl MenuAction {
             MenuAction::Zoom(Zoom::In) => "CmdOrCtrl+=",
             MenuAction::Zoom(Zoom::Out) => "CmdOrCtrl+-",
             MenuAction::StatusBar => "CmdOrCtrl+Shift+B",
+            MenuAction::TypeClipboard => "CmdOrCtrl+Shift+V",
             MenuAction::Console(index) => return CONSOLE_KEYS.get(index).copied(),
             MenuAction::FullScreen if mac => "Ctrl+Cmd+F",
             MenuAction::FullScreen => "F11",
@@ -151,6 +154,8 @@ pub(crate) struct MenuState {
     /// There is a machine to act on (Start and Settings apply to it).
     pub selected: bool,
     pub running: bool,
+    /// A text is being typed on the machine's keyboard.
+    pub typing: bool,
     pub model: Model,
     /// The alternate boot (its key).
     pub boot: String,
@@ -180,6 +185,7 @@ impl MenuState {
             has_machine: false,
             selected: cfg.is_some(),
             running: false,
+            typing: false,
             model: cfg.map(|c| c.model).unwrap_or(Model::Dandelion),
             boot: String::new(),
             floppy: None,
@@ -311,6 +317,13 @@ fn menus(st: &MenuState) -> Vec<(&'static str, Vec<Node>)> {
     ]
 }
 
+/// What the Edit menu has for the machine, after the text fields' commands.
+/// Whether the clipboard has text is found out when it is chosen: asking
+/// all the time would make the system report Dunnock reading it.
+fn type_clipboard(st: &MenuState) -> Node {
+    item(MenuAction::TypeClipboard, if st.typing { "Stop Typing" } else { "Type Clipboard Text" }, st.running || st.typing)
+}
+
 /// The Storage menu: each drive on a row, "unit: medium (drive)"; a drive
 /// that takes removable media has a submenu to change or eject it,
 /// unswappable ones are only shown.
@@ -398,6 +411,7 @@ pub(crate) fn shortcut(ctx: &egui::Context, st: &MenuState, captured: bool) -> O
     for (_, nodes) in menus(st) {
         enabled_items(&nodes, &mut actions);
     }
+    enabled_items(&[type_clipboard(st)], &mut actions);
     let mut keys: Vec<_> = actions.iter().filter_map(|&a| Some((a, a.shortcut()?))).collect();
     keys.extend(ALIASES.iter().filter(|(a, ..)| actions.contains(a)).map(|&(a, m, k)| (a, egui::KeyboardShortcut::new(m, k))));
     // egui matches a shortcut without Shift to a key pressed with Shift
@@ -421,7 +435,10 @@ pub(crate) fn menu_bar(ui: &mut egui::Ui, st: &MenuState) -> Option<MenuAction> 
             });
             // Edit, for the text fields, after File as on every platform.
             if index == 0 {
-                edit_menu(ui);
+                edit_menu(ui, |ui| {
+                    ui.separator();
+                    egui_node(ui, type_clipboard(st), &mut chosen);
+                });
             }
         }
     });
@@ -593,13 +610,13 @@ fn queue_edit(ctx: &egui::Context, viewport: egui::ViewportId, item: &EditItem) 
 
 /// The host clipboard's text, if it has any.
 #[cfg(not(test))]
-fn clipboard_text() -> Option<String> {
+pub(super) fn clipboard_text() -> Option<String> {
     arboard::Clipboard::new().ok()?.get_text().ok().filter(|t| !t.is_empty())
 }
 
 /// Tests paste from their own clipboard, not the host's.
 #[cfg(test)]
-fn clipboard_text() -> Option<String> {
+pub(super) fn clipboard_text() -> Option<String> {
     tests::CLIPBOARD.with(|c| c.borrow().clone())
 }
 
@@ -652,8 +669,9 @@ pub fn edit_events(ctx: &egui::Context) {
 }
 
 /// The in-window Edit menu. Its keys are the platform's own, handled by the
-/// focused widget; only clicks need dispatching.
-fn edit_menu(ui: &mut egui::Ui) {
+/// focused widget; only clicks need dispatching. `more` adds the rows after
+/// them.
+fn edit_menu(ui: &mut egui::Ui, more: impl FnOnce(&mut egui::Ui)) {
     let ctx = ui.ctx().clone();
     let focus_before_open = ctx.memory(|m| m.focused());
     let response = ui.menu_button("Edit", |ui| {
@@ -668,6 +686,7 @@ fn edit_menu(ui: &mut egui::Ui) {
                 ui.close();
             }
         }
+        more(ui);
     });
     // Remember the focused widget, and its selection, when the pointer goes
     // down on Edit: egui takes the focus away later in that same frame, and
@@ -699,7 +718,7 @@ pub(crate) fn edit_window_bar(root: &mut egui::Ui) {
     }
     let height = menu_bar_height(root.ctx());
     egui::Panel::top("menu").exact_size(height).show(root, |ui| {
-        egui::MenuBar::new().ui(ui, edit_menu);
+        egui::MenuBar::new().ui(ui, |ui| edit_menu(ui, |_| {}));
     });
 }
 
@@ -707,7 +726,7 @@ pub(crate) fn edit_window_bar(root: &mut egui::Ui) {
 /// application, Edit and Window menus a Mac application has.
 #[cfg(target_os = "macos")]
 mod native {
-    use super::{dispatch_native_edit, menus, native_nodes, MenuAction, MenuState, Node, EDIT_ITEMS, EDIT_SEPARATORS};
+    use super::{dispatch_native_edit, menus, native_nodes, type_clipboard, MenuAction, MenuState, Node, EDIT_ITEMS, EDIT_SEPARATORS};
     use eframe::egui;
     use muda::accelerator::Accelerator;
     use muda::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem as P, Submenu};
@@ -817,7 +836,8 @@ mod native {
     pub struct NativeMenu {
         _menu: Menu,
         receiver: Receiver<MenuId>,
-        /// The application menu's commands (About, Settings, Quit).
+        /// The commands in menus not from the table: About, Settings, Quit
+        /// and Edit's Type Clipboard Text.
         app: Vec<(MenuAction, MenuItem)>,
         /// The table's menus, in order, with their built rows.
         bar: Vec<(Submenu, Vec<Entry>)>,
@@ -829,7 +849,7 @@ mod native {
         pub fn install(ctx: &egui::Context) -> Option<NativeMenu> {
             let menu = Menu::new();
             let table = menus(&MenuState::idle(None));
-            let all: Vec<Node> = table.iter().flat_map(|(_, nodes)| nodes.clone()).collect();
+            let all: Vec<Node> = table.iter().flat_map(|(_, nodes)| nodes.clone()).chain([type_clipboard(&MenuState::idle(None))]).collect();
             let app_item = |action: MenuAction| {
                 let (text, enabled) = match find_node(&all, action) {
                     Some(Node::Item { text, enabled, .. }) => (text.clone(), *enabled),
@@ -837,7 +857,7 @@ mod native {
                 };
                 (action, MenuItem::new(text, enabled, accelerator(action)))
             };
-            let app = vec![app_item(MenuAction::About), app_item(MenuAction::Configuration), app_item(MenuAction::Exit)];
+            let app = vec![app_item(MenuAction::About), app_item(MenuAction::Configuration), app_item(MenuAction::Exit), app_item(MenuAction::TypeClipboard)];
             let app_menu = Submenu::with_items(
                 "Dunnock",
                 true,
@@ -856,6 +876,7 @@ mod native {
                 let accelerator = format!("CmdOrCtrl+{}{}", if item.shift { "Shift+" } else { "" }, item.key.name()).parse().ok();
                 edit.append(&MenuItem::with_id(item.id, item.title, true, accelerator)).ok()?;
             }
+            edit.append_items(&[&P::separator(), &app[3].1]).ok()?;
             let window = Submenu::with_items("Window", true, &[&P::minimize(None), &P::maximize(None), &P::separator(), &P::close_window(None)]).ok()?;
 
             let count = table.len();
@@ -917,7 +938,7 @@ mod native {
                     *entries = build(submenu, &nodes);
                 }
             }
-            let all: Vec<Node> = table.into_iter().flat_map(|(_, nodes)| nodes).collect();
+            let all: Vec<Node> = table.into_iter().flat_map(|(_, nodes)| nodes).chain([type_clipboard(&s)]).collect();
             for (action, item) in &self.app {
                 if let Some(Node::Item { text, enabled, .. }) = find_node(&all, *action) {
                     item.set_text(text);
@@ -945,6 +966,11 @@ mod native {
 }
 
 #[cfg(test)]
+pub(super) fn set_clipboard(text: Option<&str>) {
+    tests::CLIPBOARD.with(|c| *c.borrow_mut() = text.map(String::from));
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -964,11 +990,29 @@ mod tests {
     }
 
     #[test]
+    fn type_clipboard_text_needs_a_running_machine_and_becomes_stop() {
+        let is = |st: &MenuState, expect: (&str, bool)| match type_clipboard(st) {
+            Node::Item { text, enabled, .. } => assert_eq!((text.as_str(), enabled), expect),
+            _ => panic!("not an item"),
+        };
+        let mut st = MenuState::idle(None);
+        is(&st, ("Type Clipboard Text", false));
+        st.running = true;
+        is(&st, ("Type Clipboard Text", true));
+        st.typing = true;
+        is(&st, ("Stop Typing", true));
+        // A machine paused while typing can still be told to stop.
+        st.running = false;
+        is(&st, ("Stop Typing", true));
+    }
+
+    #[test]
     fn every_accelerator_parses_for_egui() {
         let mut actions = Vec::new();
         for (_, nodes) in menus(&MenuState::idle(None)) {
             all_items(&nodes, &mut actions);
         }
+        actions.push(MenuAction::TypeClipboard);
         for a in actions {
             if let Some(acc) = a.accelerator() {
                 assert!(a.shortcut().is_some(), "{a:?}: {acc}");
@@ -1064,7 +1108,7 @@ mod tests {
                 egui::Panel::top("menu").show(root, |ui| {
                     egui::MenuBar::new().ui(ui, |ui| {
                         edit_at.set(ui.cursor().min + egui::vec2(8.0, 8.0));
-                        edit_menu(ui);
+                        edit_menu(ui, |_| {});
                     });
                 });
                 if let Some(action) = command {

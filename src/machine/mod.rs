@@ -5,9 +5,10 @@ pub mod alto_keyboard;
 pub mod bitline;
 pub mod altoconv;
 pub mod ctl;
+pub mod key_watch;
 pub mod sched;
 mod typist;
-pub use typist::{Input, Typist};
+pub use typist::{Input, Progress, Typist};
 pub mod dandelion;
 pub mod dolphin;
 pub mod dorado;
@@ -229,6 +230,15 @@ pub trait Machine: Send {
     /// Bring the framebuffer up to date (machines that render lazily).
     fn refresh_display(&mut self) {}
     fn key(&mut self, key: Key, down: bool);
+    /// The key that types `c` on this keyboard, and whether with Shift.
+    fn key_for(&self, c: char) -> Option<(Key, bool)> {
+        Key::from_char(c)
+    }
+    /// The watch on the guest's reads of its keyboard; None where Dunnock
+    /// cannot tell.
+    fn key_watch(&self) -> Option<&crate::machine::key_watch::KeyWatch> {
+        None
+    }
     /// Press or release a raw keyboard code of the emulated keyboard
     /// (for keys with no host equivalent); ignored where unsupported.
     fn raw_key(&mut self, _code: u8, _down: bool) {}

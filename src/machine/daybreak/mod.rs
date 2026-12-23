@@ -1110,7 +1110,7 @@ impl Daybreak {
         };
         self.cp.advance_pit(cp_clocks);
         {
-            let mut mem = CpMemory { top: self.io.mem.top, ram: &mut self.io.mem.dram, parity: &mut self.io.mem.parity };
+            let mut mem = CpMemory { top: self.io.mem.top, ram: &mut self.io.mem.dram, parity: &mut self.io.mem.parity, keys: &self.io.mem.keys };
             self.cp.run_cycles(cp_clocks, &self.cs, &mut mem);
         }
         if let Some((start, len)) = self.event_window {
@@ -1470,6 +1470,15 @@ impl Machine for Daybreak {
     fn raw_key(&mut self, code: u8, down: bool) {
         let c = code & 0x7f;
         self.keys.push_back((0, if down { c } else { c | KEY_UP }));
+    }
+
+    fn key_for(&self, c: char) -> Option<(Key, bool)> {
+        // This keyboard has no \ or |.
+        Key::from_char(c).filter(|(key, _)| Self::key_code(*key).is_some())
+    }
+
+    fn key_watch(&self) -> Option<&crate::machine::key_watch::KeyWatch> {
+        Some(&self.io.mem.keys)
     }
 
     fn mouse_move(&mut self, dx: i32, dy: i32) {

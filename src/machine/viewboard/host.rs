@@ -1012,6 +1012,7 @@ impl Host {
         let a = KBD + n as u32 / 16;
         let mask = 0x8000u16 >> (n % 16);
         let w = b.word(a);
+        b.keys.changed(a);
         if toggle {
             if down {
                 b.set_word(a, w ^ mask);

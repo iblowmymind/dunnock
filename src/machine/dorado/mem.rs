@@ -9,6 +9,9 @@
 //! real machine. Timing is modelled per reference: a hit delivers Md in the
 //! next cycle, a miss after the storage pipeline (28 cycles).
 
+use crate::machine::alto_keyboard::KEYBOARD;
+use crate::machine::key_watch::KeyWatch;
+
 pub const MISS_CYCLES: u64 = 28;
 
 /// Map size: 64K entries of 256-word pages (`VA[8:23]`).
@@ -123,6 +126,8 @@ pub struct Memory {
     /// Cycle at which storage can start the next munch (8-cycle storage cycles).
     pub storage_free: u64,
     now: u64,
+    /// Where the microcode puts the keyboard, by virtual address.
+    pub keys: KeyWatch,
 }
 
 const MCR_DISBR: u16 = 1 << (15 - 7);
@@ -177,6 +182,7 @@ impl Memory {
             busy_until: 0,
             storage_free: 0,
             now: 0,
+            keys: KeyWatch::new(KEYBOARD),
         }
     }
 
@@ -425,9 +431,13 @@ impl Memory {
                 let real = self.rows[r].col[c].real | (va & 0xF);
                 if store {
                     self.dbuf = data;
+                    if self.read_real(real) != data {
+                        self.keys.changed(va);
+                    }
                     self.write_real(real, data);
                     self.rows[r].col[c].dirty = true;
                 } else {
+                    self.keys.read(va);
                     word = self.read_real(real);
                 }
             }

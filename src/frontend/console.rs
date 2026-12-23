@@ -163,7 +163,12 @@ pub fn apply(m: &mut dyn Machine, typist: &mut Typist, c: Command) -> bool {
             let _ = m.insert_floppy(None);
         }
         Command::Tty(t) => m.tty_input(t.replace('\n', "\r").as_bytes()),
-        Command::Type(t) => typist.text(&t),
+        Command::Type(t) => {
+            let skipped = typist.text(m, &t);
+            if !skipped.is_empty() {
+                eprintln!("not on this keyboard: {}", skipped.iter().collect::<String>());
+            }
+        }
         Command::Key(name) | Command::KeyState(name, _) if Key::from_name(&name).is_none() => eprintln!("unknown key {name}"),
         Command::Key(name) => typist.extend(Key::from_name(&name).map(|k| [Input::Key(k, true), Input::Key(k, false)]).into_iter().flatten()),
         Command::KeyState(name, down) => typist.extend(Key::from_name(&name).map(|k| Input::Key(k, down))),
@@ -188,7 +193,10 @@ pub fn apply(m: &mut dyn Machine, typist: &mut Typist, c: Command) -> bool {
                 eprintln!("{:05x}: {}", addr as usize + i * 16, hex.join(" "));
             }
         }
-        Command::Status => eprintln!("[{:8.1}s] {}", m.now_ns() as f64 / 1e9, m.status()),
+        Command::Status => {
+            let typing = typist.progress().map(|p| format!("  typing {} of {}", p.typed, p.total)).unwrap_or_default();
+            eprintln!("[{:8.1}s] {}{typing}", m.now_ns() as f64 / 1e9, m.status());
+        }
         Command::Quit => return false,
         Command::EndOfInput => {}
     }

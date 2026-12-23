@@ -1736,6 +1736,8 @@ impl Cpu {
             1 | 2 => real,
             _ => real & !3,
         };
+        // The virtual address of the first word moved.
+        let first = va - (real - start);
         let mut words = [0u16; 16];
         let mut bad = false;
         if store {
@@ -1748,6 +1750,9 @@ impl Cpu {
                 }
             }
             for k in 0..n {
+                if self.mem.read(start + k as u32) != Some(words[k]) {
+                    self.mem.keys.changed(first + k as u32);
+                }
                 if !self.mem.write(start + k as u32, words[k]) {
                     bad = true;
                 }
@@ -1755,7 +1760,10 @@ impl Cpu {
         } else {
             for k in 0..n {
                 match self.mem.read(start + k as u32) {
-                    Some(v) => words[k] = v,
+                    Some(v) => {
+                        self.mem.keys.read(first + k as u32);
+                        words[k] = v;
+                    }
                     None => {
                         words[k] = 0xffff;
                         bad = true;

@@ -4,6 +4,9 @@
 
 use crate::input::{Key, MouseButton};
 
+/// The address of the first of the keyboard's four words.
+pub const KEYBOARD: u32 = 0o177034;
+
 /// The host key standing for the keyboard's boot button.
 pub const BOOT_KEY: Key = Key::Pause;
 
@@ -34,6 +37,18 @@ pub fn key_label(k: Key) -> Option<&'static str> {
         CapsLock => "LOCK",
         _ => "",
     })
+}
+
+/// The key that types `c`, and whether with Shift: as `Key::from_char`,
+/// but the Alto has `~` over 6 and the up arrow, which is its `^`, over the
+/// left arrow. It has no backquote (seen in BravoX and Cedar).
+pub fn key_for(c: char) -> Option<(Key, bool)> {
+    match c {
+        '~' => Some((Key::Num6, true)),
+        '^' | '↑' => Some((Key::Backquote, true)),
+        '`' => None,
+        _ => Key::from_char(c),
+    }
 }
 
 /// Alto keyboard word and bit (MSB = 0) for a host key.
@@ -94,6 +109,17 @@ mod tests {
     fn keyset_paddles_are_utilin_bits_8_to_12_leftmost_first() {
         let bits: Vec<u16> = KEYSET_KEYS.iter().filter_map(|&k| keyset_bit(k)).collect();
         assert_eq!(bits, [0o200, 0o100, 0o40, 0o20, 0o10]);
+    }
+
+    #[test]
+    fn the_alto_types_its_own_arrows_and_tilde() {
+        assert_eq!(key_for('^'), Some((Key::Backquote, true)));
+        assert_eq!(key_for('←'), Some((Key::Backquote, false)));
+        assert_eq!(key_for('~'), Some((Key::Num6, true)));
+        assert_eq!(key_for('`'), None);
+        for c in (' '..='~').filter(|&c| c != '`') {
+            assert!(key_for(c).is_some_and(|(k, _)| alto_key(k).is_some()), "{c}");
+        }
     }
 
     #[test]

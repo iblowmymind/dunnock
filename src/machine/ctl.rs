@@ -13,7 +13,7 @@ use super::{Input, Machine, Typist};
 use crate::input::{Key, MouseButton};
 
 /// Queue `text` for typing: `|` is Return and `^X` is Ctrl-X.
-pub fn queue_text(typist: &mut Typist, text: &str) {
+pub fn queue_text(typist: &mut Typist, m: &dyn Machine, text: &str) {
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
         match c {
@@ -23,7 +23,7 @@ pub fn queue_text(typist: &mut Typist, text: &str) {
                 }
             }
             '|' => typist.stroke(Key::Return, None),
-            _ => typist.text(c.encode_utf8(&mut [0; 4])),
+            _ => drop(typist.text(m, c.encode_utf8(&mut [0; 4]))),
         }
     }
 }
@@ -73,7 +73,7 @@ pub fn run_with<M: Machine>(
                 let (cmd, arg) = line.split_once(' ').unwrap_or((line, ""));
                 let r = match cmd {
                     "type" => {
-                        queue_text(&mut typist, arg);
+                        queue_text(&mut typist, m, arg);
                         "queued".to_string()
                     }
                     "key" => match arg.split_once(' ').and_then(|(k, s)| Key::from_name(k).map(|k| (k, s == "down"))) {

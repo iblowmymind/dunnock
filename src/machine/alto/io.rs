@@ -17,6 +17,7 @@ use super::trident::{Trident, T_TRIDENT_RD, T_TRIDENT_WR};
 use crate::config::Config;
 use crate::input::{Key, MouseButton};
 use crate::machine::alto_keyboard;
+use crate::machine::key_watch::KeyWatch;
 use crate::machine::bitline::BitLine;
 use crate::video::Framebuffer;
 
@@ -41,6 +42,7 @@ pub struct Devices {
     pub utilout: UtilOut,
     /// Keyboard words 177034-177037B, active low.
     pub kb: [u16; 4],
+    pub key_watch: KeyWatch,
     /// UTILIN: keyset and mouse buttons, active low.
     pub utilin: u16,
     mouse_dx: i32,
@@ -100,6 +102,7 @@ impl Devices {
             ),
             utilout: UtilOut::from_config(cfg)?,
             kb: [0xffff; 4],
+            key_watch: KeyWatch::new(alto_keyboard::KEYBOARD),
             // Bit 6 is the memory configuration switch (HM 5.6): 0 normal,
             // 1 alternate.  The alternate position exchanges the first two
             // 32K of memory, which fault-free memory cannot show, so only
@@ -200,7 +203,10 @@ impl Devices {
                 UtilOut::HyType(_) => (self.utilin & 0o1777) | hytype::STATUS_READY,
                 UtilOut::Versatec(_) => (self.utilin & 0o1777) | versatec::STATUS_READY,
             },
-            0o177034..=0o177037 => self.kb[(a - 0o177034) as usize],
+            0o177034..=0o177037 => {
+                self.key_watch.read(u32::from(a));
+                self.kb[(a - 0o177034) as usize]
+            }
             0o177024 => self.last_addr,
             0o177025 => 0xffff,
             0o177701 => u16::from(self.eia.rx(cycle * CYCLE_NS)),
@@ -316,6 +322,7 @@ impl Devices {
     pub fn key(&mut self, key: Key, down: bool) {
         if let Some((w, b)) = alto_keyboard::alto_key(key) {
             alto_keyboard::press(&mut self.kb[w], 0x8000 >> b, down);
+            self.key_watch.changed(alto_keyboard::KEYBOARD + w as u32);
         } else if let Some(m) = alto_keyboard::keyset_bit(key) {
             alto_keyboard::press(&mut self.utilin, m, down);
         }

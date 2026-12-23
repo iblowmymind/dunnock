@@ -495,6 +495,10 @@ impl Machine for Dandelion {
         }
     }
 
+    fn key_watch(&self) -> Option<&crate::machine::key_watch::KeyWatch> {
+        Some(&self.dev.mem.keys)
+    }
+
     fn mouse_move(&mut self, dx: i32, dy: i32) {
         self.dev.mouse.moved(dx, dy);
     }

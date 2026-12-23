@@ -61,6 +61,22 @@ struct Core {
 /// failing can cost.
 const CHECKPOINT: Duration = Duration::from_secs(15);
 
+/// The longest text typed from the clipboard, in characters: over an hour.
+const TYPING_MAX: usize = 100_000;
+
+/// What the status bar says when a text has been typed without `left_out`.
+fn typed_note(left_out: &[char]) -> String {
+    const NAMED: usize = 8;
+    // The window's font has no pictures for most scripts.
+    let name = |c: &char| if *c < '\u{250}' && !c.is_control() { c.to_string() } else { format!("U+{:04X}", u32::from(*c)) };
+    let named: Vec<String> = left_out.iter().take(NAMED).map(name).collect();
+    match left_out.len() {
+        0 => "Clipboard text typed".into(),
+        1..=NAMED => format!("Clipboard text typed, without {} (not on this keyboard)", named.join(" ")),
+        n => format!("Clipboard text typed, without {} and {} more characters (not on this keyboard)", named.join(" "), n - NAMED),
+    }
+}
+
 impl Core {
     /// Save the machine's disks where they stand.
     fn save(&mut self) {
@@ -227,6 +243,10 @@ pub struct Session {
     phosphor: Vec<f32>,
     last_frame: u64,
     speed: f64,
+    /// How far the text being typed on the guest's keyboard is.
+    typing: Option<machine::Progress>,
+    /// The characters of it that the keyboard has nothing for.
+    left_out: Vec<char>,
     captured: bool,
     /// What the guest has been told is down, to be let go when the window
     /// stops hearing about it.
@@ -297,6 +317,8 @@ impl Session {
             phosphor: Vec::new(),
             last_frame: u64::MAX,
             speed: 0.0,
+            typing: None,
+            left_out: Vec::new(),
             captured: false,
             held: Vec::new(),
             mods: egui::Modifiers::NONE,
@@ -407,9 +429,11 @@ impl Session {
             g.ran = false;
             g.running = self.running();
             g.crashed = None;
+            g.typist = machine::Typist::default();
             g.restart_timing = true;
         }
         self.wake_runner();
+        self.typing = None;
         self.last_frame = u64::MAX;
         self.mp = None;
         self.halted = None;
@@ -611,6 +635,13 @@ impl Session {
         self.speed = g.speed;
         if let Some(e) = g.crashed.take() {
             self.power = Power::Stopped(format!("Emulation stopped: {e}\nPower off and start the machine again."));
+            g.typist = machine::Typist::default();
+            self.typing = None;
+        }
+        let typing = std::mem::replace(&mut self.typing, g.typist.progress());
+        if typing.is_some() && self.typing.is_none() {
+            let note = typed_note(&std::mem::take(&mut self.left_out));
+            self.message = Some((note, Instant::now()));
         }
         if !self.visible && !preview {
             return;
@@ -844,7 +875,10 @@ impl Session {
             ui.add(egui::Label::new(status).truncate());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let note = self.message.as_ref().filter(|(_, t)| t.elapsed() < Duration::from_secs(8));
-                if let Some((msg, t)) = note {
+                if let Some(p) = self.typing {
+                    widgets::quiet(ui, format!("Typing {} of {} characters, Esc to stop", p.typed, p.total));
+                    ui.ctx().request_repaint_after(Duration::from_millis(100));
+                } else if let Some((msg, t)) = note {
                     widgets::quiet(ui, msg.clone());
                     ui.ctx().request_repaint_after(Duration::from_secs(8).saturating_sub(t.elapsed()));
                 } else if self.captured {
@@ -890,7 +924,7 @@ impl Session {
             self.release_held();
             return;
         }
-        let (events, mods) = ctx.input(|i| (i.events.clone(), i.modifiers));
+        let (mut events, mods) = ctx.input(|i| (i.events.clone(), i.modifiers));
         let captured = self.captured;
         // Ctrl+Alt (Cmd+Alt on macOS) lets go of the mouse.
         let chord = |m: &egui::Modifiers| m.alt && (m.ctrl || m.mac_cmd);
@@ -898,6 +932,13 @@ impl Session {
         self.mods = mods;
         if events.is_empty() && !release {
             return;
+        }
+        if self.typing.is_some() {
+            // The user's own keys would come out between the text's.
+            if events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. })) {
+                self.stop_typing();
+            }
+            events.retain(|e| matches!(e, egui::Event::MouseMoved(_)));
         }
         let mut g = self.core.lock();
         let Some(m) = g.machine.as_mut() else { return };
@@ -941,6 +982,36 @@ impl Session {
         }
     }
 
+    /// Type the host clipboard's text on the guest's keyboard.
+    fn type_clipboard(&mut self) {
+        let Some(text) = super::menu::clipboard_text() else { return self.note("There is no text on the clipboard") };
+        let length = text.chars().count();
+        if length > TYPING_MAX {
+            return self.note(format!("The clipboard's text is too long to type ({length} characters, at most {TYPING_MAX})"));
+        }
+        // The menu's own shortcut is still held down.
+        self.release_held();
+        let Core { machine, typist, .. } = &mut *self.core.lock();
+        let Some(m) = machine else { return };
+        self.left_out = typist.text(m.as_ref(), &text);
+        self.typing = typist.progress();
+        if self.typing.is_none() {
+            self.message = Some(("This machine's keyboard has none of the clipboard's characters".into(), Instant::now()));
+        }
+    }
+
+    fn stop_typing(&mut self) {
+        {
+            let Core { machine, typist, .. } = &mut *self.core.lock();
+            if let Some(m) = machine {
+                typist.stop(m.as_mut());
+            }
+        }
+        if let Some(p) = self.typing.take() {
+            self.note(format!("Typing stopped after {} of {} characters", p.typed, p.total));
+        }
+    }
+
     /// The maintenance panel as the status bar and the manager's machine
     /// card show it: "MP 0150", "MP ----" before the guest has set it, and
     /// None on a machine without one or that could not start.
@@ -961,6 +1032,7 @@ impl Session {
             has_machine: true,
             selected: true,
             running: self.running(),
+            typing: self.typing.is_some(),
             model: self.cfg.model,
             boot: self.cfg.alternate_boot(),
             floppy: self.cfg.floppy.as_ref().map(|p| file_name(p)),
@@ -1054,6 +1126,8 @@ impl Session {
             MenuAction::ShowManager => self.requests.push(Request::ShowManager),
             MenuAction::NewMachine => self.requests.push(Request::NewMachine),
             MenuAction::Exit => self.requests.push(Request::Quit),
+            MenuAction::TypeClipboard if self.typing.is_some() => self.stop_typing(),
+            MenuAction::TypeClipboard => self.type_clipboard(),
             MenuAction::Keyboard => self.keyboard_open = true,
             MenuAction::About => self.requests.push(Request::About),
             MenuAction::Start => self.show(),
