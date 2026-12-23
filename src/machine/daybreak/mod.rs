@@ -26,8 +26,9 @@ use chips::i8251::I8251;
 use chips::i8254::I8254;
 use chips::i82586::{EnetMemory, I82586};
 use chips::i8259::I8259;
+use crate::host::serial::framing::Framer;
 use chips::i8272::{FdcDma, I8272};
-use chips::i8274::I8274;
+use chips::i8274::{I8274, MAX_FRAME};
 use chips::i93c46::I93C46;
 use cp::{ControlStore, CpMemory, DaybreakCp};
 use display::Display;
@@ -689,6 +690,8 @@ pub struct Daybreak {
     now_ns: u64,
     /// Host end of RS232C port A (8274 channel A) and its next poll time.
     rs232: crate::host::serial::Link,
+    /// Frames of port A in the bit-synchronous mode.
+    rs232_frames: Framer,
     /// Host end of the DCE port (8274 channel B): the local printer.
     dce: crate::host::serial::Link,
     rs232_next: u64,
@@ -915,6 +918,7 @@ impl Daybreak {
                 eprintln!("dunnock: serial.dce: {e}");
                 crate::host::serial::Link::None
             }),
+            rs232_frames: Framer::default(),
             rs232_next: 0,
             perf: std::env::var_os("DUNNOCK_PERF").map(|_| (1_000_000_000, 0, 0, 0, 0)),
             doorbells: 0,
@@ -1157,17 +1161,24 @@ impl Daybreak {
 
     /// Exchange RS232C port A traffic with the host, once per emulated
     /// millisecond: about one character time at 9600 baud, so host input is
-    /// paced like a real line and never overruns the 8274.
+    /// paced like a real line and never overruns the 8274.  The far end of
+    /// the link is the modem: its signals are on while one is connected.
     fn poll_rs232(&mut self) {
         self.rs232_next = self.now_ns + 1_000_000;
-        if matches!(self.rs232, crate::host::serial::Link::None) {
-            self.io.mpsc.a.output.clear();
-            self.poll_dce();
-            return;
-        }
+        let on = self.rs232.connected();
+        self.io.mpsc.set_carrier(false, on);
+        // Input port bit 10: data set ready, active low.
+        self.io.input_port = self.io.input_port & !0x0400 | if on { 0 } else { 0x0400 };
         let out = std::mem::take(&mut self.io.mpsc.a.output);
         self.rs232.send(&out);
-        if self.io.mpsc.rx_pending(false) == 0 {
+        if self.io.mpsc.synchronous(false) {
+            Framer::send(&mut self.rs232, &self.io.mpsc.take_frames(false));
+            if self.io.mpsc.wants_frame(false) {
+                if let Some(frame) = self.rs232_frames.receive(&mut self.rs232, MAX_FRAME) {
+                    self.io.mpsc.receive_frame(false, &frame);
+                }
+            }
+        } else if self.io.mpsc.rx_pending(false) == 0 {
             if let Some(&b) = self.rs232.receive(1).first() {
                 self.io.mpsc.receive(false, b);
             }

@@ -17,6 +17,8 @@
 //! their own; the machine polls the link from its emulation loop and is
 //! never held up by it.  What a slow TCP peer has not taken yet waits for it.
 
+pub mod framing;
+
 use std::io::{ErrorKind, Read, Write};
 use std::collections::VecDeque;
 use crate::host::net::Dialer;

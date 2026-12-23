@@ -103,7 +103,7 @@ mod tests {
                     5 => pic.write(a & 16 != 0, v),
                     6 => drop((pic.read(a & 16 != 0), pic.set_irq_line(v % 8, a & 32 != 0), pic.has_pending().map(|line| pic.acknowledge(line)))),
                     7 => mpsc.write(0x40 + ((a >> 4) % 4 * 2) as u16, v),
-                    8 => drop((mpsc.read(0x40 + ((a >> 4) % 4 * 2) as u16), mpsc.receive(a & 16 != 0, v), mpsc.tick(now))),
+                    8 => drop((mpsc.read(0x40 + ((a >> 4) % 4 * 2) as u16), mpsc.receive(a & 16 != 0, v), mpsc.receive_frame(a & 32 != 0, &[v; 3]), mpsc.set_carrier(a & 32 != 0, a & 64 != 0), mpsc.tick(now), mpsc.take_frames(false))),
                     9 => eeprom.write_config(a as u16),
                     10 => fdc.write_data(v, Some(&mut Dma(Random(a as u64 | 1)))),
                     11 => drop((fdc.read_data(), fdc.read_main_status(), fdc.read_dma_data())),

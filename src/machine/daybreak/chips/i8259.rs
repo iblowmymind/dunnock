@@ -24,6 +24,11 @@
 //!   line (`lowest`); IR(lowest+1) is then the highest.
 //! * Special mask mode (OCW3 ESMM/SMM): a line in service blocks only
 //!   itself, so any other unmasked line can interrupt, higher or lower.
+//! * Special fully nested mode (ICW4 SFNM): a line can interrupt again while
+//!   it is in service.  The data sheet speaks of slaves' lines only, but the
+//!   IOP's kernel counts on it for the 8274 too, which its ICW3 does not name:
+//!   while the chip has another interrupt pending, the handler returns
+//!   without an end of interrupt.
 
 #[derive(Clone, Debug)]
 pub struct I8259 {
@@ -46,6 +51,8 @@ pub struct I8259 {
     rotate_aeoi: bool,
     /// Special mask mode (OCW3 ESMM SMM).
     special_mask: bool,
+    /// Special fully nested mode (ICW4 SFNM).
+    fully_nested: bool,
     /// Last level seen by `set_irq_line`, for edge detection.
     line_state: u8,
 }
@@ -74,6 +81,7 @@ impl I8259 {
             lowest: 7,
             rotate_aeoi: false,
             special_mask: false,
+            fully_nested: false,
             line_state: 0,
         };
         p.reset();
@@ -96,6 +104,7 @@ impl I8259 {
         self.lowest = 7;
         self.rotate_aeoi = false;
         self.special_mask = false;
+        self.fully_nested = false;
         self.line_state = 0;
     }
 
@@ -214,6 +223,7 @@ impl I8259 {
             }
             3 => {
                 self.auto_eoi = v & 0x02 != 0;
+                self.fully_nested = v & 0x10 != 0;
                 self.init_step = 0;
             }
             _ => self.imr = v,
@@ -292,7 +302,9 @@ impl I8259 {
             return (pos < 8).then(|| self.line_at(pos));
         }
         let pos = self.by_priority(requests).trailing_zeros();
-        (pos < self.by_priority(self.isr).trailing_zeros()).then(|| self.line_at(pos))
+        let serving = self.by_priority(self.isr).trailing_zeros();
+        let again = pos == serving && pos < 8 && self.fully_nested;
+        (pos < serving || again).then(|| self.line_at(pos))
     }
 
     /// INTA: move `line` from requesting to in service (unless auto-EOI) and
@@ -544,5 +556,22 @@ mod tests {
         assert_eq!(p.has_pending(), Some(5), "an in-service line blocks itself");
         p.write(false, 0x48); // OCW3: reset special mask
         assert_eq!(p.has_pending(), None);
+    }
+
+    #[test]
+    fn in_special_fully_nested_mode_a_line_interrupts_again_while_in_service() {
+        for (icw4, again) in [(0x11, Some(4)), (0x01, None)] {
+            let mut p = I8259::new();
+            p.write(false, 0x11);
+            for icw in [0x20, 0x60, icw4] {
+                p.write(true, icw);
+            }
+            p.raise_irq(4);
+            p.acknowledge(4);
+            p.raise_irq(5);
+            assert_eq!(p.has_pending(), None, "a lower line still waits");
+            p.raise_irq(4);
+            assert_eq!(p.has_pending(), again);
+        }
     }
 }

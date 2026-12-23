@@ -4,12 +4,17 @@
 //! channel B the DCE (local printer) port; the 8254's counters 0 and 1 make
 //! their baud clocks.
 //!
-//! Modelled at the register level for asynchronous use: write registers
-//! WR0-WR7 through the WR0 pointer, read registers RR0-RR2, transmission that
-//! takes one character time (the bytes go to a host sink), and received
-//! characters supplied by the host.  Interrupts (master 8259 IR4) are raised
-//! for receive-character-available and transmit-buffer-empty when enabled in
-//! WR1.
+//! Modelled at the register level: write registers WR0-WR7 through the WR0
+//! pointer, read registers RR0-RR2, transmission that takes one character
+//! time, and received characters supplied by the host.  Interrupts (master
+//! 8259 IR4) are raised for received characters, an empty transmit buffer
+//! and changes of the external status when enabled in WR1.
+//!
+//! In the bit-synchronous (SDLC) mode the line carries frames.  Flags, zero
+//! insertion and the check sequence are the chip's work and never reach the
+//! host: a frame is sent when the transmitter runs dry with the underrun/EOM
+//! latch reset, and a received one arrives a character at a time, followed
+//! by the two of its check sequence.  Byte-synchronous (BSC) is not modelled.
 //!
 //! The 8010's RS232C option has a Zilog Z80-SIO/2 instead, which differs only
 //! where software can see it here: how "status affects vector" encodes the
@@ -17,10 +22,7 @@
 
 use std::collections::VecDeque;
 
-/// Time to send one character: ten bits at 9600 baud. The IOP's handlers
-/// count on it: the 6085's PC-emulation UART handler checks RR0 right after
-/// its end-of-interrupt and, if the next character's interrupt is already
-/// pending there, leaves the 8259's in-service bit set.
+/// Time to send one character: ten bits at 9600 baud.
 pub const TX_CHAR_NS: u64 = 1_041_667;
 
 /// Which chip this is: the Intel 8274 or the Zilog Z80-SIO it copies.  With
@@ -36,12 +38,48 @@ pub enum Part {
     Z80Sio,
 }
 
-#[derive(Clone, Debug, Default)]
+/// Time to send one character of a frame: no start and stop bits.
+const FRAME_CHAR_NS: u64 = TX_CHAR_NS / 10 * 8;
+
+/// The longest frame taken from the host.
+pub const MAX_FRAME: usize = 2048;
+
+/// What a channel asks for service about, as "status affects vector" codes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cause {
+    TxEmpty = 0,
+    External = 1,
+    RxCharacter = 2,
+    /// The character waiting is the last of a frame.
+    EndOfFrame = 3,
+}
+
+/// A received character.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Received {
+    byte: u8,
+    ends_frame: bool,
+}
+
+#[derive(Clone, Debug)]
 pub struct Channel {
     wr: [u8; 8],
     pointer: u8,
-    rx: VecDeque<u8>,
+    rx: VecDeque<Received>,
     tx_int_pending: bool,
+    external_int_pending: bool,
+    /// The modem's carrier and clear to send.
+    carrier: bool,
+    /// The transmit underrun/EOM latch: set once a frame has been ended.
+    end_of_message: bool,
+    /// The frame being sent, and when it ends unless a character comes first.
+    tx_frame: Vec<u8>,
+    tx_underrun_at: Option<u64>,
+    /// Frames the guest transmitted, for the host to collect.
+    frames: Vec<Vec<u8>>,
+    /// The frame arriving on the line, and when its next character is in.
+    rx_line: VecDeque<Received>,
+    rx_next_at: u64,
     /// The transmitter is sending a character until this time (ns).
     tx_busy_until: Option<u64>,
     /// Bytes the guest transmitted, for the host to collect.
@@ -50,19 +88,78 @@ pub struct Channel {
     char_ns: u64,
 }
 
+impl Default for Channel {
+    fn default() -> Channel {
+        Channel {
+            wr: [0; 8],
+            pointer: 0,
+            rx: VecDeque::new(),
+            tx_int_pending: false,
+            external_int_pending: false,
+            carrier: true,
+            end_of_message: true,
+            tx_frame: Vec::new(),
+            tx_underrun_at: None,
+            frames: Vec::new(),
+            rx_line: VecDeque::new(),
+            rx_next_at: 0,
+            tx_busy_until: None,
+            output: Vec::new(),
+            char_ns: 0,
+        }
+    }
+}
+
 impl Channel {
+    /// Put into the bit-synchronous mode (WR4: no stop bits, SDLC).
+    fn synchronous(&self) -> bool {
+        self.wr[4] & 0x3c == 0x20
+    }
+
+    fn char_time(&self) -> u64 {
+        match (self.char_ns, self.synchronous()) {
+            (0, true) => FRAME_CHAR_NS,
+            (0, false) => TX_CHAR_NS,
+            (ns, _) => ns,
+        }
+    }
+
     fn rr0(&self) -> u8 {
-        let mut s = 0x08 | 0x20; // DCD, CTS
+        let mut s = if self.carrier { 0x08 | 0x20 } else { 0 }; // DCD, CTS
+        if self.end_of_message && self.synchronous() {
+            s |= 0x40;
+        }
         if self.tx_busy_until.is_none() {
             s |= 0x04; // Tx buffer empty
         }
         if !self.rx.is_empty() {
             s |= 0x01;
         }
-        if self.tx_int_pending || !self.rx.is_empty() {
+        if self.tx_int_pending || self.external_int_pending || !self.rx.is_empty() {
             s |= 0x02; // interrupt pending (channel A only on the real part)
         }
         s
+    }
+
+    /// RR1: all sent, and for the character waiting whether it ends a frame
+    /// (always one of whole octets, with a good check sequence).
+    fn rr1(&self) -> u8 {
+        0x01 | if self.synchronous() { 0x06 } else { 0 } | if self.rx.front().is_some_and(|c| c.ends_frame) { 0x80 } else { 0 }
+    }
+
+    /// The modem's carrier comes or goes.
+    fn set_carrier(&mut self, on: bool) {
+        if self.carrier != on {
+            self.carrier = on;
+            self.external_changed();
+            if !on {
+                self.rx_line.clear();
+            }
+        }
+    }
+
+    fn external_changed(&mut self) {
+        self.external_int_pending = self.wr[1] & 0x01 != 0;
     }
 
     fn rx_enabled(&self) -> bool {
@@ -72,22 +169,46 @@ impl Channel {
         self.wr[5] & 0x08 != 0
     }
 
+    /// Channel reset: what was sent still reaches the host, and the modem
+    /// and the clock are outside the chip.
+    fn reset(&mut self) {
+        let (output, frames) = (std::mem::take(&mut self.output), std::mem::take(&mut self.frames));
+        *self = Channel { output, frames, carrier: self.carrier, char_ns: self.char_ns, ..Channel::default() };
+    }
+
     fn write_control(&mut self, v: u8) {
         let reg = self.pointer;
         self.pointer = 0;
         if reg == 0 {
             self.pointer = v & 7;
+            if v & 0xc0 == 0xc0 {
+                self.end_of_message = false;
+            }
             match (v >> 3) & 7 {
-                3 => {
-                    // Channel reset.
-                    let out = std::mem::take(&mut self.output);
-                    *self = Channel { output: out, char_ns: self.char_ns, ..Channel::default() };
+                1 => {
+                    // Send abort: the frame begun is worth nothing.
+                    self.tx_frame.clear();
+                    self.tx_underrun_at = None;
                 }
+                2 => self.external_int_pending = false,
+                3 => self.reset(),
                 5 => self.tx_int_pending = false, // reset Tx interrupt pending
+                // Error reset: a frame's last character is one like any
+                // other now, and asks to be read.  The 6085's IOP notes the
+                // end of the frame first and takes the character after it.
+                6 => {
+                    if let Some(c) = self.rx.front_mut() {
+                        c.ends_frame = false;
+                    }
+                }
                 _ => {}
             }
         } else {
             self.wr[reg as usize] = v;
+            // Enter hunt phase: wait for the next frame to begin.
+            if reg == 3 && v & 0x10 != 0 {
+                while self.rx_line.pop_front().is_some_and(|c| !c.ends_frame) {}
+            }
         }
     }
 
@@ -96,7 +217,7 @@ impl Channel {
         self.pointer = 0;
         match reg {
             0 => self.rr0(),
-            1 => 0x01, // all sent
+            1 => self.rr1(),
             2 => rr2,
             _ => 0,
         }
@@ -107,13 +228,37 @@ impl Channel {
     /// the interrupt line makes a fresh edge for every character.
     fn write_data(&mut self, v: u8, now: u64) {
         if self.tx_enabled() {
-            self.output.push(v);
+            if self.synchronous() {
+                if self.tx_frame.len() < MAX_FRAME {
+                    self.tx_frame.push(v);
+                }
+            } else {
+                self.output.push(v);
+            }
         }
         if self.output.len() > 1 << 16 {
             self.output.drain(..1 << 15);
         }
         self.tx_int_pending = false;
-        self.tx_busy_until = Some(now + if self.char_ns == 0 { TX_CHAR_NS } else { self.char_ns });
+        self.tx_busy_until = Some(now + self.char_time());
+        self.tx_underrun_at = self.synchronous().then_some(now + 2 * self.char_time());
+    }
+
+    /// The transmitter ran dry: the chip sends the check sequence and the
+    /// closing flag, unless the frame had been ended before.  The transmit
+    /// buffer counts as full until the check sequence has gone, and then
+    /// interrupts once more, which is how the guest learns that the frame is
+    /// out: the 6085's driver otherwise waits two seconds and sends again.
+    fn underrun(&mut self, now: u64) {
+        let frame = std::mem::take(&mut self.tx_frame);
+        if !self.end_of_message {
+            self.end_of_message = true;
+            self.external_changed();
+            self.tx_busy_until = Some(now + 2 * self.char_time());
+            if self.frames.len() < 64 {
+                self.frames.push(frame);
+            }
+        }
     }
 
     fn tick(&mut self, now: u64) {
@@ -123,10 +268,19 @@ impl Channel {
                 self.tx_int_pending = self.wr[1] & 0x02 != 0;
             }
         }
+        if self.tx_underrun_at.is_some_and(|t| now >= t) {
+            self.tx_underrun_at = None;
+            self.underrun(now);
+        }
+        if !self.rx_line.is_empty() && self.rx.is_empty() && now >= self.rx_next_at {
+            self.rx_next_at = now + self.char_time();
+            let c = self.rx_line.pop_front();
+            self.rx.extend(c.filter(|_| self.rx_enabled()));
+        }
     }
 
     fn read_data(&mut self) -> u8 {
-        self.rx.pop_front().unwrap_or(0)
+        self.rx.pop_front().map_or(0, |c| c.byte)
     }
 
     fn rx_interrupt(&self) -> bool {
@@ -134,7 +288,16 @@ impl Channel {
     }
 
     fn interrupt(&self) -> bool {
-        self.tx_int_pending || self.rx_interrupt()
+        self.tx_int_pending || self.external_int_pending || self.rx_interrupt()
+    }
+
+    /// The causes pending, the most urgent first.
+    fn causes(&self) -> impl Iterator<Item = Cause> {
+        let rx = match self.rx.front() {
+            Some(c) if self.rx_interrupt() => Some(if c.ends_frame { Cause::EndOfFrame } else { Cause::RxCharacter }),
+            _ => None,
+        };
+        [rx, self.tx_int_pending.then_some(Cause::TxEmpty), self.external_int_pending.then_some(Cause::External)].into_iter().flatten()
     }
 }
 
@@ -146,6 +309,9 @@ pub struct I8274 {
     /// DUNNOCK_8274_LOG: log register accesses.
     pub log: bool,
     now: u64,
+    /// The 8274's interrupt acknowledged by reading RR2 and not ended yet:
+    /// the chip asks for no other until then, and so makes a new edge.
+    in_service: bool,
 }
 
 impl I8274 {
@@ -154,10 +320,9 @@ impl I8274 {
     }
 
     pub fn reset(&mut self) {
-        let (oa, ob) = (std::mem::take(&mut self.a.output), std::mem::take(&mut self.b.output));
-        *self = I8274 { log: self.log, part: self.part, ..I8274::default() };
-        self.a.output = oa;
-        self.b.output = ob;
+        self.a.reset();
+        self.b.reset();
+        self.in_service = false;
     }
 
     /// A Z80-SIO, as on the 8010's RS232C option.
@@ -178,32 +343,36 @@ impl I8274 {
     /// RR2 of channel B: the interrupt vector (WR2B), with the cause of the
     /// highest-priority pending interrupt in it when WR1B "status affects
     /// vector" is set: V2-V0 in 8086 mode, V4-V2 in the 8085 modes (WR2A
-    /// bits 3-4). Causes: 0 B Tx empty, 2 B Rx character, 4 A Tx empty,
-    /// 6 A Rx character, 7 none pending (ext/status and special receive
-    /// conditions are not raised by this model).
+    /// bits 3-4). Codes: a channel's [`Cause`], and 4 more for channel A.
     fn rr2(&self) -> u8 {
         let vector = self.b.wr[2];
         if self.b.wr[1] & 0x04 == 0 {
             return vector;
         }
-        let (a, b) = (&self.a, &self.b);
-        if self.part == Part::Z80Sio {
-            // Channel A before B; receive before transmit.
-            let order = [(a.rx_interrupt(), 6u8), (a.tx_int_pending, 4), (b.rx_interrupt(), 2), (b.tx_int_pending, 0)];
-            let code = order.iter().find(|(p, _)| *p).map_or(3, |&(_, c)| c);
-            return (vector & !0x0e) | (code << 1);
-        }
-        // WR2A bit 2: 0 = RxA > TxA > RxB > TxB, 1 = RxA > RxB > TxA > TxB.
-        let order: [(bool, u8); 4] = if self.a.wr[2] & 0x04 == 0 {
-            [(a.rx_interrupt(), 6), (a.tx_int_pending, 4), (b.rx_interrupt(), 2), (b.tx_int_pending, 0)]
-        } else {
-            [(a.rx_interrupt(), 6), (b.rx_interrupt(), 2), (a.tx_int_pending, 4), (b.tx_int_pending, 0)]
+        // Receive before transmit before external status.  Channel A goes
+        // before B in all of them on the Z80-SIO; on the 8274 only within
+        // each, its transmitter before B's receiver when WR2A bit 2 is 0.
+        let a = self.a.causes().map(|c| (true, c));
+        let b = self.b.causes().map(|c| (false, c));
+        let rank = |&(channel_a, cause): &(bool, Cause)| {
+            let kind = match cause {
+                Cause::RxCharacter | Cause::EndOfFrame => 0,
+                Cause::TxEmpty => 1,
+                Cause::External => 2,
+            };
+            let channel = u8::from(!channel_a);
+            match self.part {
+                Part::Z80Sio => channel * 3 + kind,
+                Part::I8274 if kind == 2 => 4 + channel,
+                Part::I8274 if self.a.wr[2] & 0x04 == 0 => channel * 2 + kind,
+                Part::I8274 => kind * 2 + channel,
+            }
         };
-        let code = order.iter().find(|(p, _)| *p).map_or(7, |&(_, c)| c);
-        if self.a.wr[2] & 0x18 == 0x10 {
-            (vector & !0x07) | code
-        } else {
-            (vector & !0x1c) | (code << 2)
+        let code = a.chain(b).min_by_key(rank).map(|(channel_a, cause)| cause as u8 | if channel_a { 4 } else { 0 });
+        match self.part {
+            Part::Z80Sio => (vector & !0x0e) | (code.unwrap_or(3) << 1),
+            Part::I8274 if self.a.wr[2] & 0x18 == 0x10 => (vector & !0x07) | code.unwrap_or(7),
+            Part::I8274 => (vector & !0x1c) | (code.unwrap_or(7) << 2),
         }
     }
 
@@ -219,7 +388,11 @@ impl I8274 {
                 let v = self.a.read_status(0);
                 if reg == 0 && self.b.interrupt() { v | 0x02 } else { v }
             }
-            _ => self.b.read_status(vector),
+            _ => {
+                let acknowledges = self.b.pointer == 2 && self.part == Part::I8274;
+                self.in_service |= acknowledges && self.interrupt();
+                self.b.read_status(vector)
+            }
         }
     }
 
@@ -227,7 +400,13 @@ impl I8274 {
         match port {
             0x40 => self.a.write_data(v, self.now),
             0x42 => self.b.write_data(v, self.now),
-            0x44 => self.a.write_control(v),
+            0x44 => {
+                // End of interrupt, or a reset of channel A.
+                if self.a.pointer == 0 && matches!(v >> 3 & 7, 3 | 7) {
+                    self.in_service = false;
+                }
+                self.a.write_control(v);
+            }
             _ => self.b.write_control(v),
         }
     }
@@ -248,19 +427,155 @@ impl I8274 {
     pub fn receive(&mut self, channel_b: bool, v: u8) {
         let c = if channel_b { &mut self.b } else { &mut self.a };
         if c.rx.len() < 256 {
-            c.rx.push_back(v);
+            c.rx.push_back(Received { byte: v, ends_frame: false });
         }
+    }
+
+    fn channel(&mut self, channel_b: bool) -> &mut Channel {
+        if channel_b { &mut self.b } else { &mut self.a }
+    }
+
+    /// Whether the guest put channel A (`false`) or B (`true`) into the
+    /// bit-synchronous mode, in which frames cross the line, not characters.
+    pub fn synchronous(&self, channel_b: bool) -> bool {
+        if channel_b { self.b.synchronous() } else { self.a.synchronous() }
+    }
+
+    /// The frames sent since the last call, without their check sequences.
+    pub fn take_frames(&mut self, channel_b: bool) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.channel(channel_b).frames)
+    }
+
+    /// Whether the line is free for the next frame to arrive.
+    pub fn wants_frame(&self, channel_b: bool) -> bool {
+        if channel_b { self.b.rx_line.is_empty() } else { self.a.rx_line.is_empty() }
+    }
+
+    /// A frame arrives, at the line's speed.
+    pub fn receive_frame(&mut self, channel_b: bool, frame: &[u8]) {
+        let c = self.channel(channel_b);
+        let fcs = frame_check(frame).to_le_bytes();
+        c.rx_line.extend(frame.iter().take(MAX_FRAME).chain(&fcs).map(|&byte| Received { byte, ends_frame: false }));
+        if let Some(last) = c.rx_line.back_mut() {
+            last.ends_frame = true;
+        }
+    }
+
+    /// The modem's carrier and clear to send.
+    pub fn set_carrier(&mut self, channel_b: bool, on: bool) {
+        self.channel(channel_b).set_carrier(on);
     }
 
     /// The RS232CIntReq line (master 8259 IR4).
     pub fn interrupt(&self) -> bool {
-        self.a.interrupt() || self.b.interrupt()
+        !self.in_service && (self.a.interrupt() || self.b.interrupt())
     }
+}
+
+/// The HDLC frame check sequence (ISO 3309).
+fn frame_check(frame: &[u8]) -> u16 {
+    !frame.iter().fold(0xffff, |crc, &b| (0..8).fold(crc ^ u16::from(b), |c, _| if c & 1 != 0 { c >> 1 ^ 0x8408 } else { c >> 1 }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The 6085's IOP as it sets channel A up for VP RemoteCom.
+    fn synchronous() -> I8274 {
+        let mut m = I8274::new();
+        for v in [0x02, 0x14, 0x04, 0x20, 0x01, 0x13, 0x03, 0xd9, 0x05, 0xeb, 0x07, 0x7e, 0x50, 0x90, 0x30] {
+            m.write(0x44, v);
+        }
+        m.write(0x46, 0x01);
+        m.write(0x46, 0x04);
+        m
+    }
+
+    fn cause(m: &mut I8274) -> u8 {
+        m.write(0x46, 0x02);
+        let cause = m.read(0x46) & 7;
+        assert!(!m.interrupt(), "one at a time");
+        m.write(0x44, 0x38);
+        cause
+    }
+
+    #[test]
+    fn a_frame_ends_when_the_transmitter_runs_dry() {
+        let mut m = synchronous();
+        m.write(0x44, 0x80);
+        m.write(0x40, 0x00);
+        m.write(0x44, 0xc0); // reset the underrun/EOM latch
+        m.tick(FRAME_CHAR_NS);
+        assert_eq!(cause(&mut m), 4, "transmit buffer empty");
+        m.write(0x40, 0x0a);
+        m.tick(2 * FRAME_CHAR_NS);
+        m.write(0x44, 0x28); // no more characters
+        assert!(!m.interrupt() && m.take_frames(false).is_empty());
+        m.tick(3 * FRAME_CHAR_NS);
+        assert_eq!(cause(&mut m), 5, "external status: the frame has been ended");
+        assert_eq!(m.read(0x44) & 0x40, 0x40);
+        assert_eq!(m.take_frames(false), [[0x00, 0x0a]]);
+        assert!(m.a.output.is_empty(), "nothing goes out as characters");
+        m.write(0x44, 0x10);
+        assert!(!m.interrupt());
+        assert_eq!(m.read(0x44) & 0x04, 0, "the check sequence is going out");
+        m.tick(5 * FRAME_CHAR_NS);
+        assert_eq!(m.read(0x44) & 0x04, 0x04);
+        assert_eq!(cause(&mut m), 4, "ready for the next frame");
+        m.write(0x44, 0x28);
+        m.tick(9 * FRAME_CHAR_NS);
+        assert!(!m.interrupt() && m.take_frames(false).is_empty(), "and only once");
+    }
+
+    #[test]
+    fn a_received_frame_comes_at_the_lines_speed_and_its_last_character_says_so() {
+        let mut m = synchronous();
+        m.receive_frame(false, b"123456789");
+        let mut got = Vec::new();
+        for i in 0..11u64 {
+            m.tick(i * FRAME_CHAR_NS);
+            let last = i == 10;
+            assert_eq!(cause(&mut m), if last { 7 } else { 6 });
+            m.write(0x44, 0x01);
+            assert_eq!(m.read(0x44) & 0x80 != 0, last, "RR1: end of frame");
+            got.push(m.read(0x40));
+            m.tick(i * FRAME_CHAR_NS + 1);
+            assert!(!m.interrupt(), "the next character is not in yet");
+        }
+        assert_eq!(got, b"123456789\x6e\x90", "the check value of ISO 3309");
+        assert!(m.wants_frame(false));
+    }
+
+    #[test]
+    fn an_error_reset_makes_a_frames_last_character_an_ordinary_one() {
+        let mut m = synchronous();
+        m.receive_frame(false, &[]);
+        m.tick(0);
+        let first = m.read(0x40);
+        m.tick(FRAME_CHAR_NS);
+        assert_eq!(cause(&mut m), 7);
+        // The 6085's IOP: error reset, then reset Rx CRC checker.
+        m.write(0x44, 0x30);
+        m.write(0x44, 0x40);
+        assert_eq!(cause(&mut m), 6);
+        assert_eq!(u16::from_le_bytes([first, m.read(0x40)]), frame_check(&[]));
+        assert!(!m.interrupt());
+    }
+
+    #[test]
+    fn losing_the_carrier_interrupts_the_guest_and_drops_the_frame_on_the_line() {
+        let mut m = synchronous();
+        m.receive_frame(false, b"half");
+        m.set_carrier(false, false);
+        assert_eq!(cause(&mut m), 5);
+        assert_eq!(m.read(0x44) & 0x28, 0, "no carrier, not clear to send");
+        m.write(0x44, 0x10);
+        m.tick(FRAME_CHAR_NS);
+        assert!(!m.interrupt());
+        m.set_carrier(false, true);
+        assert_eq!(m.read(0x44) & 0x28, 0x28);
+    }
 
     #[test]
     fn registers_and_transmit() {
