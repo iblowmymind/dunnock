@@ -55,7 +55,7 @@ impl Alu {
     /// Run the ALU for microinstruction `m` with D input `d`.
     ///
     /// `mar_splice` selects the DLion's MAR<- behaviour: the upper byte of F is
-    /// forced to R[rB] (or its complement) because the high slices compute
+    /// forced to `R[rB]` (or its complement) because the high slices compute
     /// with sources 0,B and function aF|3 during a MAR<- (HW ref p.25).
     #[inline(always)]
     pub fn exec(&mut self, m: &MicroOp, d: u16, cin: bool, mar_splice: bool) -> u16 {

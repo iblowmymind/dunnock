@@ -35,7 +35,7 @@ pub enum Kind {
 }
 
 pub enum Dispatch {
-    /// A normal dispatch to IFaddr (TNIA[4:13]).
+    /// A normal dispatch to IFaddr (`TNIA[4:13]`).
     Op(Decoded),
     /// A trap: TNIA = (3-InsSet)<<6 | base; the decoded opcode (if any)
     /// supplies RBase/MemBase/PCX.

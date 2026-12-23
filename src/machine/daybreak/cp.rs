@@ -353,7 +353,7 @@ pub struct DaybreakCp {
     /// DUNNOCK_UTRACE: the last 150 microinstructions (uPC, pc16, X, Y),
     /// printed when opcode 00 is first dispatched.
     pub utrace: Option<std::collections::VecDeque<(u16, bool, u16, u16, u64, u32)>>,
-    /// DUNNOCK_WATCH=hexaddr[,hexaddr]: report CP writes to these real word addresses.
+    /// `DUNNOCK_WATCH=hexaddr[,hexaddr]`: report CP writes to these real word addresses.
     watch: Vec<u32>,
     /// DUNNOCK_UTRACE_AT=hexaddr: print the micro trace at the IB load from this real address.
     utrace_at: Option<u32>,
@@ -363,7 +363,7 @@ pub struct DaybreakCp {
     map_watch: Option<u32>,
     /// DUNNOCK_FEAT=path: the set of microinstruction situations met (written at exit).
     pub feat: Option<std::collections::BTreeMap<String, u16>>,
-    /// DUNNOCK_UWATCH=22,2b[:from_instr]: report writes to these U registers.
+    /// `DUNNOCK_UWATCH=22,2b[:from_instr]`: report writes to these U registers.
     uwatch: Vec<u8>,
     uwatch_from: u64,
     utrace_pre: std::collections::VecDeque<String>,

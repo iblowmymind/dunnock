@@ -11,8 +11,8 @@
 //!   with the processors they share in [`cp`] (the Mesa processor) and
 //!   [`cpu`] (the Intel ones in their I/O processors)
 //! * [`localnet`]: what ties a machine to the file, boot, name and time
-//!   servers on its Ethernet, which Drongo (`crates/drongo`) will run;
-//!   a stub until then
+//!   servers on its Ethernet, which Drongo (`crates/drongo`) runs from
+//!   a prefix
 //! * [`host`]: the host's end of a machine's devices (disk images,
 //!   network and serial links, printers, the scanner)
 //! * [`input`] and [`video`]: the keys, buttons and picture that pass

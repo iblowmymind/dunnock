@@ -513,7 +513,7 @@ fn run_headless(
 mod tests {
     use super::*;
 
-    /// "nan" parses as a number; sorting the script by it used to panic.
+    /// "nan" parses as a number; sorting the script by it would panic.
     #[test]
     fn script_times_are_finite_and_not_negative() {
         assert_eq!(parse_at("a@b@1.5"), Some(("a@b".into(), 1_500_000_000)));

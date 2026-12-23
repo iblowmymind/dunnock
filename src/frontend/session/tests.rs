@@ -96,9 +96,9 @@ fn fake_session_with_disk(name: &str, fail: bool) -> (Session, Arc<parking_lot::
     (session, seen, unsavable)
 }
 
-/// Machines that write their packs only when asked lost a whole session
-/// if the host failed: a running machine is now saved from time to time,
-/// and when it is paused.
+/// Machines that write their packs only when asked would lose a whole
+/// session if the host failed, so a running machine is saved from time to
+/// time, and when it is paused.
 #[test]
 fn pausing_a_machine_saves_its_disks() {
     let (mut session, seen) = fake_session("checkpoint-test", false);
@@ -121,9 +121,8 @@ fn pausing_a_machine_saves_its_disks() {
     failing.power_off_unsaved();
 }
 
-/// A floppy saved under another name (its format could not be written)
-/// was loaded from the original again at the next start, without what
-/// the guest had written.
+/// A floppy saved under another name (its format can't be written) is the
+/// one to load at the next start: the original lacks what the guest wrote.
 #[test]
 fn the_configuration_follows_a_floppy_saved_under_another_name() {
     let path = std::env::temp_dir().join(format!("dunnock-follow-{}.cfg", std::process::id()));
@@ -152,8 +151,8 @@ fn the_configuration_follows_a_floppy_saved_under_another_name() {
     session.power_off().unwrap();
 }
 
-/// A reset or power-off whose save failed went ahead all the same, with
-/// the failure printed where a windowed user never sees it.
+/// A reset or power-off whose save fails must not go ahead and lose what
+/// was not saved, and the user is told in the window.
 #[test]
 fn a_machine_whose_disks_cannot_be_saved_runs_on_until_the_user_decides() {
     let (mut session, seen, unsavable) = fake_session_with_disk("unsaved-test", false);
@@ -231,8 +230,8 @@ fn a_second_machine_cannot_start_on_a_disk_in_use() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// The glass was one for the whole application: a page placed from
-/// one machine's window lay on every machine's scanner.
+/// A page placed from one machine's window lies on that machine's scanner
+/// alone.
 #[test]
 fn each_machine_has_its_own_scanner_glass() {
     use crate::machine::daybreak::sysconfig::LaserOption;
@@ -453,9 +452,9 @@ fn runner_progresses_during_a_frame_and_parks_on_pause() {
     session.power_off().unwrap();
 }
 
-/// Every Settings change but speed and display waited for a reset. The
-/// host ends of the lines (serial, Ethernet, printers) now go to the
-/// running machine at once; what it is built with still waits.
+/// The host ends of the lines (serial, Ethernet, printers) go to the
+/// running machine at once, as speed and display do; what it is built with
+/// waits for a reset.
 #[test]
 fn serial_changes_reach_the_running_machine_and_hardware_waits_for_a_reset() {
     let (mut session, seen) = fake_session("live-settings", false);
@@ -471,9 +470,8 @@ fn serial_changes_reach_the_running_machine_and_hardware_waits_for_a_reset() {
     session.power_off_unsaved();
 }
 
-/// The manager's machine card showed only "Running": the maintenance
-/// panel code was in the machine window's status bar alone. Both now
-/// show the same label.
+/// The manager's machine card shows the maintenance panel code with the
+/// same label as the machine window's status bar.
 #[test]
 fn the_machine_card_and_status_bar_share_the_mp_label() {
     let (mut session, _) = fake_session("mp-label", false);

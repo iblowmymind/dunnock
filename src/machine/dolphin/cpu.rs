@@ -16,7 +16,7 @@
 //!   (in H3P) until the next non-memory instruction and puts the address sum
 //!   on the bypass path (the "bypass kludge", section 5.2.5).
 //! * `LoadPage` takes effect for the instruction after next (4.1).
-//! * APC is reloaded with TPC[HTask] at t2 of every instruction, so a
+//! * APC is reloaded with `TPC[HTask]` at t2 of every instruction, so a
 //!   `Return` switches tasks (4.3).
 //! * Control store reads and writes execute twice under CSOp (4.9).
 //! * Errors fault one instruction late, forcing task 15 to location 1 (4.6).
@@ -29,7 +29,7 @@ use super::mem::{MapEntry, Storage};
 pub const CYCLE_NS: u64 = 100;
 
 /// One 36-bit control store word, in the hardware's bit order: bit 0 (MSB of
-/// the word) is at bit 35 of the u64.  RSEL[0:1] are stored complemented, as
+/// the word) is at bit 35 of the u64.  `RSEL[0:1]` are stored complemented, as
 /// the hardware keeps them.
 #[inline]
 fn field(w: u64, first: u32, last: u32) -> u32 {
@@ -41,7 +41,7 @@ fn field(w: u64, first: u32, last: u32) -> u32 {
 pub struct Inst {
     pub mem: bool,
     pub rmod: bool,
-    /// RSEL with RSEL[0:1] uncomplemented.
+    /// RSEL with `RSEL[0:1]` uncomplemented.
     pub rsel: u8,
     pub aluf: u8,
     pub bsel: u8,
@@ -85,7 +85,7 @@ impl Inst {
 }
 
 /// Assemble a control-store word from the three words of a MicroD/.eb
-/// record: W0 = bits 0-15, W1 = bits 16-31, W2[0:3] = bits 32-35.
+/// record: W0 = bits 0-15, W1 = bits 16-31, `W2[0:3]` = bits 32-35.
 pub fn cs_word(w0: u16, w1: u16, w2: u16) -> u64 {
     ((w0 as u64) << 20) | ((w1 as u64) << 4) | ((w2 as u64 >> 12) & 0xf)
 }
@@ -164,7 +164,7 @@ pub const MT_IOSTORE4: u8 = 13;
 pub const MT_XMAP: u8 = 14;
 pub const MT_IOSTORE16: u8 = 15;
 
-/// Parity register bits (3.7), as read on R[4:7].
+/// Parity register bits (3.7), as read on `R[4:7]`.
 pub const PAR_STACKOVF: u8 = 8;
 /// StkP value that raises StackOvf (see the ALU-board PROM note at its use).
 const STACK_LIMIT: u8 = 0o17;
@@ -172,7 +172,7 @@ pub const PAR_CSPARITY: u8 = 4;
 pub const PAR_RPARITY: u8 = 2;
 pub const PAR_MEMERR: u8 = 1;
 
-/// Boot reasons (Table 3.1, BootReason R[10:15]).
+/// Boot reasons (Table 3.1, BootReason `R[10:15]`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BootReason {
     Tester = 0x20,
@@ -246,7 +246,7 @@ pub struct Cpu {
     pub res_carry: bool,
     pub res_nz: bool,
     pub res_noovf: bool,
-    /// SALUF as loaded from H2[8:15] (MA', MB, SALUF[0:5]).
+    /// SALUF as loaded from `H2[8:15]` (MA', MB, `SALUF[0:5]`).
     pub saluf: u8,
     pub apc: u16,
     pub apctask: u8,
@@ -338,7 +338,7 @@ pub struct Cpu {
     pub mem: Storage,
     pub cycles: u64,
     /// The boot EPROM as 1024 microinstructions, indexed by
-    /// CSaddr[0:3],,CSaddr[6:11] (bits 32-35 are forced).
+    /// `CSaddr[0:3]`,,`CSaddr[6:11]` (bits 32-35 are forced).
     pub boot_rom: Vec<u64>,
     pub trace: bool,
     /// Number of microinstructions executed (statistics).
@@ -572,7 +572,7 @@ impl Cpu {
     }
 
     /// External R-bus sources (Table 3.1), selected with RMOD=1,
-    /// RSEL[4:5]=3, RSEL[0:1]#3.
+    /// `RSEL[4:5]`=3, `RSEL[0:1]`#3.
     fn ext_source(&mut self, i: &Inst, regshift: bool) -> u16 {
         let rsel = i.rsel;
         match rsel {
@@ -1643,7 +1643,7 @@ impl Cpu {
     /// R as the memory controller sees it. A store or Output of the
     /// register with the pending H3P write completes that write first, so
     /// the next instruction reads RM and no longer bypasses (the ENX and
-    /// RDC microcode's "Output[foo]; foo_foo" interlocks and stores of a
+    /// RDC microcode's `Output[foo]; foo_foo` interlocks and stores of a
     /// just-loaded register depend on this; D0 Gotchas #13 and #18).
     fn mem_read_r(&mut self, a: u8) -> u16 {
         if self.pw.r == Some(a) {

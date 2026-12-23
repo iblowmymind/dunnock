@@ -663,9 +663,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Serial port settings took effect only at the next reset. A running
-    /// 8010 now takes its lines and its Raven at once: a console comes
-    /// with its port, the Options card is fitted with its first line.
+    /// Serial port settings need no reset: a console comes with its port,
+    /// and the Options card is fitted with its first line.
     #[test]
     fn a_running_8010_takes_its_serial_lines_and_raven_at_once() {
         let old = Config { model: crate::machine::Model::Dandelion, ..Config::default() };

@@ -7,7 +7,7 @@
 //!   against other machines
 //! * [`net`]: Ethernet links (a NetHub, a host adapter, none)
 //! * [`serial`]: serial links (TCP, a file, a printer, a console window)
-//! * [`print`]: printers and the queue of finished jobs
+//! * [`print`](mod@print): printers and the queue of finished jobs
 //! * [`scan`]: the page on a scanner's glass
 //! * [`clock`]: host time that stops while the machine is paused
 

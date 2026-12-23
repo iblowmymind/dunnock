@@ -325,9 +325,9 @@ mod tests {
 
     /// Domino times async RS232C frames with the misc timer: counter 2 in
     /// mode 0 loaded with 47FEh (its comment says 1840, 1 ms; the value is
-    /// 18430, 10 ms at 1.8432 MHz), polled at E9 bit 3, active low.  It was
-    /// never modelled, so the bit always read "not yet" and a frame of
-    /// received characters was only passed on once it filled.
+    /// 18430, 10 ms at 1.8432 MHz), polled at E9 bit 3, active low.  Were
+    /// the bit always "not yet", a frame of received characters would be
+    /// passed on only once it filled.
     #[test]
     fn the_misc_timer_reaches_terminal_count() {
         let mut d = devices();

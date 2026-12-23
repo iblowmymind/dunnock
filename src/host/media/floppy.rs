@@ -2,7 +2,9 @@
 //!
 //! Both the 8010's WD1797 path and the 6085's i8272 path work at the sector
 //! level, so a disk is a set of tracks, each holding sectors with their ID
-//! fields (C/H/R/N) and data.  Images are always written back as IMD.
+//! fields (C/H/R/N) and data.  An IMD or raw image is written back in place;
+//! a DMK one, or a raw one reformatted into something a raw image can't
+//! hold, is kept as an IMD beside it.
 
 use std::fs;
 use std::io;
@@ -96,7 +98,7 @@ pub fn size_code(size: usize) -> u8 {
 pub struct FloppyImage {
     pub path: PathBuf,
     pub comment: String,
-    /// tracks[cyl][head]
+    /// `tracks[cyl][head]`
     pub tracks: Vec<[Option<Track>; 2]>,
     pub write_protected: bool,
     pub modified: bool,
@@ -542,8 +544,8 @@ mod raw_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A floppy that had to be saved as IMD took the name `NAME.imd`
-    /// whatever was there: another disk, or an earlier session's changes.
+    /// A floppy that has to be saved as IMD leaves alone what already has
+    /// the name `NAME.imd`: another disk, or an earlier session's changes.
     #[test]
     fn a_converted_floppy_never_replaces_another_image() {
         let dir = std::env::temp_dir().join(format!("dunnock-convert-{}", std::process::id()));

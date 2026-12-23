@@ -23,7 +23,7 @@ pub use super::SystemType as RamConfig;
 pub const CYCLE_NS: u64 = 170;
 
 /// Bits of a stored microinstruction kept complemented in the PROMs and
-/// in the control RAM (F1[0], F2[0], LoadL; section 8.3).
+/// in the control RAM (`F1[0]`, `F2[0]`, LoadL; section 8.3).
 pub const STORED_INVERT: u32 = 1 << 19 | 1 << 15 | 1 << 10;
 
 /// Microinstruction memory banks a task can run in.

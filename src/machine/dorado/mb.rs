@@ -23,8 +23,8 @@
 //! s2 = iw1[15] ,, iw2[1:15]     s3 = brkP[0:1] ,, 0 ,, emulator ,, realAddr
 //! ```
 //!
-//! where iw0 = RSTK[1:3],,ALUF,,BSEL,,LC,,ASEL, iw1 = BLOCK,,FF,,JCN[0:6] and
-//! iw2 = RSTK[0],,JCN[7],,brkP,,unused.  A breakpoint is stored, as in .eb
+//! where iw0 = `RSTK[1:3]`,,ALUF,,BSEL,,LC,,ASEL, iw1 = BLOCK,,FF,,`JCN[0:6]` and
+//! iw2 = `RSTK[0]`,,`JCN[7]`,,brkP,,unused.  A breakpoint is stored, as in .eb
 //! files, as bad parity in both halves.
 
 use super::eb::{ImWord, Item};

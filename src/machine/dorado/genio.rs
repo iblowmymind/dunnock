@@ -3,9 +3,9 @@
 //!
 //! GenIn (EventCntA) is read with B_EventCntA' (FF 171) and GenOut
 //! (EventCntB) with B_EventCntB' (FF 174); GenOut_B (FF 131) writes GenOut.
-//! InsSetOrEvent_B (FF 130) with B[0] = 0 sets the counters up: B[4] and
-//! B[5] enable counting A and B, B[8:10] and B[12:14] choose their events,
-//! and B[15] counts in every task (1) or only the emulator and fault tasks
+//! InsSetOrEvent_B (FF 130) with `B[0]` = 0 sets the counters up: `B[4]` and
+//! `B[5]` enable counting A and B, `B[8:10]` and `B[12:14]` choose their events,
+//! and `B[15]` counts in every task (1) or only the emulator and fault tasks
 //! (0).  The counters are never reset; they wrap.
 //!
 //! Nothing is wired to the backpanel, so GenIn reads 0 as general input and
@@ -64,7 +64,7 @@ pub struct GenIo {
 }
 
 impl GenIo {
-    /// InsSetOrEvent_B with B[0] = 0.
+    /// InsSetOrEvent_B with `B[0]` = 0.
     pub fn set_events(&mut self, b: u16) {
         self.count_a = (b & 0x0800 != 0).then(|| Event::from_code(b >> 5));
         self.count_b = (b & 0x0400 != 0).then(|| Event::from_code(b >> 1));

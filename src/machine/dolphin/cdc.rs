@@ -2,7 +2,7 @@
 //! bits a pixel through a sixteen-entry colour map.
 //!
 //! No manual survives, so this follows the microcode that drives it,
-//! CDCTask.Mc (Ed Fiala, June 1982, in [Cyan]<D0Source>AMesaSources.Dm),
+//! CDCTask.Mc (Ed Fiala, June 1982, in `[Cyan]<D0Source>AMesaSources.Dm`),
 //! and Cedar's ColorDisplayD0.mesa and ColorDisplayHeadD0.mesa (1985):
 //!
 //! * Register 0 reads the ID (high byte 257B, Initialize.Mc's DTab) with

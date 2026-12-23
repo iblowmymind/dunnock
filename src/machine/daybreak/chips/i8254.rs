@@ -422,7 +422,7 @@ mod tests {
         assert!(p.output(1));
     }
 
-    /// Mode 2 OUT used to read low all the time, and BCD was ignored.
+    /// In BCD a count of 0 is 10000.
     #[test]
     fn a_bcd_count_loads_and_reads_back_in_decimal() {
         let mut p = I8254::new();

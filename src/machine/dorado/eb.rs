@@ -8,17 +8,17 @@
 //! word 2: word0      word 3: word1
 //! ```
 //!
-//! IM: word0 = RSTK[1:3],,ALUF,,BSEL,,LC,,ASEL; word1 = FF,,JCN;
-//!     extraIM = LHparityBad,,RSTK[0],,RHparityBad,,BLOCK.
-//! IFUM: addr[6:7] = instruction set, addr[8:15] = opcode;
-//!     word0 = PackedA,,IFaddr'[0:9]; word1 = the right half.
+//! IM: word0 = `RSTK[1:3]`,,ALUF,,BSEL,,LC,,ASEL; word1 = FF,,JCN;
+//!     extraIM = LHparityBad,,`RSTK[0]`,,RHparityBad,,BLOCK.
+//! IFUM: `addr[6:7]` = instruction set, `addr[8:15]` = opcode;
+//!     word0 = PackedA,,`IFaddr'[0:9]`; word1 = the right half.
 //! RM: word0 is the value.  End: word0 = checksum, word1 = start address.
 //! All item words sum to 0 mod 2^16.
 
 /// One microinstruction, as stored in IM (34 bits plus two parity flags).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ImWord {
-    /// RSTK[0:3],,ALUF,,BSEL,,LC,,ASEL (17 bits, the left half).
+    /// `RSTK[0:3]`,,ALUF,,BSEL,,LC,,ASEL (17 bits, the left half).
     pub left: u32,
     /// BLOCK,,FF,,JCN (17 bits, the right half).
     pub right: u32,

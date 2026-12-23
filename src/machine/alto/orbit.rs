@@ -1005,8 +1005,7 @@ mod tests {
         assert_eq!(o.job.take().len(), 1);
     }
 
-    /// Orbit used to rasterise every band and drop it: no Spruce page
-    /// ever reached the host.
+    /// The bands Orbit rasterises for Spruce reach the host as a page.
     #[test]
     fn a_dover_sheets_scan_lines_become_a_printed_page() {
         let mut o = make_orbit();

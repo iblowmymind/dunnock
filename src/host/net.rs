@@ -220,8 +220,8 @@ mod tests {
         panic!("no frame");
     }
 
-    /// A hub that was not up yet, or went away, used to leave the machine
-    /// without a network until it was reset.
+    /// A hub that is not up yet, or goes away, must not leave the machine
+    /// without a network until it is reset.
     #[test]
     fn a_nethub_link_connects_late_and_again_after_the_hub_restarts() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

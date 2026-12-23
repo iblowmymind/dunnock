@@ -1,13 +1,13 @@
 //! Machine configuration.
 //!
 //! A configuration is loaded from a file at start-up (`-config FILE`, or the
-//! default `dunnock.cfg`), can be changed from the configuration dialog or
-//! overridden on the command line, and is written back when the dialog is
-//! closed with OK.  The file is a small sectioned `key = value` text format:
+//! default `dunnock.cfg`), can be changed in the Settings window or
+//! overridden on the command line, and is written back when Settings applies
+//! a change.  The file is a small sectioned `key = value` text format:
 //!
 //! ```text
 //! # Dunnock configuration
-//! [system]
+//! [machine]
 //! type = 8010
 //! memory = 768
 //! host_id = 00:00:aa:01:23:45
@@ -270,7 +270,7 @@ pub struct Config {
     pub boot_rom: Option<PathBuf>,
 
     /// Settings of machines without a typed section of their own, as text
-    /// keyed `section.key` (the [dorado], [dolphin], [alto] and [localnet] sections); the
+    /// keyed `section.key` (the `[dorado]`, `[dolphin]`, `[alto]` and `[localnet]` sections); the
     /// machine modules parse them.
     pub options: std::collections::BTreeMap<String, String>,
 
@@ -521,7 +521,7 @@ impl Config {
             ("dolphin", "import_alto") => {
                 self.options.insert("dolphin.import_alto".into(), parse_bool(v).ok_or_else(bad)?.to_string());
             }
-            // Discard the obsolete mirror root when loading an older profile.
+            // Older profiles have a mirror root, which nothing uses.
             ("localnet", "archive_dir") => {}
             ("localnet", "time_offset") => {
                 ClockOffset::parse(v).ok_or_else(bad)?;

@@ -859,8 +859,7 @@ mod tests {
         assert_eq!(r16(&mut m, scb) & 0xF000, 0xE000);
     }
 
-    /// The RESET bit used to be ignored, so the chip never re-read its
-    /// configuration pointers.
+    /// The RESET bit has the chip read its configuration pointers again.
     #[test]
     fn an_scb_reset_waits_for_the_next_ca_to_reinitialise() {
         let (mut c, mut m, _) = setup();

@@ -3,10 +3,10 @@
 //! controller on the DispM board (AHT = task 4, AWT = task 11 octal), with
 //! the 7-wire terminal back channel (keyboard, mouse, boot button).
 //!
-//! Sources (S = /tmp/claude-0/s/972004144638/scratchpad/; HM = the Bravo
-//! source S/conv/DoradoManual.dm!7_/d1display.bravo, "Display Controller"
-//! chapter, paragraph lines as printed by `tr '\r' '\n'`; OCR copy
-//! S/txt/Dorado_Hardware_Manual_Sep1981.txt 5705-6481; A = S/norm/AemuSources.dm!82_/):
+//! Sources, from the PARC archive: HM = the Dorado Hardware Manual (September
+//! 1981), chapter "Display Controller", by paragraph of its Bravo source
+//! `d1display.bravo` in DoradoManual.dm!7 (`tr '\r' '\n'` makes them lines);
+//! A/ = AemuSources.dm!82, with line numbers:
 //!
 //! * Register addresses 360-377 (DispY 370-377, DispM 360-367): A/DisplayDefs.mc 135-156.
 //! * NLCB output = address in bits 0:3, data in 4:15; NLCB word assignments
@@ -37,10 +37,10 @@
 //!   A/DisplayDefs.mc 296-318 and A/DisplayAux.mc 92-99.
 //! * MiniMixer: output word = address << 8 | data; address bits (MSB first)
 //!   Cursor, AItem.0, AItem.1, AItem.2 OR Polarity, AItem.3, BItem.0, AOn,
-//!   BOn; MiniMixer[0] (data bit 10) drives the 7-wire video, 1 = white
+//!   BOn; `MiniMixer[0]` (data bit 10) drives the 7-wire video, 1 = white
 //!   (A/DisplayMain.mc 592-629; HM 51, 87).
 //! * Statics: DHTShutUp 1, DWTShutUp 2, IOReset sets both; muffler address
-//!   in bits 1:7, latched when Statics is written, read in Status[15]
+//!   in bits 1:7, latched when Statics is written, read in `Status[15]`
 //!   (A/DisplayDefs.mc 163-165; A/DisplayAux.mc 28-40; HM 146-162, 174).
 //!   Muffler 106 = MonitorType (1 = LF monitor).
 //! * Status (370) bit 0 = 7-wire back-channel data, bit 15 = muffler bit;
@@ -311,7 +311,7 @@ impl Mixing {
 
 /// The DispM colour maps.
 struct ColourMaps {
-    /// Mixer halves: [2a] = red 4:7,,blue; [2a + 1] = green,,red 0:3.
+    /// Mixer halves: `[2a]` = red 4:7,,blue; `[2a + 1]` = green,,red 0:3.
     mixer: Vec<u16>,
     bmap: [u8; 256],
     cmap: [u8; 256],

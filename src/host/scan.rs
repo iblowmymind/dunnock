@@ -265,8 +265,8 @@ mod tests {
         assert!(s.black(0, 0) && !s.black(1, 0));
     }
 
-    /// A header claiming an enormous image had the loader ask for all the
-    /// memory there is (a panic, in the window, with machines running).
+    /// A header claiming an enormous image must not have the loader ask for
+    /// all the memory there is: that is a panic, with machines running.
     #[test]
     fn damaged_images_are_refused() {
         let mut bmp = vec![0u8; 54];

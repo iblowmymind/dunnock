@@ -3,7 +3,7 @@
 //! Real storage is up to 1M words in eight 128K regions, one per backplane
 //! slot.  A storage card holds 64K, 96K or 128K words: each region is four
 //! 32K blocks, and a 96K card leaves block 3 as a hole (5.9).  The 16K-entry
-//! map translates virtual pages (VA[2:15]) to a 12-bit real page plus the
+//! map translates virtual pages (`VA[2:15]`) to a 12-bit real page plus the
 //! flags LogSE, WP, Dirty and Ref (5.4).
 
 /// A map entry: flags in bits 0-3 (LogSE, WP, Dirty, Ref), real page in
@@ -32,7 +32,7 @@ impl MapEntry {
 
 pub struct Storage {
     words: Vec<u16>,
-    /// Present 32K blocks, indexed by real address bits [0:4].
+    /// Present 32K blocks, indexed by real address bits `[0:4]`.
     present: [bool; 32],
     pub map: Vec<MapEntry>,
 }

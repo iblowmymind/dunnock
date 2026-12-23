@@ -108,8 +108,8 @@ fn a_6085_boots_the_network_executive_from_drongo() {
     let seen = netboot(Model::Daybreak, 120);
     // With no boot server the 6085 stops at 329 asking for its microcode
     // ([0, 256, 329]); a stalled boot file stops at 201.  Booting goes
-    // through many more codes (11 to several hundred, seen with drongo
-    // 32c575d and 0f4e313, both ending at the Executive's menu).
+    // through many more codes (11 to several hundred were seen, all
+    // ending at the Executive's menu).
     assert!(seen.len() >= 10 && !seen.ends_with(&[329]) && !seen.ends_with(&[201]), "stalled: {seen:?}");
 }
 
@@ -119,7 +119,7 @@ fn an_8010_boots_the_network_executive_from_drongo() {
     let seen = netboot(Model::Dandelion, 400);
     // 928 is the germ fetching the boot file over SPP; once the Network
     // Executive's menu is up, the machine cycles through 920 waiting for
-    // a key (seen with drongo 65f2106; a stalled fetch never shows 920).
+    // a key; a stalled fetch never shows 920.
     let germ = seen.iter().position(|&mp| mp == 928).expect("germ never ran");
     assert!(seen[germ..].contains(&920), "stalled loading the boot file: {seen:?}");
 }

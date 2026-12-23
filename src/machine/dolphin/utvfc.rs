@@ -76,7 +76,7 @@ pub struct Utvfc {
     aar: u8,
     /// Inactive address register (word address of the buffer being loaded).
     iar: u8,
-    /// Buffer start, in nibbles (4 * Start[0:5]).
+    /// Buffer start, in nibbles (4 * `Start[0:5]`).
     start: u8,
     force_aar: bool,
     force_iar: bool,

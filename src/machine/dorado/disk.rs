@@ -1,10 +1,10 @@
 //! Dorado disk controller (task DSK = 14) with up to four Century Data
 //! Trident drives (T-80: 815 cylinders x 5 heads; T-300: 815 x 19).
 //!
-//! Sources (all paths under the scratchpad; HM = Dorado Hardware Manual,
-//! Bravo source `conv/DoradoManual.dm!7_/d1disk.bravo`, OCR lines 4850-5701
-//! of `txt/Dorado_Hardware_Manual_Sep1981.txt`; A/ = `norm/AemuSources.dm!82_/`,
-//! M/ = `norm/DMesaSources.dm!85_/`, T/ = `norm/TriDiskSources.dm!8_/`):
+//! Sources, from the PARC archive: HM = the Dorado Hardware Manual (September
+//! 1981), chapter "Disk Controller", whose Bravo source is `d1disk.bravo` in
+//! DoradoManual.dm!7; A/ = AemuSources.dm!82, M/ = DMesaSources.dm!85,
+//! T/ = TriDiskSources.dm!8, with line numbers:
 //!
 //! * Registers (slow I/O, TIOA 10-14): DiskControl 10, DiskMuff 11,
 //!   DiskData 12, DiskRam 13, DiskTag 14 (HM "TIOA assignments";
@@ -21,10 +21,10 @@
 //!   Wakeups are only delivered while EnableRun (HM muffler 010).
 //! * Sequence PROMs (HM tables "Write/Read Sequence PROM"): the word-clock
 //!   schedule of a transfer is taken from them exactly: first block
-//!   1 + (RAM[13]+1) + 1 + (RAM[8]+1) clocks, then the sync word, data
-//!   RAM[b]+1 words, then 5 clocks of ECC/postamble/advance; later blocks
-//!   start with 1 + (RAM[9]+1) clocks. This gives the HM's 38/14 words
-//!   lost per block. A read delivers to the FIFO the data words, RAM[13]+1
+//!   1 + (`RAM[13]`+1) + 1 + (`RAM[8]`+1) clocks, then the sync word, data
+//!   `RAM[b]`+1 words, then 5 clocks of ECC/postamble/advance; later blocks
+//!   start with 1 + (`RAM[9]`+1) clocks. This gives the HM's 38/14 words
+//!   lost per block. A read delivers to the FIFO the data words, `RAM[13]`+1
 //!   "garbage" words (the ECC read from the disk) and two ECC remainder
 //!   words (A/DiskSubrs.mc 238-287: "data, 2 garbage words, 2 ECC words").
 //!   The emulated disk never has errors, so all four trailing words are 0
@@ -42,7 +42,7 @@
 //!   gives a sector pulse every N+1 subsector pulses (HM "Sector Layout
 //!   Considerations"); the index pulse counts as a subsector pulse only when
 //!   the jumper is integral, so it causes a SectorTW only when N+1 divides
-//!   the pulses evenly (A/DiskSubrs.mc 197-201). N = Tag[6:9] (Tag[4:5]
+//!   the pulses evenly (A/DiskSubrs.mc 197-201). N = `Tag[6:9]` (`Tag[4:5]`
 //!   unimplemented, HM "Tag Register").
 //! * Physical sector numbering (this emulator's image layout): the sector
 //!   started by the k-th sector pulse after index is sector k-1. The
@@ -56,19 +56,19 @@
 //!   133-143). BlockTilIndex suppresses SectorTW/IndexTW until the drive is
 //!   ready and an index arrives, and is cleared by that index (HM "Control
 //!   Register").
-//! * Tag register (HM "Tag Register"; A/DiskDefs.mc 131-160): Tag[0] drive
-//!   tag: the drive-select register loads on the 1->0 transition of Tag[0]
-//!   (A/DiskSubrs.mc 306-309); Tag[10] (40) loads the subsector count of the
+//! * Tag register (HM "Tag Register"; A/DiskDefs.mc 131-160): `Tag[0]` drive
+//!   tag: the drive-select register loads on the 1->0 transition of `Tag[0]`
+//!   (A/DiskSubrs.mc 306-309); `Tag[10]` (40) loads the subsector count of the
 //!   drive selected before this tag (taken at the 0->1 transition here).
-//!   Following the microcode (A/DiskDefs.mc 139-141) Tag[11] (20) is the
-//!   select line and Tag[12:15] the drive address. OPEN: the HM describes
-//!   Tag[11:15] as a 5-bit drive number (37 = none); addresses 4-17 select
+//!   Following the microcode (A/DiskDefs.mc 139-141) `Tag[11]` (20) is the
+//!   select line and `Tag[12:15]` the drive address. OPEN: the HM describes
+//!   `Tag[11:15]` as a 5-bit drive number (37 = none); addresses 4-17 select
 //!   nothing here. Head, cylinder and control tags raise TagTW 1.6 us after
 //!   the Output; the drive tag does not (HM). TagTW is also raised at the end
 //!   of the last block of a transfer (HM muffler 003).
 //! * Drive behaviour: cylinder tag seeks with NotReady raised until done
-//!   (HM Tag[2]); illegal cylinder or a cylinder/head tag while not ready
-//!   gives DevCheck; head >= heads gives HeadOvfl (HM Tag[1], muffler 021),
+//!   (HM `Tag[2]`); illegal cylinder or a cylinder/head tag while not ready
+//!   gives DevCheck; head >= heads gives HeadOvfl (HM `Tag[1]`, muffler 021),
 //!   which AEmu uses to tell a T-80 from a T-300 by probing head 5
 //!   (A/AltoDiabloDisk.mc 88-98). Control tag: DeviceCheckReset (10) clears
 //!   latched drive errors, ReZero (2) goes to cylinder 0 head 0, ResetHAR
@@ -81,15 +81,15 @@
 //!   finished writing the block (HM mufflers 004, 005; A/AltoDiabloDisk.mc
 //!   384-419). The processor does not tell devices about TIOA changes, so
 //!   "TIOA = DiskData" is modelled as: from the first Output to DiskData of
-//!   a write block until the task has output its sync word and RAM[b]+1 data
+//!   a write block until the task has output its sync word and `RAM[b]`+1 data
 //!   words (the microcode switches TIOA to DiskControl right after). The
 //!   final "write done" WrFifoTW is dropped by the task's next I/O to the
-//!   disk (the disk drops wakeups on TIOA match, spec 1.3). Wakeup lines
+//!   disk (the disk drops wakeups on TIOA match). Wakeup lines
 //!   are levels and drop at once on the Input/Output (the microcode blocks
 //!   no earlier than the HM's 3rd/5th cycle, so this is equivalent).
 //! * DiskMuff output: B2 clear CompareErr, B3 set ReadDataErr, B4/B5/B6
 //!   clear IndexTW/SectorTW/TagTW, B7 clear controller errors, B8:15 muffler
-//!   address; Input returns the muffler in IOB[15] (HM "Muffler Input").
+//!   address; Input returns the muffler in `IOB[15]` (HM "Muffler Input").
 //!   Mufflers 000-117 per the HM table; group words read MSB first
 //!   (A/DiskSubrs.mc 36-50). WriteErr (036) = OR of 020-035, ReadErr (037)
 //!   = OR of 020-031 and 034-035 (HM). GUESS: NotOnLine and NotReady read 1

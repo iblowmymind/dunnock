@@ -297,7 +297,7 @@ pub struct Dolphin {
     pub tms: tms1000::Tms1000,
 }
 
-/// The settings of the [dolphin] configuration section.
+/// The settings of the `[dolphin]` configuration section.
 pub struct Settings {
     /// Storage boards (1..8: memory boards go in backplane slots 5-12, and
     /// "the Dolphin can be configured with a maximum of eight memory

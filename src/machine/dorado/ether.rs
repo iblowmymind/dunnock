@@ -4,9 +4,9 @@
 //! Drongo's Pup services and 3 Mb boot server, as the Dolphin's does,
 //! through the `Ether3Node` trait.
 //!
-//! Sources (HM = `txt/Dorado_Hardware_Manual_Sep1981.txt`, line numbers of
-//! the OCR; A/ = `norm/AemuSources.dm!82_/`, M/ = `norm/DMesaSources.dm!85_/`,
-//! B/ = `norm/BootstrapSources.dm!11_/`):
+//! Sources: HM = the Dorado Hardware Manual (September 1981), by line of the
+//! OCR text of its scan; from the PARC archive A/ = AemuSources.dm!82,
+//! M/ = DMesaSources.dm!85, B/ = BootstrapSources.dm!11, with line numbers:
 //!
 //! - Wakeups are removed when Next names the task and are not requested
 //!   again until the task has blocked (HM 6576-6583). EIT wakes when an

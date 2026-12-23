@@ -21,9 +21,9 @@
 //!
 //! Every frame on the simulated wire reaches the receiver while it is
 //! listening, with one extra word for the CRC; the microcode filters by
-//! destination as on the real machine.  The other end of the wire is the
-//! built-in Pup host (boot server and FTP server) of the shared local
-//! network services, when the machine's Ethernet is set to them; a host
+//! destination as on the real machine.  The other end of the wire is
+//! Drongo's Pup services (boot server, FTP server and the rest), when the
+//! machine's Ethernet is set to Local network services; a host
 //! Ethernet adapter, carrying the 3 Mb packets as ContrAlto does
 //! (`crate::host::net::ether3`), when it is set to one; otherwise the wire is
 //! silent.

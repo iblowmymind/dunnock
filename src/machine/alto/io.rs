@@ -357,7 +357,7 @@ mod tests {
     }
 
     /// The Alto's EIA line, its UTILOUT printer and its disks' speed cap
-    /// waited for a reset; a running Alto now takes them at once.
+    /// need no reset.
     #[test]
     fn a_running_alto_takes_its_eia_line_printer_and_disk_speed_at_once() {
         let old = Config::default();
@@ -426,8 +426,8 @@ mod tests {
         assert_eq!(d.eia.decoded_for_test((100 + bit * 11) * CYCLE_NS), b"U");
     }
 
-    /// The gateway's extra Ethernet boards used to be missing: their tasks
-    /// never woke and SIO's extra command bits went nowhere.
+    /// The gateway's extra Ethernet boards wake tasks of their own, on SIO's
+    /// extra command bits.
     #[test]
     fn extra_ethernet_boards_answer_their_own_sio_bits_on_tasks_2_and_3() {
         let mut cfg = Config::default();

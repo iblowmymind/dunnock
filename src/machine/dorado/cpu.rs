@@ -1037,7 +1037,7 @@ impl Cpu {
         (next & 0o7777, block && t != 0)
     }
 
-    /// The muffler bit at the current DMux address (read on Pd[0] by
+    /// The muffler bit at the current DMux address (read on `Pd[0]` by
     /// Pd←ALUFMEM). Devices own their DMux ranges (e.g. disk mufflers
     /// 2000..2177); the processor configuration bits modelled here are
     /// MapIs64K (1511) true, MapIs256K (1512) false.
@@ -1088,7 +1088,7 @@ mod tests {
         assert_eq!(cpu.decoded[0].refkind, Some(Ref::DummyRef));
     }
 
-    /// EventCntA'/B' used to read all ones whatever was counted.
+    /// EventCntA' and EventCntB' read as the complement of what was counted.
     #[test]
     fn the_event_counters_read_back_inverted_after_counting_cycles() {
         let mut cpu = Cpu::new(1 << 18);

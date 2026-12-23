@@ -28,7 +28,7 @@
 //! [`I80186::step`] executes one instruction (or takes one interrupt, or runs
 //! a slice of a `REP` string instruction) and returns the CPU clocks it took,
 //! using 80186 data sheet timings plus a simple model of the prefetch queue
-//! (see [`I80186::prefetch_penalty`]; no wait states).  **`step` advances the PCB timers itself** by the
+//! (see `I80186::prefetch_penalty`; no wait states).  **`step` advances the PCB timers itself** by the
 //! returned clocks, and runs unsynchronized / timer-requested DMA cycles, so
 //! the caller only has to advance its own devices.  When the CPU is halted
 //! `step` returns [`HALT_CLOCKS`] per call.
@@ -45,15 +45,15 @@
 //!
 //! * **iRMX mode** (relocation register bit 14, as programmed by the 6085
 //!   firmware): the CPU asks the machine through
-//!   [`Bus186::intr_line`](super::Bus186::intr_line) whether the external
+//!   [`Bus186::intr_line`] whether the external
 //!   8259A master's INTR is asserted, and gets the vector from
-//!   [`Bus186::int_ack`](super::Bus186::int_ack).  The machine resolves its
+//!   [`Bus186::int_ack`].  The machine resolves its
 //!   8259 cascade; when the master's winning input is the one wired to the
 //!   80186's internal controller it calls [`Pcb186::slave_acknowledge`] (and
 //!   feeds that input from [`Pcb186::slave_int_pending`]).
 //! * **master mode**: the internal controller arbitrates timers, DMA and the
 //!   INT0-INT3 pins ([`I80186::set_int_pin`]); INT0/INT1 in cascade mode get
-//!   their vector from [`Bus186::cascade_ack`](super::Bus186::cascade_ack).
+//!   their vector from [`Bus186::cascade_ack`].
 //!
 //! Single-step (TF) traps after the instruction that started with TF set.
 

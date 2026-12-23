@@ -85,8 +85,7 @@ impl ConsoleWindow {
 mod tests {
     use super::*;
 
-    /// The window sent every key as if the guest had asked for nothing:
-    /// arrow keys in cursor mode whatever mode the guest had set.
+    /// What an arrow key sends depends on the cursor key mode the guest set.
     #[test]
     fn keys_follow_the_modes_the_guest_set() {
         let mut window = ConsoleWindow::new("port", Arc::new(ConsolePipe::default()));

@@ -9,8 +9,7 @@
 //!
 //! Records from Mesa are commands (first byte), the PC answers with records
 //! whose first byte says what they are, and every command ends with the
-//! one-byte record 00.  Integers are little-endian.  See the module tests
-//! and spec/streams.md for the protocol.
+//! one-byte record 00.  Integers are little-endian.
 
 use super::streams::{Get, PcIo, END_OF_STREAM, END_RECORD};
 use std::collections::BTreeMap;

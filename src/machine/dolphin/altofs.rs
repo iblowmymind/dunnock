@@ -151,7 +151,7 @@ impl AltoPack {
         Ok(())
     }
 
-    /// Write the data pages of a file whose leader is pages[0], setting
+    /// Write the data pages of a file whose leader is `pages[0]`, setting
     /// every label.
     fn write_chain(&mut self, fp: &Fp, pages: &[usize], bytes: &[u8]) {
         for (n, &v) in pages.iter().enumerate() {

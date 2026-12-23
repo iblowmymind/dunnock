@@ -577,8 +577,8 @@ fn refocus_id(viewport: egui::ViewportId) -> egui::Id {
 
 /// Queue an Edit command for `viewport`'s next frame. Paste reads the
 /// clipboard here: eframe answers `RequestPaste` only in the root viewport,
-/// so in Settings, a machine's window or a console it did nothing (and on
-/// macOS, where ⌘V is the native menu's, the key did nothing either).
+/// so it would do nothing in Settings, a machine's window or a console (nor
+/// would the key on macOS, where ⌘V is the native menu's).
 fn queue_edit(ctx: &egui::Context, viewport: egui::ViewportId, item: &EditItem) {
     let event = item.event().or_else(|| clipboard_text().map(|text| egui::Event::Paste(text.replace("\r\n", "\n"))));
     match event {
@@ -981,9 +981,8 @@ mod tests {
         assert!(new.modifiers.command && new.modifiers.shift && new.logical_key == egui::Key::N);
     }
 
-    /// Paste did nothing in Settings, a machine's window or a console:
-    /// it asked eframe for the clipboard, which eframe reads only for the
-    /// first window. The text now goes to the window it was meant for.
+    /// eframe reads the clipboard only for the first window; the text must
+    /// reach Settings, a machine's window or a console too.
     #[test]
     fn paste_reaches_a_window_other_than_the_first() {
         let ctx = egui::Context::default();
@@ -995,8 +994,7 @@ mod tests {
         assert_eq!(queued, vec![egui::Event::Paste("listen:2300\n".into())]);
     }
 
-    /// View > Serial Consoles opened every console at once, with no key:
-    /// now each console has its own row and ⌘/Ctrl+number, in a section
+    /// Each console has its own row and ⌘/Ctrl+number in View, in a section
     /// of its own directly above Status Bar.
     #[test]
     fn each_serial_console_has_its_own_view_item_and_key_above_the_status_bar() {

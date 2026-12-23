@@ -148,10 +148,9 @@ mod tests {
         o.read(0x9b, false) & 0x0e
     }
 
-    /// The 8010 transmits on channel B: what it wrote to port 99 used to
-    /// stay in the SIO, and after the first character the transmitter
-    /// never finished (nothing advanced its clock), so the interrupt that
-    /// sends the next one never came.
+    /// The 8010 transmits on channel B (port 99).  The transmitter's clock
+    /// must run for a character to finish, or the interrupt that sends the
+    /// next one never comes.
     #[test]
     fn what_the_8010_transmits_reaches_the_host_one_character_at_a_time() {
         let path = std::env::temp_dir().join(format!("dunnock-rs232-{}.txt", std::process::id()));
@@ -191,8 +190,8 @@ mod tests {
         assert_eq!(o.read(0x9c, false) & DATA_SET_READY, DATA_SET_READY);
     }
 
-    /// The dialler used to be absent (power indication off), so the
-    /// Pilot dialler gave up with "dialer not present".
+    /// The dialler shows its power indication; without it the Pilot dialler
+    /// gives up with "dialer not present".
     #[test]
     fn a_number_dialled_on_rs366_shows_on_the_console_and_the_call_goes_through() {
         let mut o = Rs232Option::new(Link::open("console").unwrap());

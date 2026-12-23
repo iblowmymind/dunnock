@@ -15,7 +15,7 @@
 //!   (outside a READ) until the next start bit, and READY survives CS going
 //!   low, because EEPProcs.asm polls it across CS transitions with no
 //!   timeout.
-//! * Image byte order: word n = byte[2n] | byte[2n+1] << 8 (even byte is the
+//! * Image byte order: word n = `byte[2n]` | `byte[2n+1]` << 8 (even byte is the
 //!   LOW half), verified against a real machine's diagnostics.
 
 /// Input-port bit carrying DO / READY.

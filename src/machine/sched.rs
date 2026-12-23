@@ -145,8 +145,8 @@ mod tests {
         assert!(s.is_empty());
     }
 
-    /// The 8010 Ethernet cancels one handle again and again; each repeat
-    /// used to stay behind as a cancellation nothing would ever match.
+    /// The 8010 Ethernet cancels one handle again and again; a repeat must
+    /// not stay behind as a cancellation nothing will ever match.
     #[test]
     fn cancelling_twice_or_after_firing_leaves_nothing_behind() {
         let mut s: Scheduler<u32> = Scheduler::new();

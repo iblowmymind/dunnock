@@ -543,8 +543,7 @@ mod tests {
         assert!(u.rx_ready());
     }
 
-    /// A break used to pass unseen: framing errors and break detect never
-    /// showed in the status.
+    /// A break shows in the status, as a framing error and break detect.
     #[test]
     fn a_looped_back_break_shows_a_framing_error_and_break_detect_until_error_reset() {
         let mut u = programmed();

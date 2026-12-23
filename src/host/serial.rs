@@ -350,8 +350,8 @@ mod tests {
         assert_eq!(l.receive(8), b"b");
     }
 
-    /// A peer that stops reading used to be disconnected at the first
-    /// write its socket would not take whole.
+    /// A peer that stops reading is not disconnected at the first write its
+    /// socket will not take whole.
     #[test]
     fn a_slow_peer_keeps_its_connection_and_gets_everything() {
         let mut l = Link::open("listen:0").unwrap();

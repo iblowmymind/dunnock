@@ -230,8 +230,8 @@ pub fn temp_pdf(job: &Job) -> std::io::Result<PathBuf> {
 mod tests {
     use super::*;
 
-    /// Resuming a machine paused in the middle of a job used to end the
-    /// job at once: the pause counted as the host going quiet.
+    /// Resuming a machine paused in the middle of a job must not end the
+    /// job: the pause doesn't count as the host going quiet.
     #[test]
     fn a_pause_is_not_the_host_going_quiet() {
         use std::time::Duration;
@@ -251,7 +251,7 @@ mod tests {
     }
 
     /// A job queued for a print dialog that will never come (the window
-    /// is closing) used to be dropped.
+    /// is closing) is not dropped.
     #[test]
     fn jobs_waiting_when_the_window_closes_are_saved() {
         let dir = std::env::temp_dir().join(format!("dunnock-print-{}", std::process::id()));

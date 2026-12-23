@@ -11,7 +11,7 @@
 
 pub const MISS_CYCLES: u64 = 28;
 
-/// Map size: 64K entries of 256-word pages (VA[8:23]).
+/// Map size: 64K entries of 256-word pages (`VA[8:23]`).
 pub const MAP_ENTRIES: usize = 1 << 16;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -114,7 +114,7 @@ pub struct Memory {
     /// Number of faults minus one; 7 = none.
     pub nfaults: u8,
     pub first_fault_srn: u8,
-    /// Pipe5[8:15] of the last reference: flags of row/column touched.
+    /// `Pipe5[8:15]` of the last reference: flags of row/column touched.
     last_row: usize,
     last_col: usize,
     /// Address section busy until this cycle.
@@ -592,7 +592,7 @@ impl Memory {
         !w
     }
 
-    /// CFlags←A': write the flags of the last-referenced entry from A[8:11] (inverted).
+    /// CFlags←A': write the flags of the last-referenced entry from `A[8:11]` (inverted).
     pub fn cflags(&mut self, a: u16) {
         if self.mcr & MCR_DISCF != 0 {
             return;

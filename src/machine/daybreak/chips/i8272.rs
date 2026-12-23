@@ -1349,8 +1349,8 @@ mod tests {
         (dma.mem, results(f))
     }
 
-    /// Deleted Data commands used to be invalid: a sector marked deleted
-    /// read as ordinary data and could not be written.
+    /// The Deleted Data commands write a sector marked deleted, which does
+    /// not read as ordinary data.
     #[test]
     fn a_deleted_sector_ends_read_data_with_control_mark_or_is_skipped_with_sk() {
         let mut f = I8272::new();
@@ -1390,7 +1390,6 @@ mod tests {
         assert_eq!(res[1], ST1_ND);
     }
 
-    /// Scans used to be invalid commands.
     #[test]
     fn scans_find_the_first_sector_that_satisfies_them() {
         let mut f = I8272::new();

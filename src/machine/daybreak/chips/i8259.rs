@@ -486,7 +486,7 @@ mod tests {
         assert_eq!(p.read(false), 0x00, "back to reading IRR");
     }
 
-    /// Rotation used to be only its EOI half: priority stayed IR0-first.
+    /// Rotation is more than an EOI: it also moves the priorities.
     #[test]
     fn rotation_commands_move_the_lowest_priority_line() {
         let mut p = I8259::new();

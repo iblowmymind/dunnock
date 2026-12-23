@@ -288,7 +288,7 @@ pub struct Rdc {
     /// two minutes): until then the drive shows neither SeekComplete nor
     /// DevSelOK, so Boot falls back to the 3 Mb Ethernet ("The standard
     /// trick for forcing an ether boot is to turn power off and then back
-    /// on", Dolphin Booting and MP Codes).  D0SPINUP=<ms> sets it.
+    /// on", Dolphin Booting and MP Codes).  `D0SPINUP=<ms>` sets it.
     ready_at: u64,
     sel_pulses: u8,
     sector: usize,

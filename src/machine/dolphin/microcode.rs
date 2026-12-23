@@ -2,21 +2,21 @@
 //!
 //! * The boot EPROM pair (CS board 2716s): microinstruction bits 0-15 and
 //!   16-31 in consecutive 16-bit words at EPROM address
-//!   (CSaddr[0:3],,CSaddr[6:11])*2 (D0CSProms.bcpl's comment says [1:3], but
+//!   (`CSaddr[0:3]`,,`CSaddr[6:11]`)*2 (D0CSProms.bcpl's comment says `[1:3]`, but
 //!   its fixCSaddr uses all four page bits), high byte in one chip and low byte in the
 //!   other (D0CSProms.bcpl).  The dumps on bitsavers read the data lines in
 //!   reverse order.
 //! * MicroD ".mb" output (Micro manual appendix; MakeLoaderFile.mesa):
 //!   type-tagged blocks; IM data words are W0, W1, W2, address.
 //! * ".eb" boot files (MakeLoaderFile.mesa): a 256-word header page, then
-//!   3-word records (addr[0:11],,W2[0:3]; W0; W1) ending with address 7777b,
+//!   3-word records (`addr[0:11]`,,`W2[0:3]`; W0; W1) ending with address 7777b,
 //!   whose record holds a checksum and the starting location.  A file may
 //!   hold several such overlays.
 
 use super::cpu::cs_word;
 
 /// The boot ROM as 1024 control-store words, indexed by
-/// CSaddr[0:3],,CSaddr[6:11].
+/// `CSaddr[0:3]`,,`CSaddr[6:11]`.
 pub fn boot_rom_from_eproms(hi: &[u8], lo: &[u8]) -> Vec<u64> {
     let rev = |b: u8| b.reverse_bits();
     let word = |e: usize| -> u16 { ((rev(hi[e]) as u16) << 8) | rev(lo[e]) as u16 };

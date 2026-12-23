@@ -126,10 +126,9 @@ mod layout_tests {
         }).collect()
     }
 
-    /// The 8010's Raven was a checkbox on the System page, away from the
-    /// ports, so it read as a duplicate of Printer = printer. It is now a
-    /// choice in Connectivity > Serial ports, as the LSEP row, that
-    /// leaves them alone.
+    /// The 8010's Raven is a choice in Connectivity > Serial ports, as the
+    /// LSEP row, that leaves the ports alone. Elsewhere it would read as a
+    /// duplicate of Printer = printer.
     #[test]
     fn the_8010_laser_printer_is_a_row_of_the_serial_ports() {
         let ctx = egui::Context::default();
@@ -201,8 +200,8 @@ mod layout_tests {
         }
     }
 
-    /// Apply used to write back the media the form opened with, undoing
-    /// what the machine's window had loaded in the meantime.
+    /// Apply must not write back the media the form opened with, which would
+    /// undo what the machine's window has loaded in the meantime.
     #[test]
     fn an_open_form_keeps_up_with_the_machine_window() {
         let mut old = Config { model: Model::Alto, floppy: Some("a.imd".into()), ..Config::default() };
