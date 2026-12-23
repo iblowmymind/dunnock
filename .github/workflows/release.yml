@@ -44,6 +44,8 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
+          # Cargo reads Drongo's manifest to tell Dunnock's version.
+          submodules: true
       - id: version
         name: Name the release
         env:
