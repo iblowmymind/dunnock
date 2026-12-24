@@ -45,7 +45,7 @@ pub fn run(launch: Launch) {
     let viewport = viewport.with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../../packaging/icon-256.png")).unwrap_or_default());
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     if let Err(e) = eframe::run_native("Dunnock", options, Box::new(move |cc| Ok(Box::new(App::new(cc, launch))))) {
-        eprintln!("dunnock: cannot open a window ({e}); use --headless");
+        crate::host::terminal::tell(&format!("dunnock: cannot open a window ({e}); use --headless"));
         std::process::exit(1);
     }
 }

@@ -59,6 +59,11 @@ give its Internetwork Routing Service a dedicated circuit that answers at
 `dunnock --help` lists them all. With no arguments the manager opens;
 `--machine NAME` or `-config FILE` names a machine, and `-start` starts it.
 
+On Windows a shell does not wait for Dunnock, as for any program with windows
+of its own: start it with `start /wait dunnock ...` in the Command Prompt when
+the next command has to wait. Text goes to the shell's window until Dunnock
+opens a window of its own.
+
 ## Headless runs and automation
 
 `--headless` runs a machine without a window, for `--seconds S` of emulated

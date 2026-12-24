@@ -82,3 +82,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # The platform code (print dialogs, native menus) only compiles here.
       - run: cargo build --locked --release --bin dunnock --jobs 2
+      - name: Dunnock opens no console window and still prints to a terminal
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 5
+        run: scripts/check-windows-program.ps1

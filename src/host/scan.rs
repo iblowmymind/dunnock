@@ -96,13 +96,21 @@ fn threshold(name: String, g: Gray) -> ScanPage {
     ScanPage { name, width: g.width, height: g.height, bits }
 }
 
+/// Windows' process creation flag for a console program without a window.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// The first page of a PDF as a grey image at the scanner's resolution.
 fn rasterize_pdf(path: &Path) -> Result<Gray, String> {
     let dir = std::env::temp_dir().join(format!("dunnock-scan-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let result = (|| {
         let prefix = dir.join("page");
-        let poppler = std::process::Command::new("pdftoppm")
+        let mut poppler = std::process::Command::new("pdftoppm");
+        // Dunnock has no console to share, so Windows would open one for it.
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut poppler, CREATE_NO_WINDOW);
+        let poppler = poppler
             .args(["-r", &DPI.to_string(), "-f", "1", "-l", "1", "-gray", "-singlefile"])
             .arg(path)
             .arg(&prefix)

@@ -9,6 +9,7 @@
 //! * [`serial`]: serial links (TCP, a file, a printer, a console window)
 //! * [`print`](mod@print): printers and the queue of finished jobs
 //! * [`scan`]: the page on a scanner's glass
+//! * [`terminal`]: the terminal Dunnock was started from
 //! * [`clock`]: host time that stops while the machine is paused
 
 pub use drongo::clock;
@@ -17,3 +18,4 @@ pub mod net;
 pub mod print;
 pub mod scan;
 pub mod serial;
+pub mod terminal;

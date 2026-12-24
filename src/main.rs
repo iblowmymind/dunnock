@@ -1,7 +1,12 @@
 //! Dunnock command-line entry point.
 
+// A program with windows of its own: Windows opens no console beside it (see
+// `host::terminal`).  A debug build keeps the console, for panics.
+#![cfg_attr(all(windows, feature = "gui", not(debug_assertions)), windows_subsystem = "windows")]
+
 use dunnock::frontend::console::{self, Command};
 use dunnock::config::{BootDevice, Config, DateTime, NetInterface, TodMode};
+use dunnock::host::terminal;
 use dunnock::input::Key;
 use dunnock::machine::{self, Machine, Model};
 use std::path::PathBuf;
@@ -93,11 +98,13 @@ fn failed(msg: impl std::fmt::Display, status: i32) -> i32 {
 }
 
 fn die(msg: impl std::fmt::Display) -> ! {
-    eprintln!("dunnock: {msg}");
+    terminal::tell(&format!("dunnock: {msg}"));
     std::process::exit(2)
 }
 
 fn main() {
+    #[cfg(feature = "gui")]
+    let joined = terminal::attach();
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     // The configuration comes first (a file, or a machine of the
@@ -404,6 +411,9 @@ fn main() {
                 (None, Some(name)) => dunnock::frontend::window::Launch { start: Some(name), external: None },
                 (None, None) => dunnock::frontend::window::Launch::default(),
             };
+            if let Some(joined) = joined {
+                joined.leave();
+            }
             dunnock::frontend::window::run(launch);
         }
     }
