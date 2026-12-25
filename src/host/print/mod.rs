@@ -8,6 +8,7 @@
 //! is deleted once the dialog is done. Without a system print dialog (Linux,
 //! or a headless run) the PDF is saved on the Desktop instead.
 
+pub mod daisy;
 pub mod diablo;
 pub mod laser4045;
 pub mod pdf;
@@ -109,14 +110,44 @@ pub enum Page {
     Glyphs { glyphs: Vec<Glyph> },
 }
 
-/// One character on a [`Page::Glyphs`] page, in a fixed-pitch face.
+/// The typeface of a [`Glyph`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Face {
+    /// Courier: the character pitch is 0.6 of the size.
+    Fixed,
+    /// Times, for a print wheel with characters of their own widths.
+    Proportional,
+}
+
+impl Face {
+    /// How wide `ch` is, in parts of the size.
+    pub fn width(self, ch: char) -> f32 {
+        /// Times-Roman's metrics from the space to the tilde, in thousandths.
+        const TIMES: [u16; 95] = [
+            250, 333, 408, 500, 500, 833, 778, 180, 333, 333, 500, 564, 250, 333, 250, 278, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 278, 278, 564, 564, 564, 444, //
+            921, 722, 667, 667, 722, 611, 556, 722, 722, 333, 389, 722, 611, 889, 722, 722, 556, 722, 667, 556, 611, 722, 722, 944, 722, 722, 611, 333, 278, 333, 469, 500, //
+            333, 444, 500, 444, 500, 444, 333, 500, 500, 278, 278, 500, 278, 778, 500, 500, 500, 500, 333, 389, 278, 500, 500, 722, 500, 500, 444, 480, 200, 480, 541,
+        ];
+        match self {
+            Face::Fixed => 0.6,
+            Face::Proportional => match ch {
+                ' '..='~' => f32::from(TIMES[ch as usize - 0x20]) / 1000.0,
+                '¼' | '½' => 0.75,
+                _ => 0.5,
+            },
+        }
+    }
+}
+
+/// One character on a [`Page::Glyphs`] page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Glyph {
     /// Left edge and baseline, in points from the sheet's top-left corner.
     pub x: f32,
     pub y: f32,
     pub ch: char,
-    /// Point size (Courier: the character pitch is 0.6 of it).
+    pub face: Face,
+    /// Point size.
     pub size: f32,
     pub bold: bool,
     pub underline: bool,

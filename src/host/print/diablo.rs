@@ -19,7 +19,7 @@
 //! in Courier), ESC w e/d (merge) and the =UDK= surrogate escape; ETX and
 //! ENQ are acknowledged (the 630's ETX/ACK and ENQ/ACK handshakes).
 
-use super::{Glyph, Job, Page, Paper};
+use super::{Face, Glyph, Job, Page, Paper};
 use std::collections::{BTreeSet, VecDeque};
 use std::time::Duration;
 
@@ -151,13 +151,14 @@ impl DiabloPrinter {
                 // Baseline: the line's top plus most of a line of 12-point type.
                 y: PAGE_OFFSET + self.y as f32 * 1.5 + size * 0.8,
                 ch: c,
+                face: Face::Fixed,
                 size,
                 bold: self.bold,
                 underline: self.underline,
             });
         } else if self.underline {
             let size = self.hmi.max(1) as f32;
-            self.glyphs.push(Glyph { x: PAGE_OFFSET + self.x as f32 * 0.6, y: PAGE_OFFSET + self.y as f32 * 1.5 + size * 0.8, ch: ' ', size, bold: false, underline: true });
+            self.glyphs.push(Glyph { x: PAGE_OFFSET + self.x as f32 * 0.6, y: PAGE_OFFSET + self.y as f32 * 1.5 + size * 0.8, ch: ' ', face: Face::Fixed, size, bold: false, underline: true });
         }
         self.advance();
         if let Some(r) = self.right {

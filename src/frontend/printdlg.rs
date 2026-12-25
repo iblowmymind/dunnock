@@ -67,7 +67,7 @@ mod platform {
 
 #[cfg(windows)]
 mod platform {
-    use crate::host::print::{Job, Page, Paper};
+    use crate::host::print::{Face, Job, Page, Paper};
     use std::mem::{size_of, zeroed};
     use windows_sys::Win32::Foundation::*;
     use windows_sys::Win32::Graphics::Gdi::*;
@@ -163,15 +163,19 @@ mod platform {
                     Page::Glyphs { glyphs } => {
                         // Baseline-aligned text, one font per size/weight/underline.
                         SetTextAlign(dc, TA_BASELINE | TA_LEFT);
-                        let face = wide("Courier New");
-                        let mut fonts: Vec<((u32, bool, bool), HFONT)> = Vec::new();
+                        let faces = [wide("Courier New"), wide("Times New Roman")];
+                        let mut fonts: Vec<((u32, bool, bool, Face), HFONT)> = Vec::new();
                         let mut old: HGDIOBJ = std::ptr::null_mut();
                         for g in glyphs {
-                            let key = ((g.size * 100.0) as u32, g.bold, g.underline);
+                            let key = ((g.size * 100.0) as u32, g.bold, g.underline, g.face);
                             let font = match fonts.iter().find(|(k, _)| *k == key) {
                                 Some((_, f)) => *f,
                                 None => {
-                                    let f = CreateFontW(-(g.size * ly / 72.0) as i32, 0, 0, 0, if g.bold { FW_BOLD } else { FW_NORMAL } as i32, 0, g.underline as u32, 0, ANSI_CHARSET as u32, 0, 0, 0, (FIXED_PITCH | FF_MODERN) as u32, face.as_ptr());
+                                    let (name, family) = match g.face {
+                                        Face::Fixed => (&faces[0], FIXED_PITCH | FF_MODERN),
+                                        Face::Proportional => (&faces[1], VARIABLE_PITCH | FF_ROMAN),
+                                    };
+                                    let f = CreateFontW(-(g.size * ly / 72.0) as i32, 0, 0, 0, if g.bold { FW_BOLD } else { FW_NORMAL } as i32, 0, g.underline as u32, 0, ANSI_CHARSET as u32, 0, 0, 0, family as u32, name.as_ptr());
                                     fonts.push((key, f));
                                     f
                                 }

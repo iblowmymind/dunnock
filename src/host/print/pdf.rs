@@ -1,7 +1,7 @@
 //! A small PDF writer for print jobs: raster pages become 1-bit images,
 //! text pages use the standard Courier font (no embedding needed).
 
-use super::{Job, Page};
+use super::{Face, Job, Page};
 
 struct Writer {
     out: Vec<u8>,
@@ -42,6 +42,8 @@ fn pdf_string(s: &str) -> String {
                 o.push(c);
             }
             ' '..='~' => o.push(c),
+            // WinAnsi has these where Latin-1 does.
+            '\u{a1}'..='\u{ff}' => o.push_str(&format!("\\{:03o}", c as u32)),
             _ => o.push('?'),
         }
     }
@@ -62,10 +64,12 @@ pub fn write(job: &Job) -> Vec<u8> {
     w.obj(2, format!("<< /Type /Pages /Kids [{}] /Count {n} >>", kids.join(" ")).as_bytes());
     w.obj(3, b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>");
     let bold_id = page_id(n);
+    let times_id = bold_id + 1;
+    w.obj(times_id, b"<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>");
     w.obj(bold_id, b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold /Encoding /WinAnsiEncoding >>");
     for (i, page) in job.pages.iter().enumerate() {
         let (pid, cid, iid) = (page_id(i), page_id(i) + 1, page_id(i) + 2);
-        let mut resources = format!("/Font << /F1 3 0 R /F2 {bold_id} 0 R >>");
+        let mut resources = format!("/Font << /F1 3 0 R /F2 {bold_id} 0 R /F3 {times_id} 0 R >>");
         let content = match page {
             Page::Raster { width, height, dpi, bits } => {
                 let (sw, sh) = (*width as f32 * 72.0 / dpi, *height as f32 * 72.0 / dpi);
@@ -83,7 +87,11 @@ pub fn write(job: &Job) -> Vec<u8> {
                 let mut s = String::from("BT\n");
                 let mut font = (0u8, 0.0f32);
                 for g in glyphs.iter().filter(|g| g.ch != ' ') {
-                    let f = if g.bold { 2 } else { 1 };
+                    let f = match g.face {
+                        Face::Fixed if g.bold => 2,
+                        Face::Fixed => 1,
+                        Face::Proportional => 3,
+                    };
                     if font != (f, g.size) {
                         s.push_str(&format!("/F{f} {:.2} Tf\n", g.size));
                         font = (f, g.size);
