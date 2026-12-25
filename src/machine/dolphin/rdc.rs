@@ -501,9 +501,12 @@ impl Rdc {
                 // disk emulation (Disk.Mc: "verify, nop, read", "verify,
                 // nop, write", "write, nop, write"), which ran on
                 // production RDCs: the data record follows the header.
+                // It writes a page's header and label in one sector and its
+                // data in the next (HeaderWriteOrCheck, rdcLabelWrite).
                 | ('V', 'N', 'R')
                 | ('V', 'N', 'W')
                 | ('W', 'N', 'W')
+                | ('W', 'W', 'N')
         )
     }
 
@@ -810,5 +813,30 @@ impl Controller for Rdc {
             self.mba,
             self.status()
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Alto's NewOs erases a disk this way. The labels it left were
+    /// the old ones, and it stopped with SysErr 2123.
+    #[test]
+    fn writing_an_alto_pages_header_writes_its_label_too() {
+        let mut rdc = Rdc::new(Some(Sa4000::formatted()));
+        let header = [0, 0o10014];
+        let label = [1, 2, 3, 4, 5, 6, 7, 8];
+        rdc.tick(2 * SECTOR_NS + SECTOR_NS / 2);
+        rdc.output(0, 6, 0);
+        for w in header.into_iter().chain([0, 0]).chain(label) {
+            rdc.output(0, 4, w);
+        }
+        rdc.output(0, 3, ALLOW_WAKE | HDR_WRITE | LBL_WRITE);
+        rdc.tick(4 * SECTOR_NS);
+        assert!(!rdc.attn(0));
+        let disk = rdc.disk.unwrap();
+        let written = disk.sectors.iter().find(|s| s[..2] == header).expect("the header is written");
+        assert_eq!(written[2..10], label);
     }
 }
