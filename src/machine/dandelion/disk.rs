@@ -12,7 +12,7 @@
 //! Image format (compatible with Darkstar disk packs for the SA1000 types):
 //! one byte of drive type (1 = SA1004, 2 = Q2040, 3 = Q2080, 4 = SA4008)
 //! followed by every track of every head of every cylinder (5325 words per
-//! track for the SA1000 types, 8960 for the SA4008), each word stored as 3
+//! track for the SA1000 types, 9000 for the SA4008), each word stored as 3
 //! little-endian bytes: data in the low 16 bits, flags (0x1 = address mark,
 //! 0x2 = CRC) in the top byte.
 //!
@@ -35,11 +35,13 @@ const FLUSH_EVERY: Duration = Duration::from_millis(250);
 pub const WORDS_PER_TRACK: usize = 5325;
 /// Time for one word to pass under the head (27 CP cycles, ~3.6 us).
 pub const DISK_WORD_NS: u64 = 3699;
-/// SA4008: 28 sectors of 320 words at 2964 rpm (SA4000 OEM manual 1.2.1).
+/// SA4008: a turn at 2964 rpm is exactly 18000 bytes, and a sector is a 28th
+/// of that in whole bytes, so 12 words are left behind the last one (SA4000
+/// OEM manual 1.2.1, 4.1.2.6 and 4.1.2.7).
+pub const SA4_WORDS_PER_TRACK: usize = 9000;
 pub const SA4_SECTORS: usize = 28;
-pub const SA4_SECTOR_WORDS: usize = 320;
-pub const SA4_WORDS_PER_TRACK: usize = SA4_SECTORS * SA4_SECTOR_WORDS;
-pub const SA4_WORD_NS: u64 = 2259;
+pub const SA4_SECTOR_WORDS: usize = SA4_WORDS_PER_TRACK / SA4_SECTORS;
+pub const SA4_WORD_NS: u64 = 2249;
 /// An SA4000 word takes barely longer than a round of the CP's clicks (15
 /// cycles), after which the disk task still has to reach the cycle that moves
 /// the word. The controller therefore asks for service a little before it
@@ -574,7 +576,7 @@ impl ShugartController {
         }
     }
 
-    pub fn set_kctl(&mut self, v: u16, wake: &mut u8) {
+    pub fn set_kctl(&mut self, v: u16, now: u64, wake: &mut u8) {
         if self.log && v != self.last_kctl {
             eprintln!(
                 "disk KCtl {v:04x} cyl {} head {} word {} | verify {} crc {} overrun {} sector {} index {}",
@@ -618,14 +620,32 @@ impl ShugartController {
             } else {
                 Transfer::Read
             };
+            // A write's bits run from the command, not from the next word
+            // boundary (Hardware Reference 6.1.3, TransferEnable). In whole
+            // words, the one under the head is the first: a field never lies
+            // later than on the drive, where the next sector leaves no room.
+            if new == Transfer::Write && self.transfer == Transfer::None && self.drive.kind.sa4000() {
+                self.drive.write(0);
+                self.count = 1;
+            }
             self.transfer = new;
         } else {
             self.reset_transfer();
         }
 
+        // The CRC command comes in place of a data word, and as late as one.
+        let late_crc = self.write_crc && matches!(self.late, Late::Write { .. });
+        if late_crc {
+            if let Late::Write { at, .. } = self.take_late(now) {
+                self.drive.write_at(at, FAKE_CRC);
+                self.wphase = Phase::Crc;
+                self.count = 0;
+            }
+        }
+
         if wake_now {
             *wake |= 1 << T_DISK;
-        } else {
+        } else if !late_crc {
             *wake &= !(1 << T_DISK);
         }
     }
@@ -732,7 +752,8 @@ impl ShugartController {
         // Sector marks: the SA4000 drive's own pulse at each sector start,
         // the first together with the index pulse;
         // an SA1000 drive has none, and the header's address mark serves.
-        let sector_mark = if self.drive.kind.sa4000() { self.drive.word_index % SA4_SECTOR_WORDS == 0 } else { self.read_data == HEADER_AM };
+        let word = self.drive.word_index;
+        let sector_mark = if self.drive.kind.sa4000() { word.is_multiple_of(SA4_SECTOR_WORDS) && word < SA4_SECTORS * SA4_SECTOR_WORDS } else { self.read_data == HEADER_AM };
         if sector_mark {
             self.sector_found = true;
             if self.drive.kind.sa4000() && self.request == SR_SECTOR {
@@ -876,7 +897,7 @@ mod boot_diagnostic_tests {
         }
 
         fn kctl(&mut self, v: u16) {
-            self.disk.set_kctl(v, &mut self.wake);
+            self.disk.set_kctl(v, self.sched.now(), &mut self.wake);
         }
 
         fn word(&mut self) {
@@ -964,6 +985,62 @@ mod boot_diagnostic_tests {
         assert!(!b.disk.overrun);
         let written: Vec<u32> = b.disk.drive.tracks.iter().copied().filter(|&w| (1..=8).contains(&(w & 0xffff))).collect();
         assert_eq!(written, [1, 2, 3, 4, 5, AM_FLAG | 6, 7, 8]);
+    }
+
+    #[test]
+    fn a_crc_asked_for_three_cycles_late_still_ends_the_field_on_an_sa4000() {
+        const WRITE: u16 = 0x0433;
+        const WRITE_CRC: u16 = 0x043b;
+        let mut b = Bench::new(DriveType::Sa4008, 0xffff);
+        b.kctl(WRITE);
+        while b.wake == 0 {
+            b.word();
+        }
+        for data in 1..=8 {
+            b.word();
+            b.sched.advance(SERVICE_LEAD_NS);
+            b.disk.set_kodata(data, b.sched.now(), &mut b.wake);
+        }
+        b.word();
+        b.sched.advance(SERVICE_LEAD_NS);
+        b.kctl(WRITE_CRC);
+        assert_ne!(b.wake, 0, "the next word still asks for service");
+        b.word();
+        assert!(!b.disk.overrun);
+        let end = b.disk.drive.tracks.iter().position(|&w| w == 8).unwrap();
+        assert_eq!(b.disk.drive.tracks[end + 1], FAKE_CRC);
+    }
+
+    #[test]
+    fn a_write_starts_in_the_word_under_the_head_on_an_sa4000() {
+        const WRITE: u16 = 0x0433;
+        for after in [0, SA4_WORD_NS / 2, SA4_WORD_NS - 1] {
+            let mut b = Bench::new(DriveType::Sa4008, 0xffff);
+            b.word();
+            b.sched.advance(after);
+            b.kctl(WRITE);
+            assert_eq!(b.wake, 0);
+            b.word();
+            assert_ne!(b.wake, 0, "the first word is asked for one word later, {after} ns into the word");
+        }
+    }
+
+    /// The formatter needs the words between two sectors to reach the next
+    /// sector mark in time; one word fewer and it loses a turn now and then.
+    #[test]
+    fn an_sa4000s_turn_is_18000_bytes_in_28_whole_sectors() {
+        let mut b = Bench::new(DriveType::Sa4008, 0xffff);
+        b.kctl(SELECT);
+        let mut marks = Vec::new();
+        for _ in 0..SA4_WORDS_PER_TRACK {
+            b.word();
+            if b.sector_found() {
+                marks.push(b.disk.drive.word_index);
+                b.disk.clr_kflags(&mut b.wake);
+            }
+        }
+        assert_eq!(SA4_WORDS_PER_TRACK * 2, 18000);
+        assert_eq!(marks, (1..28).chain([0]).map(|s| s * 321).collect::<Vec<_>>());
     }
 
     #[test]

@@ -18,11 +18,13 @@
 //!   bad page table, both labelled with the volume's unique ID (processor ID
 //!   and a sequence number) and type 1; the other pages carry a fixed
 //!   verify pattern, their label's word 5 counting up from EF44 + page.
-
 //!
-//! No formatter for the SA4008 (29 MB) survives, so its packs use the same
-//! fields at each of its 28 sector marks: the header mark 12 words after the
-//! mark, the label and data fields as above.
+//! The same Format on an SA4008 (29 Megabyte Storage Diagnostic Program 8.0)
+//! differs in two ways: each of its 28 sectors starts at the drive's own
+//! sector pulse, with the header's synchronizing word 8 words after it, the
+//! label's 24 and the data's 50 (give or take one, as the processor's cycles
+//! fall); and word 5 of a label counts the pages of the whole pack, or on the last
+//! cylinder, which the diagnostics keep for themselves, its own.
 
 use super::disk::{DriveType, Sa1000Drive, SA4_SECTORS, SA4_SECTOR_WORDS};
 use std::path::Path;
@@ -33,6 +35,8 @@ const FIELD_AM: u32 = 0x1a143;
 const SYNC: u32 = 0x1ffff;
 const CRC: u32 = 0x2beef;
 const TRAILER: u32 = 0x2dead;
+/// The formatter's last test pattern.
+const PATTERN: u32 = 0xaaaa;
 /// Sectors per track for `kind`.
 fn sectors(kind: DriveType) -> usize {
     if kind.sa4000() {
@@ -75,7 +79,7 @@ const ROOT_TAIL: [u16; 4] = [0x0001, 0x4079, 0x0131, 0x0000];
 
 fn header_pos(kind: DriveType, s: usize) -> usize {
     if kind.sa4000() {
-        SA4_SECTOR_WORDS * s + 12
+        SA4_SECTOR_WORDS * s + 8
     } else if s == 0 {
         33
     } else {
@@ -83,64 +87,112 @@ fn header_pos(kind: DriveType, s: usize) -> usize {
     }
 }
 
-/// One track's words: `label(s)` and `data(s)` give each sector's fields.
-fn track(kind: DriveType, cyl: usize, head: usize, cyl0: bool, label: impl Fn(usize) -> [u16; 12], data: impl Fn(usize) -> [u16; 256]) -> Vec<u32> {
-    let wpt = kind.words_per_track();
-    let n = sectors(kind);
-    let (header_am, field_am) = if kind.sa4000() { (SYNC, SYNC) } else { (HEADER_AM, FIELD_AM) };
-    let mut t = vec![0u32; wpt];
-    // Cylinder 0's fields sit one word earlier and its label and data
-    // fields carry a third trailer word; after the first sector, a few words
-    // of the previous pattern survive behind each header and label.
-    let (lab_off, dat_off, trailers, residue) = if cyl0 { (15, 41, 3, 2) } else { (16, 42, 2, 3) };
-    for s in 0..n {
-        let hp = header_pos(kind, s);
-        t[hp] = header_am;
-        t[hp + 1] = cyl as u32;
-        t[hp + 2] = ((head << 8) | s) as u32;
-        t[hp + 3] = CRC;
-        t[hp + 4] = TRAILER;
-        t[hp + 5] = TRAILER;
-        if s > 0 {
-            for k in 0..residue {
-                t[hp + 6 + k] = 0xaaaa;
-            }
+/// What the formatter leaves behind a field: the CRC and trailer words, then
+/// (except in a track's first sector) a few words of its previous pattern.
+struct Ending {
+    marks: &'static [u32],
+    residue: usize,
+}
+
+impl Ending {
+    /// Lay the ending down at `at`, returning where it stops.
+    fn write(&self, t: &mut [u32], at: usize, first: bool) -> usize {
+        let end = at + self.marks.len();
+        t[at..end].copy_from_slice(self.marks);
+        if !first {
+            t[end..end + self.residue].fill(PATTERN);
         }
-        let lp = hp + lab_off;
-        t[lp] = field_am;
-        for (i, w) in label(s).iter().enumerate() {
-            t[lp + 1 + i] = *w as u32;
-        }
-        t[lp + 13] = CRC;
-        for k in 0..trailers {
-            t[lp + 14 + k] = TRAILER;
-        }
-        if s > 0 {
-            for k in 0..residue {
-                t[lp + 14 + trailers + k] = 0xaaaa;
-            }
-        }
-        let dp = hp + dat_off;
-        t[dp] = field_am;
-        for (i, w) in data(s).iter().enumerate() {
-            t[dp + 1 + i] = *w as u32;
-        }
-        t[dp + 257] = CRC;
-        for k in 0..trailers {
-            t[dp + 258 + k] = TRAILER;
-        }
-        // The write splice: the pattern runs on until the write gate drops,
-        // seven words before the next header.
-        let end = if s + 1 < n { header_pos(kind, s + 1) - 7 } else if kind.sa4000() { wpt - 4 } else { 5199 };
-        for w in t.iter_mut().take(end).skip(dp + 258 + trailers) {
-            *w = 0xaaaa;
+        end
+    }
+}
+
+/// Where a sector's fields lie, counted from the header's mark, and what
+/// follows each.
+struct Fields {
+    mark: [u32; 2],
+    label: usize,
+    data: usize,
+    after_header: Ending,
+    after_label: Ending,
+    after_data: Ending,
+}
+
+impl Fields {
+    /// Cylinder 0 is written again after the format, which leaves its fields
+    /// a little differently.
+    fn of(kind: DriveType, cyl0: bool) -> Fields {
+        const SHORT: &[u32] = &[CRC, TRAILER, TRAILER];
+        const LONG: &[u32] = &[CRC, TRAILER, TRAILER, TRAILER];
+        const TWICE: &[u32] = &[CRC, TRAILER, TRAILER, TRAILER, CRC, TRAILER];
+        const THEN_LONG: &[u32] = &[CRC, TRAILER, CRC, TRAILER, TRAILER, TRAILER, TRAILER];
+        const REWRITTEN: &[u32] = &[CRC, TRAILER, TRAILER, TRAILER, TRAILER, TRAILER];
+        let ending = |marks, residue| Ending { marks, residue };
+        match (kind.sa4000(), cyl0) {
+            (true, _) => Fields {
+                mark: [SYNC, SYNC],
+                label: 16,
+                data: 42,
+                after_header: ending(TWICE, 0),
+                after_label: ending(if cyl0 { REWRITTEN } else { TWICE }, 0),
+                after_data: ending(THEN_LONG, 0),
+            },
+            (false, true) => Fields {
+                mark: [HEADER_AM, FIELD_AM],
+                label: 15,
+                data: 41,
+                after_header: ending(SHORT, 2),
+                after_label: ending(LONG, 2),
+                after_data: ending(LONG, 0),
+            },
+            (false, false) => Fields {
+                mark: [HEADER_AM, FIELD_AM],
+                label: 16,
+                data: 42,
+                after_header: ending(SHORT, 3),
+                after_label: ending(SHORT, 3),
+                after_data: ending(SHORT, 0),
+            },
         }
     }
-    // The format write runs to the end of the track and closes with a CRC.
-    let e = if kind.sa4000() { wpt - 4 } else { 5199 };
-    t[e - 3] = CRC;
-    t[e - 2] = TRAILER;
-    t[e - 1] = TRAILER;
+}
+
+/// One track's words: `label(s)` and `data(s)` give the fields of its
+/// sector `s`.
+fn track(kind: DriveType, cyl: usize, head: usize, label: impl Fn(usize) -> [u16; 12], data: impl Fn(usize) -> [u16; 256]) -> Vec<u32> {
+    let wpt = kind.words_per_track();
+    let n = sectors(kind);
+    let fields = Fields::of(kind, cyl == 0);
+    let mut t = vec![0u32; wpt];
+    // The format write runs to the end of the track.
+    let track_end = if kind.sa4000() { wpt - 4 } else { 5199 };
+    for s in 0..n {
+        let first = s == 0;
+        let hp = header_pos(kind, s);
+        t[hp] = fields.mark[0];
+        t[hp + 1] = cyl as u32;
+        t[hp + 2] = ((head << 8) | s) as u32;
+        fields.after_header.write(&mut t, hp + 3, first);
+        let lp = hp + fields.label;
+        t[lp] = fields.mark[1];
+        for (to, w) in t[lp + 1..].iter_mut().zip(label(s)) {
+            *to = w as u32;
+        }
+        fields.after_label.write(&mut t, lp + 13, first);
+        let dp = hp + fields.data;
+        t[dp] = fields.mark[1];
+        for (to, w) in t[dp + 1..].iter_mut().zip(data(s)) {
+            *to = w as u32;
+        }
+        let written = fields.after_data.write(&mut t, dp + 257, first);
+        // The write splice: the pattern runs on until the write gate drops,
+        // seven words before the next header.
+        let end = if s + 1 < n { header_pos(kind, s + 1) - 7 } else { track_end };
+        if written < end {
+            t[written..end].fill(PATTERN);
+        }
+    }
+    // It closes with a CRC.
+    t[track_end - 3..track_end].copy_from_slice(&[CRC, TRAILER, TRAILER]);
     t
 }
 
@@ -188,16 +240,22 @@ pub fn diag_formatted(kind: DriveType, host_id: u64, sequence: u32, path: &Path)
                     }
                     d
                 };
-                tracks.extend(track(kind, c, h, true, label, data));
+                tracks.extend(track(kind, c, h, label, data));
             } else {
-                let label = |s: usize| {
-                    let mut l = [0xaaaau16; 12];
-                    l[5] = 0xaaaa + s as u16;
-                    l[10] = 0;
-                    l[11] = 0;
+                let label = |page: usize| {
+                    let mut l = [PATTERN as u16; 12];
+                    if kind.sa4000() && c + 1 < cylinders {
+                        l[5] = l[5].wrapping_add(((c * heads + h) * spt + page) as u16);
+                        l[6] &= 0xff00;
+                    } else if kind.sa4000() {
+                        l[5] += (h * spt + page) as u16;
+                    } else {
+                        l[5] += page as u16;
+                    }
+                    l[10..].fill(0);
                     l
                 };
-                tracks.extend(track(kind, c, h, false, label, |_| [0xaaaa; 256]));
+                tracks.extend(track(kind, c, h, label, |_| [PATTERN as u16; 256]));
             }
         }
     }
@@ -233,17 +291,21 @@ mod tests {
         assert_eq!(t0[header_pos(DriveType::Q2040, 2) + 42] as u16, VERIFY_DATA[0]);
     }
 
+    /// Positions and contents as read back from an SA4008 the real formatter
+    /// wrote: cylinder 1, heads 1 and 7.
     #[test]
-    fn sa4008_sectors_follow_the_sector_marks() {
+    fn an_sa4008_is_laid_out_as_the_29_megabyte_program_formats_it() {
         let d = diag_formatted(DriveType::Sa4008, 0x0000_aa01_2345, 1, Path::new("/dev/null"));
-        let t = d.track_words(3, 5);
+        let t = d.track_words(1, 1);
         assert_eq!(t.len(), DriveType::Sa4008.words_per_track());
-        for s in 0..SA4_SECTORS {
-            let hp = SA4_SECTOR_WORDS * s + 12;
-            assert_eq!(t[hp], SYNC);
-            assert_eq!((t[hp + 1], t[hp + 2]), (3, ((5 << 8) | s) as u32));
-            assert_eq!(t[hp + 42], SYNC);
-        }
+        assert_eq!(&t[8..18], &[SYNC, 1, 0x0100, CRC, TRAILER, TRAILER, TRAILER, CRC, TRAILER, 0]);
+        assert_eq!(&t[24..43], &[SYNC, 0xaaaa, 0xaaaa, 0xaaaa, 0xaaaa, 0xaaaa, 0xaba6, 0xaa00, 0xaaaa, 0xaaaa, 0xaaaa, 0, 0, CRC, TRAILER, TRAILER, TRAILER, CRC, TRAILER]);
+        assert_eq!((t[50], t[51], t[306], t[307]), (SYNC, 0xaaaa, 0xaaaa, CRC));
+        assert_eq!((t[321], t[322]), (0xaaaa, 0));
+        assert_eq!(&t[329..332], &[SYNC, 1, 0x0101]);
+        assert_eq!(&t[8992..], &[0xaaaa, CRC, TRAILER, TRAILER, 0, 0, 0, 0]);
+        assert_eq!(d.track_words(1, 7)[10], 0x0700);
+        assert_eq!(d.track_words(1, 7)[30], 0xac4e);
+        assert_eq!(d.track_words(201, 7)[30..32], [0xab6e, 0xaaaa]);
     }
-
 }

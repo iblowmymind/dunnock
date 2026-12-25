@@ -582,7 +582,7 @@ impl DlionCp {
                 },
                 0x3 => match dev.trident.as_mut() {
                     Some(t) => t.set_kctl(self.xbus, &mut dev.wake),
-                    None => dev.disk.set_kctl(self.xbus, &mut dev.wake),
+                    None => dev.disk.set_kctl(self.xbus, dev.sched.now(), &mut dev.wake),
                 },
                 0x4 => dev.eth.eodata(self.xbus),
                 0x5 => dev.eth.eictl(self.xbus, &mut dev.sched, &mut dev.wake),
