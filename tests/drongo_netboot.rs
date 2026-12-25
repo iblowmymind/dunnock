@@ -27,7 +27,7 @@ fn boot_prefix(name: &str, files: &[(String, Vec<u8>)], keys: &[(String, String)
     }
     use drongo::genesis::{Admin, Genesis};
     let admin = Admin { name: "Admin".into(), password: "testpass".into(), description: String::new() };
-    let genesis = Genesis { network: 1, server: "Dunnock:Test:Xerox".into(), description: String::new(), admin, file_service: "Files".into() };
+    let genesis = Genesis { network: 1, adapter: None, server: "Dunnock:Test:Xerox".into(), description: String::new(), admin, file_service: "Files".into() };
     drongo::genesis::run(&p, &genesis).unwrap();
     // A new prefix runs no service until it is told to.
     for service in [drongo::catalog::Service::Boot, drongo::catalog::Service::Pup] {

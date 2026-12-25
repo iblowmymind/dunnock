@@ -347,6 +347,7 @@ fn test_genesis() -> drongo::genesis::Genesis {
     use drongo::genesis::{Admin, Genesis};
     Genesis {
         network: 1,
+        adapter: None,
         server: "Dunnock:Test:Xerox".into(),
         description: String::new(),
         admin: Admin { name: "Admin".into(), password: "testpass".into(), description: String::new() },
