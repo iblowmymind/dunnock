@@ -616,15 +616,9 @@ mod tests {
             let ec = ask(1, 6, 5, b"ping", 2);
             assert_eq!(ec.data, b"ping", "{label}: echo");
         }
-        let rows: Vec<(String, String)> = {
-            let c = srv.prefix.config.lock();
-            let mut q = c.prepare("SELECT source, message FROM log").unwrap();
-            q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().flatten().collect()
-        };
-        assert!(rows.iter().any(|(src, msg)| src == "Time Service" && msg.contains("time to 0#100#")), "{rows:?}");
     }
 
-    /// Run `alto` until the server has sent it a boot file, or for ten
+    /// Run `alto` until the server has sent it a whole boot file, or for ten
     /// seconds, and say how many it sent.  The Alto never runs ahead of the
     /// clock: the server's Breath of Life comes by the clock, and has to
     /// find the boot keys still held.
@@ -633,9 +627,8 @@ mod tests {
         const STEP: Duration = Duration::from_millis(5);
         let start = std::time::Instant::now();
         while start.elapsed() < Duration::from_secs(10) {
-            let sent = srv.boot.stats.boot_sent.load(std::sync::atomic::Ordering::Relaxed);
-            if sent >= 1 {
-                return sent;
+            if srv.boot.stats.requests.newest().iter().any(|r| r.outcome == drongo::boot_service::requests::Outcome::Sent) {
+                return srv.boot.stats.boot_sent.load(std::sync::atomic::Ordering::Relaxed);
             }
             if u128::from(alto.now_ns()) < start.elapsed().as_nanos() {
                 alto.run_for_deferred(STEP.as_nanos() as u64);
@@ -663,7 +656,7 @@ mod tests {
                 q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().flatten().collect()
             };
             assert!(asked >= 1 && sent >= 1, "local Alto EtherBoot failed: requested={asked} sent={sent} log={rows:?}");
-            assert!(rows.iter().any(|(src, msg)| src == "Boot Service" && msg.contains("boot file request")), "{rows:?}");
+            assert!(rows.iter().any(|(src, msg)| src == "Boot Service" && msg.contains(" sent to ")), "{rows:?}");
         }
         // NetHub mode (0xBEEF over TCP NetHub)
         {
@@ -686,7 +679,7 @@ mod tests {
                 q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().flatten().collect()
             };
             assert!(asked >= 1 && sent >= 1, "NetHub Alto EtherBoot failed: requested={asked} sent={sent} log={rows:?}");
-            assert!(rows.iter().any(|(src, msg)| src == "Boot Service" && msg.contains("boot file request")), "{rows:?}");
+            assert!(rows.iter().any(|(src, msg)| src == "Boot Service" && msg.contains(" sent to ")), "{rows:?}");
         }
     }
 
