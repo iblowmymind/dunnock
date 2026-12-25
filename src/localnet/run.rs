@@ -443,12 +443,12 @@ mod tests {
         let prefix = test_prefix("tenmb");
         let me = [0, 0, 0xaa, 1, 2, 3];
         let (mut link, f) = ten_megabit_machine(&prefix);
+        // The server's own broadcasts can come before the answer.
         let reply = until(|| {
             link.send(&f);
-            link.poll()
+            link.poll().filter(|r| r.starts_with(&me))
         })
         .expect("an answer from the prefix's server");
-        assert_eq!(&reply[0..6], &me);
         assert_eq!(parse_pup(&reply[14..]).unwrap().ptype, 0o221);
         assert!(matches!(status(&prefix), Some(Started::Running(_))));
     }
