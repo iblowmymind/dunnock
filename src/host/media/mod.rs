@@ -137,11 +137,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("pack.dsk");
         write_atomic(&file, b"old").unwrap();
-        // The temporary file cannot be written: its name is a folder.
-        std::fs::create_dir(dir.join("pack.dsk.tmp")).unwrap();
-        assert!(write_atomic(&file, b"new").is_err());
+        // Nothing can take the place of a folder that is not empty.
+        assert!(write_atomic(&dir, b"new").is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"old");
-        std::fs::remove_dir(dir.join("pack.dsk.tmp")).unwrap();
         write_atomic(&file, b"new").unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"new");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);

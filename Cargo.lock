@@ -874,6 +874,7 @@ name = "drongo-manager"
 version = "0.0.0"
 dependencies = [
  "arboard",
+ "core-graphics",
  "drongo",
  "eframe",
  "egui_extras",
