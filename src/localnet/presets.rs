@@ -28,7 +28,7 @@ pub fn mirror_command(p: &Preset) -> Option<String> {
         return None;
     }
     let trees = if cedar_install(p) { " --cedar-fonts cyan/cedar6.1 cyan/cedarchest6.1 cyan/cedarfonts" } else { "" };
-    Some(format!("python3 parc-mirror.py -o archive --preset {}{trees}", p.id))
+    Some(format!("python3 parc-mirror.py --plain-dir -o archive --preset {}{trees}", p.id))
 }
 
 /// The volumes the preset's files are on, plus the startup files
@@ -48,7 +48,7 @@ fn mirror_volumes(p: &Preset) -> Vec<(&str, &str)> {
         volumes.push(("_CD8_", "alto"));
     }
     if cedar_install(p) {
-        volumes.extend([("Cyan", "CedarChest6.1"), ("Cyan", "CedarFonts")]);
+        volumes.extend([("Cyan", "CedarChest6.1"), ("Cyan", "CedarFonts"), ("Cyan", "Fonts"), ("Cyan", "PressFonts")]);
     }
     volumes
 }
@@ -84,10 +84,11 @@ mod tests {
         }
         let cedar = for_model(Model::Dorado).find(|p| p.id == "1132-cedar61").unwrap();
         assert_eq!(mirror_command(&cedar).unwrap(),
-            "python3 parc-mirror.py -o archive --preset 1132-cedar61 --cedar-fonts cyan/cedar6.1 cyan/cedarchest6.1 cyan/cedarfonts");
+            "python3 parc-mirror.py --plain-dir -o archive --preset 1132-cedar61 --cedar-fonts cyan/cedar6.1 cyan/cedarchest6.1 cyan/cedarfonts");
         assert_eq!(mirror_volumes(&cedar), [
             ("Cyan", "Cedar6.1"), ("IO", "Murray"),
             ("Cyan", "CedarChest6.1"), ("Cyan", "CedarFonts"),
+            ("Cyan", "Fonts"), ("Cyan", "PressFonts"),
         ]);
     }
 

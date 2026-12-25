@@ -34,13 +34,13 @@ pub(super) const CATEGORIES: &[Category] = &[
                 "Start BravoX.BFS from Indigo BasicDisks or unpack stancsl.dsk.Z. Type BravoX on the \
                 BravoX pack.",
             )
-                .command("python3 parc-mirror.py -o archive --shallow --match 'BravoX.BFS!*' indigo/basicdisks"),
+                .command("python3 parc-mirror.py --plain-dir -o archive --shallow --match 'BravoX.BFS!*' indigo/basicdisks"),
             release(
                 "20/16",
                 "Copy NonProg.BFS!16 from archive/Indigo/BasicDisks as NonProg.BFS. Boot it and type \
                 bravo. GSL and ProofReader packs boot the same way.",
             )
-                .command("python3 parc-mirror.py -o archive --shallow --match 'NonProg.BFS!*' indigo/basicdisks"),
+                .command("python3 parc-mirror.py --plain-dir -o archive --shallow --match 'NonProg.BFS!*' indigo/basicdisks"),
         ],
     },
     Category {
@@ -54,20 +54,20 @@ pub(super) const CATEGORIES: &[Category] = &[
                 as the rigid disk. It contains both Diablo 44 packs. Type compiler at Executive 11 for the \
                 Compile prompt. BasicMesa.disk also boots to Executive 11.",
             )
-                .command("python3 parc-mirror.py -o archive --shallow --match 'Mesa5.bfs!*' indigo/basicdisks"),
+                .command("python3 parc-mirror.py --plain-dir -o archive --shallow --match 'Mesa5.bfs!*' indigo/basicdisks"),
             release(
                 "Mesa 6.0 • Compiler 6.1",
                 "Boot MesaProg.BFS. Serve a source folder as host file drawer Dunnock / SRC. Enter ftp Dunnock retrieve \
                 <SRC>Hello.mesa then compiler hello. Check type compiler.log. Program execution remains \
                 unverified.",
             )
-                .command("python3 parc-mirror.py -o archive --shallow --match 'MesaProg.BFS!*' indigo/basicdisks"),
+                .command("python3 parc-mirror.py --plain-dir -o archive --shallow --match 'MesaProg.BFS!*' indigo/basicdisks"),
             release(
                 "BCPL • March 1980",
                 "Boot BcplProg.BFS. Type bcpl for the compiler banner. For a local source file enter bcpl \
                 prog.bcpl then bldr prog and prog.",
             )
-                .command("python3 parc-mirror.py -o archive --shallow --match 'BcplProg.BFS!*' indigo/basicdisks"),
+                .command("python3 parc-mirror.py --plain-dir -o archive --shallow --match 'BcplProg.BFS!*' indigo/basicdisks"),
         ],
     },
     Category {
