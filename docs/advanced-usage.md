@@ -99,6 +99,19 @@ the focus.
 Typed input is queued and played at a typist's pace as the machine runs; a
 paused machine gets none of it until it is resumed.
 
+## The keyboard while the mouse is captured
+
+Clicking the screen gives the machine the mouse and the whole keyboard: neither
+Dunnock's shortcuts nor the desktop's act until Ctrl-Alt (Cmd-Alt on macOS)
+releases them. A few keys never reach a program:
+
+| Host | Not taken |
+|---|---|
+| macOS | the globe key, the power button, and the top row's brightness and sound keys (hold fn for F1 to F12). No permission is needed |
+| Windows | Ctrl+Alt+Del and Win+L |
+| Linux, X11 | the console switches, Ctrl+Alt+F1 to F12 |
+| Linux, Wayland | what the desktop keeps back. It may ask you first; the status bar says when it cannot be asked at all |
+
 ## What the emulator guards
 
 - **One machine per disk.** A machine holds its disk and floppy images

@@ -899,6 +899,7 @@ name = "dunnock"
 version = "1.2.1"
 dependencies = [
  "arboard",
+ "block2 0.6.2",
  "cpal",
  "drongo",
  "drongo-manager",
@@ -918,7 +919,11 @@ dependencies = [
  "serde_json",
  "unicode-width",
  "vt100",
+ "wayland-client",
+ "wayland-protocols",
  "windows-sys 0.59.0",
+ "winit",
+ "x11-dl",
 ]
 
 [[package]]

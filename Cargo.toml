@@ -25,11 +25,13 @@ path = "src/main.rs"
 
 [features]
 default = ["gui"]
-gui = ["dep:parking_lot", "dep:eframe", "dep:drongo-manager", "dep:egui-file-dialog", "dep:vt100", "dep:unicode-width", "dep:native-dialog", "dep:futures-lite", "dep:cpal", "dep:muda", "dep:arboard", "dep:objc2", "dep:objc2-foundation", "dep:objc2-app-kit", "dep:objc2-pdf-kit", "dep:windows-sys"]
+gui = ["dep:parking_lot", "dep:eframe", "dep:winit", "dep:drongo-manager", "dep:egui-file-dialog", "dep:vt100", "dep:unicode-width", "dep:native-dialog", "dep:futures-lite", "dep:cpal", "dep:muda", "dep:arboard", "dep:block2", "dep:x11-dl", "dep:wayland-client", "dep:wayland-protocols", "dep:objc2", "dep:objc2-foundation", "dep:objc2-app-kit", "dep:objc2-pdf-kit", "dep:windows-sys"]
 
 [dependencies]
 parking_lot = { version = "0.12", optional = true }
 eframe = { version = "0.37", optional = true, default-features = false, features = ["glow", "default_fonts", "clipboard", "x11", "wayland"] }
+# The window system under eframe, which `frontend/host_keys` reads keys from.
+winit = { version = "0.30", optional = true, default-features = false }
 egui-file-dialog = { version = "0.16", optional = true }
 # The clipboard for Paste into a window other than the first: eframe reads
 # it only for the root viewport (see `menu::queue_edit`).
@@ -46,19 +48,27 @@ libloading = "0.8"
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 native-dialog = { version = "0.9.7", optional = true }
 
+# Keeping the desktop's shortcuts away from a captured machine
+# (frontend/host_keys): the versions winit itself loads.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+x11-dl = { version = "2.21", optional = true }
+wayland-client = { version = "0.31", optional = true, features = ["system"] }
+wayland-protocols = { version = "0.32", optional = true, features = ["client", "unstable"] }
+
 # macOS
 [target.'cfg(target_os = "macos")'.dependencies]
 native-dialog = { version = "0.9.7", optional = true, features = ["async"] }
 futures-lite = { version = "2.6", optional = true }
 muda = { version = "0.17", optional = true, default-features = false }
+block2 = { version = "0.6", optional = true }
 objc2 = { version = "0.6", optional = true }
 objc2-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "NSProcessInfo", "NSString", "NSObject", "NSURL", "NSGeometry"] }
-objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "NSPrintInfo", "NSPrintOperation", "NSView", "NSResponder"] }
+objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "NSPrintInfo", "NSPrintOperation", "NSView", "NSResponder", "NSEvent", "NSApplication", "NSWindow", "block2"] }
 objc2-pdf-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "PDFDocument", "objc2-app-kit"] }
 
-# Printing on Windows
+# Printing and keyboard capture on Windows
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", optional = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_System_Console", "Win32_System_Memory", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.59", optional = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_System_Console", "Win32_System_Memory", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [lints]
 workspace = true

@@ -7,6 +7,7 @@
 //! (`session::Session`); closing it hides it while the machine runs on,
 //! and Show brings it back. Quitting with machines running asks first.
 
+use super::host_keys::{HostKeys, Keyboard};
 use super::overview::{network_rows, storage_rows, system_rows};
 use super::session::{self, MenuAction, MenuState, Power, Request, Session};
 use super::settings::{self, Page, Settings};
@@ -44,10 +45,27 @@ pub fn run(launch: Launch) {
     #[cfg(not(target_os = "macos"))]
     let viewport = viewport.with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../../packaging/icon-256.png")).unwrap_or_default());
     let options = eframe::NativeOptions { viewport, ..Default::default() };
-    if let Err(e) = eframe::run_native("Dunnock", options, Box::new(move |cc| Ok(Box::new(App::new(cc, launch))))) {
+    if let Err(e) = run_app(options, launch) {
         crate::host::terminal::tell(&format!("dunnock: cannot open a window ({e}); use --headless"));
         std::process::exit(1);
     }
+}
+
+/// eframe's event loop, with the keyboard read before it (`host_keys`).
+fn run_app(options: eframe::NativeOptions, launch: Launch) -> Result<(), winit::error::EventLoopError> {
+    let event_loop = winit::event_loop::EventLoop::with_user_event().build()?;
+    let keys = HostKeys::default();
+    let windows = keys.clone();
+    let app = eframe::create_native(
+        "Dunnock",
+        options,
+        Box::new(move |cc| {
+            windows.install(&cc.egui_ctx);
+            Ok(Box::new(App::new(cc, launch)))
+        }),
+        &event_loop,
+    );
+    event_loop.run_app(&mut Keyboard::new(app, keys))
 }
 
 /// The New Machine dialog's choices.
@@ -1066,6 +1084,8 @@ impl eframe::App for App {
                 }
             }
         }
+
+        HostKeys::of(&ctx).end_frame(self.sessions.iter().any(Session::has_keyboard));
 
         if self.sessions.iter().any(Session::running) {
             ctx.request_repaint();

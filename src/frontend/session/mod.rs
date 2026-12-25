@@ -13,6 +13,7 @@ use crate::machine::{self, Machine, Model};
 use crate::host::media::{ImageLocks, WriteBack};
 use eframe::egui;
 use super::file_dialog::FileDialog;
+use super::host_keys::{HostKeys, Shortcuts};
 use parking_lot::FairMutex;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -775,6 +776,8 @@ impl Session {
         super::menu::edit_events(&ctx);
         if self.focused && self.confirm.is_none() && !self.dialog.is_open() {
             if let Some(action) = super::menu::shortcut(&ctx, &self.menu_state(), self.captured) {
+                // The shortcut's own keys are not for the guest.
+                HostKeys::of(&ctx).take();
                 self.act(&ctx, action);
             }
         }
@@ -883,7 +886,11 @@ impl Session {
                     ui.ctx().request_repaint_after(Duration::from_secs(8).saturating_sub(t.elapsed()));
                 } else if self.captured {
                     let release = if cfg!(target_os = "macos") { "Cmd-Alt" } else { "Ctrl-Alt" };
-                    widgets::quiet(ui, format!("{release} to release mouse"));
+                    let system = match HostKeys::of(ui.ctx()).shortcuts() {
+                        Shortcuts::Refused => " (this desktop keeps its own shortcuts)",
+                        Shortcuts::Machine | Shortcuts::Desktop => "",
+                    };
+                    widgets::quiet(ui, format!("{release} to release mouse{system}"));
                 } else if running && ui.available_width() >= 140. {
                     widgets::quiet(ui, "Click to capture mouse");
                 }
@@ -898,6 +905,17 @@ impl Session {
         let grab = if cfg!(target_os = "macos") { egui::CursorGrab::Locked } else { egui::CursorGrab::Confined };
         ctx.send_viewport_cmd(egui::ViewportCommand::CursorGrab(if on { grab } else { egui::CursorGrab::None }));
         ctx.send_viewport_cmd(egui::ViewportCommand::CursorVisible(!on));
+    }
+
+    /// Whether every key goes to this machine: Dunnock's shortcuts and the
+    /// desktop's do nothing until the mouse is released.
+    pub(crate) fn has_keyboard(&self) -> bool {
+        self.captured && self.listening()
+    }
+
+    /// Whether the window takes keys for the guest.
+    fn listening(&self) -> bool {
+        self.focused && self.confirm.is_none() && !self.dialog.is_open()
     }
 
     /// Let go of everything the guest sees held down.  No release arrives
@@ -920,43 +938,53 @@ impl Session {
     }
 
     fn input(&mut self, ctx: &egui::Context) {
-        if self.confirm.is_some() || self.dialog.is_open() || !self.focused {
+        if !self.listening() {
             self.release_held();
             return;
         }
+        let mut keys = HostKeys::of(ctx).take();
         let (mut events, mods) = ctx.input(|i| (i.events.clone(), i.modifiers));
         let captured = self.captured;
         // Ctrl+Alt (Cmd+Alt on macOS) lets go of the mouse.
         let chord = |m: &egui::Modifiers| m.alt && (m.ctrl || m.mac_cmd);
         let release = chord(&mods) && !chord(&self.mods) && captured;
         self.mods = mods;
-        if events.is_empty() && !release {
+        if release {
+            // The key that completes the chord is not for the guest, where
+            // it may well open something.
+            keys.retain(|&(key, down)| !(down && matches!(key, Key::LCtrl | Key::RCtrl | Key::LAlt | Key::RAlt | Key::LMeta | Key::RMeta)));
+        }
+        if keys.is_empty() && events.is_empty() && !release {
             return;
         }
         if self.typing.is_some() {
             // The user's own keys would come out between the text's.
-            if events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. })) {
+            if keys.contains(&(Key::Escape, true)) {
                 self.stop_typing();
             }
+            keys.clear();
             events.retain(|e| matches!(e, egui::Event::MouseMoved(_)));
         }
         let mut g = self.core.lock();
         let Some(m) = g.machine.as_mut() else { return };
         let held = &mut self.held;
+        // Whether the guest is to be told: not of the release of a key it
+        // never saw go down.
         let mut hold = |h: Held, down: bool| {
+            let was_down = held.contains(&h);
             held.retain(|x| *x != h);
             if down {
                 held.push(h);
             }
+            down || was_down
         };
+        for (key, down) in keys {
+            if hold(Held::Key(key), down) {
+                m.key(key, down);
+            }
+        }
         for e in events {
             match e {
-                egui::Event::Key { key, physical_key, pressed, repeat: false, .. } => {
-                    if let Some(k) = map_key(physical_key.unwrap_or(key)) {
-                        hold(Held::Key(k), pressed);
-                        m.key(k, pressed);
-                    }
-                }
                 egui::Event::MouseMoved(d) if captured => {
                     m.mouse_move(d.x.round() as i32, d.y.round() as i32);
                 }
@@ -967,8 +995,9 @@ impl Session {
                         egui::PointerButton::Middle => MouseButton::Middle,
                         _ => continue,
                     };
-                    hold(Held::Button(b), pressed);
-                    m.mouse_button(b, pressed);
+                    if hold(Held::Button(b), pressed) {
+                        m.mouse_button(b, pressed);
+                    }
                 }
                 _ => {}
             }
@@ -1255,37 +1284,6 @@ impl Drop for Session {
 
 pub fn file_name(p: &Path) -> String {
     p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
-}
-
-/// Host key (by position, US layout) to Dunnock key.
-fn map_key(k: egui::Key) -> Option<Key> {
-    use egui::Key as E;
-    Some(match k {
-        E::A => Key::A, E::B => Key::B, E::C => Key::C, E::D => Key::D, E::E => Key::E, E::F => Key::F,
-        E::G => Key::G, E::H => Key::H, E::I => Key::I, E::J => Key::J, E::K => Key::K, E::L => Key::L,
-        E::M => Key::M, E::N => Key::N, E::O => Key::O, E::P => Key::P, E::Q => Key::Q, E::R => Key::R,
-        E::S => Key::S, E::T => Key::T, E::U => Key::U, E::V => Key::V, E::W => Key::W, E::X => Key::X,
-        E::Y => Key::Y, E::Z => Key::Z,
-        E::Num0 => Key::Num0, E::Num1 => Key::Num1, E::Num2 => Key::Num2, E::Num3 => Key::Num3, E::Num4 => Key::Num4,
-        E::Num5 => Key::Num5, E::Num6 => Key::Num6, E::Num7 => Key::Num7, E::Num8 => Key::Num8, E::Num9 => Key::Num9,
-        E::Minus => Key::Minus, E::Equals | E::Plus => Key::Equals, E::OpenBracket => Key::LBracket, E::CloseBracket => Key::RBracket,
-        E::Semicolon => Key::Semicolon, E::Quote => Key::Quote, E::Backtick => Key::Backquote, E::Backslash => Key::Backslash,
-        E::Comma => Key::Comma, E::Period => Key::Period, E::Slash => Key::Slash, E::Space => Key::Space,
-        E::Enter => Key::Return, E::Backspace => Key::Backspace, E::Tab => Key::Tab, E::Escape => Key::Escape,
-        E::F1 => Key::F1, E::F2 => Key::F2, E::F3 => Key::F3, E::F4 => Key::F4, E::F5 => Key::F5, E::F6 => Key::F6,
-        E::F7 => Key::F7, E::F8 => Key::F8, E::F9 => Key::F9, E::F10 => Key::F10, E::F11 => Key::F11, E::F12 => Key::F12,
-        E::ArrowUp => Key::Up, E::ArrowDown => Key::Down, E::ArrowLeft => Key::Left, E::ArrowRight => Key::Right,
-        E::Home => Key::Home, E::End => Key::End, E::PageUp => Key::PageUp, E::PageDown => Key::PageDown,
-        E::Insert => Key::Insert, E::Delete => Key::Delete,
-        // Modifier keys arrive as their own physical keys, left and right apart.
-        E::ShiftLeft => Key::LShift, E::ShiftRight => Key::RShift,
-        E::ControlLeft => Key::LCtrl, E::ControlRight => Key::RCtrl,
-        E::AltLeft => Key::LAlt, E::AltRight => Key::RAlt,
-        E::SuperLeft => Key::LMeta, E::SuperRight => Key::RMeta,
-        E::CapsLock => Key::CapsLock, E::Pause => Key::Pause,
-        E::PrintScreen => Key::PrintScreen, E::ScrollLock => Key::ScrollLock, E::NumLock => Key::NumLock,
-        _ => return None,
-    })
 }
 
 #[cfg(test)]

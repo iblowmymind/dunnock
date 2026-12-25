@@ -7,6 +7,8 @@ mod display;
 #[cfg(feature = "gui")]
 mod file_dialog;
 #[cfg(feature = "gui")]
+mod host_keys;
+#[cfg(feature = "gui")]
 pub mod keyboard;
 #[cfg(feature = "gui")]
 mod manager_window;

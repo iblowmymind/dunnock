@@ -278,22 +278,22 @@ fn keys_held_are_released_when_the_window_stops_listening() {
     let ctx = egui::Context::default();
     style::install(&ctx);
     let (mut session, seen) = fake_session("held-test", false);
-    let press = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
-    let frame = |session: &mut Session, focused, events| {
-        let input = egui::RawInput { focused, events, ..Default::default() };
+    let frame = |session: &mut Session, focused, pressed: &[Key]| {
+        pressed.iter().for_each(|&key| HostKeys::of(&ctx).push(key, true));
+        let input = egui::RawInput { focused, ..Default::default() };
         ctx.run_ui(input, |ui| session.window(ui)).textures_delta.clear();
     };
     // The focus goes elsewhere with keys down: no release will come.
-    frame(&mut session, true, vec![press(egui::Key::AltLeft), press(egui::Key::A)]);
+    frame(&mut session, true, &[Key::LAlt, Key::A]);
     assert_eq!(*seen.lock(), [Seen::Key(Key::LAlt, true), Seen::Key(Key::A, true)]);
-    frame(&mut session, false, vec![]);
+    frame(&mut session, false, &[]);
     assert_eq!(seen.lock()[2..], [Seen::Key(Key::LAlt, false), Seen::Key(Key::A, false)]);
     // A question in front of the machine takes the keyboard the same way.
-    frame(&mut session, true, vec![press(egui::Key::B)]);
+    frame(&mut session, true, &[Key::B]);
     session.confirm = Some(("Sure?".into(), Box::new(|_| {})));
-    frame(&mut session, true, vec![]);
+    frame(&mut session, true, &[]);
     assert_eq!(seen.lock()[4..], [Seen::Key(Key::B, true), Seen::Key(Key::B, false)]);
-    frame(&mut session, true, vec![]);
+    frame(&mut session, true, &[]);
     assert_eq!(seen.lock().len(), 6, "released once");
     session.power_off().unwrap();
 }
@@ -470,6 +470,25 @@ fn serial_changes_reach_the_running_machine_and_hardware_waits_for_a_reset() {
     session.power_off_unsaved();
 }
 
+#[test]
+fn releasing_the_mouse_does_not_press_the_last_key_of_the_chord() {
+    let ctx = egui::Context::default();
+    style::install(&ctx);
+    let (mut session, seen) = fake_session("release-chord-test", false);
+    let frame = |session: &mut Session, key, modifiers| {
+        HostKeys::of(&ctx).push(key, true);
+        let input = egui::RawInput { focused: true, events: vec![egui::Event::ModifiersChanged(modifiers)], ..Default::default() };
+        ctx.run_ui(input, |ui| session.window(ui)).textures_delta.clear();
+    };
+    session.set_capture(&ctx, true);
+    frame(&mut session, Key::LAlt, egui::Modifiers::ALT);
+    assert!(session.has_keyboard());
+    frame(&mut session, Key::LCtrl, egui::Modifiers::ALT | egui::Modifiers::CTRL);
+    assert!(!session.has_keyboard(), "the mouse is free again");
+    assert_eq!(*seen.lock(), [Seen::Key(Key::LAlt, true), Seen::Key(Key::LAlt, false)]);
+    session.power_off().unwrap();
+}
+
 /// The manager's machine card shows the maintenance panel code with the
 /// same label as the machine window's status bar.
 #[test]
@@ -559,18 +578,18 @@ fn the_users_keys_wait_for_the_typing_and_escape_stops_it() {
     let ctx = egui::Context::default();
     style::install(&ctx);
     let (mut session, seen) = fake_session("clipboard-stop-test", false);
-    let press = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
     let frame = |session: &mut Session, key| {
-        let input = egui::RawInput { focused: true, events: vec![press(key)], ..Default::default() };
+        HostKeys::of(&ctx).push(key, true);
+        let input = egui::RawInput { focused: true, ..Default::default() };
         ctx.run_ui(input, |ui| session.window(ui)).textures_delta.clear();
     };
     type_clipboard(&mut session, Some("abc"));
-    frame(&mut session, egui::Key::X);
+    frame(&mut session, Key::X);
     assert!(session.typing.is_some() && seen.lock().is_empty(), "{:?}", seen.lock());
-    frame(&mut session, egui::Key::Escape);
+    frame(&mut session, Key::Escape);
     assert!(session.typing.is_none() && session.core.lock().typist.is_empty());
     assert_eq!(message(&session), "Typing stopped after 0 of 3 characters");
-    frame(&mut session, egui::Key::Y);
+    frame(&mut session, Key::Y);
     assert_eq!(*seen.lock(), [Seen::Key(Key::Y, true)]);
     // The menu item stops it too.
     type_clipboard(&mut session, Some("abc"));
