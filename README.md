@@ -12,7 +12,7 @@ Dunnock is a multisystem emulator for computers built by Xerox.
 
 | Machine | State |
 |---|---|
-| 8010(/1108/1109/8000 Services) (Dandelion) | Working. Serial and LSEP untested. |
+| 8010(/1108/1109/8000 Services) (Dandelion) | Working. RS-232 untested. |
 | 6085(/1186) (Daybreak) | Working. SPO pending. Tape drive pending. |
 | 6085-2 (Duke) | Working. SPO and PCX pending. Tape drive pending. |
 | XGV-PC ViewBoard (I/II/III) | Working. |
