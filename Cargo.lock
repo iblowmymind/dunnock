@@ -860,6 +860,7 @@ dependencies = [
  "des",
  "flate2",
  "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "libloading",
  "miniz_oxide 0.8.9",
  "rusqlite",
@@ -875,18 +876,26 @@ version = "0.0.0"
 dependencies = [
  "arboard",
  "core-graphics",
+ "crc32fast",
  "drongo",
  "eframe",
  "egui_extras",
  "fluent-bundle",
  "fluent-syntax",
+ "futures-channel",
+ "futures-util",
  "jiff",
+ "js-sys",
  "muda",
  "png 0.18.1",
  "rfd",
  "serde",
  "serde_json",
  "unic-langid",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
 ]
 
 [[package]]
@@ -1481,9 +1490,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "r-efi 5.3.0",
  "wasip2",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -1875,10 +1886,12 @@ dependencies = [
  "jiff-core",
  "jiff-static",
  "jiff-tzdb-platform",
+ "js-sys",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "wasm-bindgen",
  "windows-link 0.2.1",
 ]
 
@@ -3476,7 +3489,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "96a699020b511fe064f00451f05c8730f19da4d06a1c979e601737569e8ab468"
 dependencies = [
  "cc",
+ "js-sys",
  "rsqlite-vfs",
+ "wasm-bindgen",
 ]
 
 [[package]]

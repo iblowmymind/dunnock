@@ -14,6 +14,7 @@
 
 use crate::config::Config;
 use crate::host::net::PacketLink;
+use drongo::api::setup::Setup;
 use drongo::server::Server;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -38,8 +39,8 @@ enum Entry {
         /// Where its management API listens, or why it does not.
         api: Result<std::net::SocketAddr, String>,
     },
-    /// The setup API of a prefix genesis has not set up, and its token.
-    SettingUp(drongo::api::setup::Setup),
+    /// The setup API of a prefix genesis has not set up.
+    SettingUp(Setup),
     Failed(String),
 }
 
@@ -75,8 +76,8 @@ fn start(servers: &mut BTreeMap<PathBuf, Entry>, prefix: &Path) -> Result<Arc<Se
             return Ok(server);
         }
         Some(Entry::SettingUp(setup)) => {
-            drongo::api::setup::finish(prefix, &setup);
-            setup.close();
+            setup.finish();
+            drop(setup);
         }
         Some(Entry::Failed(_)) | None => {}
     }
@@ -109,60 +110,56 @@ pub fn status(prefix: &Path) -> Option<Started> {
     })
 }
 
-/// Where the Drongo Manager reaches a prefix's server, and with what.
+/// Where the Drongo Manager reaches a prefix's server, and its session
+/// there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Management {
     /// `host:port` of the management API.
     pub address: String,
-    /// An admin token for a set-up prefix; the setup token for one
-    /// genesis has not set up (the Manager then runs genesis).
-    pub token: String,
+    /// An administrator's for a set-up prefix; for one genesis has not set
+    /// up, the setup API's (the Manager then runs genesis, and the
+    /// administrator it makes logs on).
+    pub session: String,
 }
 
-/// The name of the admin token Dunnock makes for its Drongo Manager; it
-/// is made again (and the old secret dropped) each time it is asked for.
-pub const MANAGER_TOKEN: &str = "Dunnock";
+/// Whose sessions these are, as the server lists them.
+const PROGRAM: &str = "Dunnock";
 
-/// The management API of the server on `prefix` and a token for it,
+/// The management API of the server on `prefix` and a session with it,
 /// starting the server, or for a prefix that is not set up the setup
 /// API.  Once genesis is done through it, the server starts in its
 /// place.  This opens databases and listens: call it off the UI thread.
 pub fn management(prefix: &Path) -> Result<Management, String> {
     let failed = |e: &dyn std::fmt::Display| format!("Drongo on {}: {e}", prefix.display());
+    let setting_up = |s: &Setup| Ok(Management { address: s.addr.to_string(), session: s.session(PROGRAM).map_err(|e| failed(&e))? });
     let mut servers = lock();
     if let Some(Entry::SettingUp(setup)) = servers.get(prefix) {
-        return Ok(Management { address: setup.addr.to_string(), token: setup.token.clone() });
+        return setting_up(setup);
     }
     let p = drongo::prefix::Prefix::open(prefix).map_err(|e| failed(&e))?;
     if !drongo::genesis::done(&p) {
         let setup = drongo::api::setup::serve(prefix).map_err(|e| failed(&e))?;
-        let m = Management { address: setup.addr.to_string(), token: setup.token.clone() };
-        let done = setup.done.clone();
+        let m = setting_up(&setup);
         servers.insert(prefix.to_path_buf(), Entry::SettingUp(setup));
         let prefix = prefix.to_path_buf();
         // Genesis may also be done at the Executive window or a machine
         // may start the server first; either way the setup API goes.
         let _ = std::thread::Builder::new().name("drongo setup".into()).spawn(move || loop {
             std::thread::sleep(SETUP_POLL);
-            let set_up = done.load(std::sync::atomic::Ordering::SeqCst) || drongo::prefix::Prefix::open(&prefix).is_ok_and(|p| drongo::genesis::done(&p));
             let mut servers = lock();
-            match servers.get(&prefix) {
-                Some(Entry::SettingUp(_)) if set_up => {
-                    let _ = start(&mut servers, &prefix);
-                    return;
-                }
-                Some(Entry::SettingUp(_)) => {}
-                Some(Entry::Running { .. } | Entry::Failed(_)) | None => return,
+            let Some(Entry::SettingUp(setup)) = servers.get(&prefix) else { return };
+            if setup.done() || drongo::prefix::Prefix::open(&prefix).is_ok_and(|p| drongo::genesis::done(&p)) {
+                let _ = start(&mut servers, &prefix);
+                return;
             }
         });
-        return Ok(m);
+        return m;
     }
     let server = start(&mut servers, prefix)?;
     let Some(Entry::Running { api, .. }) = servers.get(prefix) else { return Err(failed(&"not running")) };
     let address = api.clone()?.to_string();
-    drongo::api::tokens::delete(&server.prefix.config, MANAGER_TOKEN);
-    let token = drongo::api::tokens::create(&server.prefix.config, MANAGER_TOKEN, drongo::api::tokens::Scope::Admin).map_err(|r| failed(&r.message()))?;
-    Ok(Management { address, token })
+    let session = drongo::api::session(&server, PROGRAM, drongo::api::caller::Scope::Admin).map_err(|e| failed(&e))?;
+    Ok(Management { address, session })
 }
 
 /// Something made on a thread of its own and taken when it is ready.
@@ -453,29 +450,40 @@ mod tests {
         assert!(matches!(status(&prefix), Some(Started::Running(_))));
     }
 
+    /// What the management API answers a call made with `session`.
+    fn called(at: &Management, session: &str, method: &str) -> String {
+        use std::io::{Read, Write};
+        let body = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"{method}"}}"#);
+        let mut s = std::net::TcpStream::connect(&at.address).expect("the API listens");
+        write!(s, "POST /rpc HTTP/1.1\r\nHost: {}\r\nCookie: {}={session}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", at.address, drongo::api::COOKIE, body.len()).unwrap();
+        let mut answer = String::new();
+        s.read_to_string(&mut answer).unwrap();
+        answer
+    }
+
     #[test]
-    fn the_manager_gets_a_set_up_prefixs_management_api_and_one_fresh_admin_token() {
+    fn the_manager_gets_an_administrators_session_with_a_set_up_prefixs_server() {
         let prefix = test_prefix("manager");
         let first = management(&prefix).expect("the management API");
-        let second = management(&prefix).expect("asked again");
-        assert_eq!(first.address, second.address);
-        assert_ne!(first.token, second.token, "a fresh secret each time");
-        let Some(Started::Running(s)) = status(&prefix) else { panic!("the server runs") };
-        let ours: Vec<_> = drongo::api::tokens::list(&s.prefix.config).into_iter().filter(|t| t.name == MANAGER_TOKEN).collect();
-        assert_eq!(ours.len(), 1, "the old token is replaced, not piled up");
+        let m = management(&prefix).expect("asked again");
+        assert_eq!(first.address, m.address);
+        let answer = called(&m, &m.session, "sessions.list");
+        assert!(answer.starts_with("HTTP/1.1 200") && answer.contains(PROGRAM), "{answer}");
+        assert!(called(&m, &first.session, "sessions.list").starts_with("HTTP/1.1 401"), "the new session is in the old one's place");
     }
 
     #[test]
     fn the_manager_sets_up_a_new_prefix_and_the_server_starts_once_genesis_is_done() {
         let prefix = new_test_prefix("manager-genesis");
         let setup = management(&prefix).expect("the setup API");
-        assert!(setup.token.starts_with("drongo-setup-"), "{}", setup.token);
+        assert!(called(&setup, &setup.session, "genesis.status").starts_with("HTTP/1.1 200"));
         assert!(matches!(status(&prefix), Some(Started::SettingUp)));
-        assert_eq!(management(&prefix).unwrap(), setup, "one setup API per prefix");
+        assert_eq!(management(&prefix).unwrap().address, setup.address, "one setup API per prefix");
         drongo::genesis::run(&drongo::prefix::Prefix::open(&prefix).unwrap(), &test_genesis()).unwrap();
         let running = until(|| matches!(status(&prefix), Some(Started::Running(_))).then_some(()));
         assert!(running.is_some(), "the server starts in the setup API's place");
-        assert!(!prefix.join(drongo::api::setup::TOKEN_FILE).exists(), "the setup token is gone");
+        let server = management(&prefix).expect("the management API");
+        assert!(called(&server, &setup.session, "sessions.list").starts_with("HTTP/1.1 401"), "the administrator logs on");
     }
 
     fn parse_nethub_addr(srv: &Server) -> (String, u16) {

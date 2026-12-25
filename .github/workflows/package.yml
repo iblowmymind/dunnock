@@ -18,7 +18,39 @@ permissions:
   contents: read
 
 jobs:
+  # The web Manager that Drongo serves, the same for every platform.
+  web:
+    name: Web pages
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            crates/drongo
+            crates/drongo/manager
+      - name: What the web Manager is built with
+        run: |
+          rustup target add wasm32-unknown-unknown
+          version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/version = "\(.*\)"/\1/p;}' crates/drongo/manager/Cargo.lock)
+          cargo install wasm-bindgen-cli --version "$version" --locked
+      - name: Build
+        run: crates/drongo/scripts/build-web.sh manager
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-${{ inputs.sha }}
+          path: crates/drongo/web/dist
+          if-no-files-found: error
+          retention-days: 14
+
   package:
+    needs: web
     name: Package (${{ matrix.os }})
     strategy:
       fail-fast: true
@@ -53,6 +85,10 @@ jobs:
       - name: Linux package dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-3-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libasound2-dev pkg-config patchelf file python3-pil
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-${{ inputs.sha }}
+          path: crates/drongo/web/dist
       - name: Build package
         env:
           LABEL: ${{ inputs.label }}
