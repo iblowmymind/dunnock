@@ -11,6 +11,8 @@ const STEP_NS: u64 = 6_000_000;
 pub const INDEX_INTERVAL_NS: u64 = 250_000_000;
 const INDEX_DURATION_NS: u64 = 10_000;
 const RESET_INDEX_NS: u64 = 10_000_000;
+/// The controller gives a sector up after five turns of the disk at 360 rpm.
+const SEARCH_NS: u64 = 833_000_000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FdcOp {
@@ -19,6 +21,7 @@ pub enum FdcOp {
     StepDo { update: bool, verify: bool, head_load: bool },
     Sector { read: bool, side: bool },
     WriteTrack,
+    SearchEnds { search: u32 },
 }
 
 pub struct FloppyDrive {
@@ -79,6 +82,9 @@ pub struct Fdc {
     buf_target: Option<(usize, usize, usize)>,
     /// Multiple-record Read/Write Sector in progress: (read, side).
     multi: Option<(bool, bool)>,
+    /// Counts the searches for a sector that is not there; the end of any but
+    /// the last is ignored.
+    search: u32,
     wt_buf: Vec<u8>,
     wt_side: bool,
 }
@@ -125,6 +131,7 @@ impl Fdc {
             buf_pos: 0,
             buf_target: None,
             multi: None,
+            search: 0,
             wt_buf: Vec::new(),
             wt_side: false,
         }
@@ -186,7 +193,23 @@ impl Fdc {
         }
     }
 
+    /// A command that has nothing to transfer: one the drive cannot carry out
+    /// is over at once, any other when the controller stops searching.  The
+    /// IOP drops an interrupt that comes sooner (it clears its latch after it
+    /// gave the command).
+    fn nothing_to_transfer(&mut self, refused: bool, sched: &mut Scheduler<Ev>) {
+        self.multi = None;
+        self.search = self.search.wrapping_add(1);
+        if refused {
+            self.raise_interrupt();
+        } else {
+            self.busy = true;
+            sched.schedule(SEARCH_NS, Ev::Fdc(FdcOp::SearchEnds { search: self.search }));
+        }
+    }
+
     fn reset_flags(&mut self) {
+        self.search = self.search.wrapping_add(1);
         self.data = 0;
         self.sector = 0;
         self.track = 0;
@@ -380,12 +403,22 @@ impl Fdc {
                 self.multi = if cmd & 1 != 0 { Some((read, side)) } else { None };
                 sched.schedule(CMD_BEGIN_NS, Ev::Fdc(FdcOp::Sector { read, side }));
             }
-            C_READ_ADDRESS => self.read_address(p & 0x2 != 0),
-            C_READ_TRACK => self.read_track(p & 0x2 != 0),
+            C_READ_ADDRESS | C_READ_TRACK => {
+                let side = p & 0x2 != 0;
+                if cmd == C_READ_ADDRESS {
+                    self.read_address(side);
+                } else {
+                    self.read_track(side);
+                }
+                if !self.busy {
+                    self.nothing_to_transfer(self.not_ready(), sched);
+                }
+            }
             C_FORCE_INT => {
                 self.busy = false;
                 self.abort = true;
                 self.multi = None;
+                self.search = self.search.wrapping_add(1);
             }
             C_WRITE_TRACK => {
                 sched.schedule(CMD_BEGIN_NS, Ev::Fdc(FdcOp::WriteTrack));
@@ -447,7 +480,19 @@ impl Fdc {
                 self.raise_interrupt();
                 self.busy = false;
             }
-            FdcOp::Sector { read, side } => self.start_sector(read, side),
+            FdcOp::Sector { read, side } => {
+                self.start_sector(read, side);
+                if !self.busy {
+                    let refused = self.not_ready() || (!read && self.drive.write_protected());
+                    self.nothing_to_transfer(refused, sched);
+                }
+            }
+            FdcOp::SearchEnds { search } => {
+                if search == self.search {
+                    self.busy = false;
+                    self.raise_interrupt();
+                }
+            }
             FdcOp::WriteTrack => {
                 if !self.not_ready() && !self.drive.write_protected() {
                     self.wt_buf.clear();
@@ -457,6 +502,7 @@ impl Fdc {
                     self.drq_counter = 16;
                 } else {
                     self.busy = false;
+                    self.raise_interrupt();
                 }
             }
         }
@@ -553,7 +599,6 @@ impl Fdc {
             _ => {
                 self.rnf = true;
                 self.busy = false;
-                self.raise_interrupt();
             }
         }
     }
@@ -564,7 +609,6 @@ impl Fdc {
         let cyl = self.drive.track;
         let Some(t) = self.drive.disk.as_ref().and_then(|d| d.track(cyl, side as usize)) else {
             self.busy = false;
-            self.raise_interrupt();
             return;
         };
         let mfm = t.mode != Mode::Fm500;
@@ -657,4 +701,87 @@ fn crc16_ccitt(bytes: &[u8]) -> u16 {
         }
     }
     crc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    /// A controller with a new floppy of `sides` sides in its enabled drive.
+    fn with_new_floppy(sides: usize) -> (Fdc, Scheduler<Ev>) {
+        let (mut fdc, mut sched) = (Fdc::new(), Scheduler::new());
+        fdc.drive.disk = Some(FloppyImage::unformatted(Path::new("/nonexistent/new.imd"), 77, sides));
+        fdc.write_port(0xe8, 0x05, &mut sched);
+        run(&mut fdc, &mut sched, 100_000_000);
+        fdc.irq_edge = false;
+        (fdc, sched)
+    }
+
+    fn run(fdc: &mut Fdc, sched: &mut Scheduler<Ev>, ns: u64) {
+        for _ in 0..ns / 100_000 {
+            sched.advance(100_000);
+            while let Some((ev, _)) = sched.pop_due() {
+                match ev {
+                    Ev::Fdc(op) => fdc.event(op, sched),
+                    Ev::FdcIndexReset => fdc.index_reset_done(),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Services' Format Diskette reads sector 1 first, and waited forever: the
+    /// interrupt never came, and one that comes while the IOP is still setting
+    /// up is dropped.
+    #[test]
+    fn a_read_of_an_unformatted_floppy_ends_when_the_controller_stops_searching() {
+        for command in [0x88, C_READ_ADDRESS << 4, C_READ_TRACK << 4] {
+            let (mut fdc, mut sched) = with_new_floppy(2);
+            fdc.write_port(0x86, 1, &mut sched);
+            fdc.write_port(0x84, command, &mut sched);
+            run(&mut fdc, &mut sched, 1_000_000);
+            assert!(!fdc.irq_edge, "{command:02x} is still searching");
+            run(&mut fdc, &mut sched, SEARCH_NS);
+            assert!(fdc.irq_edge, "{command:02x} is over");
+            let status = fdc.read_port(0x84, false);
+            assert_eq!(status & 0x01, 0, "{command:02x} is not busy");
+            if command != C_READ_TRACK << 4 {
+                assert_eq!(status & 0x10, 0x10, "{command:02x}: record not found");
+            }
+        }
+    }
+
+    #[test]
+    fn a_search_that_was_interrupted_does_not_end_the_next_command() {
+        let (mut fdc, mut sched) = with_new_floppy(2);
+        fdc.write_port(0x86, 1, &mut sched);
+        fdc.write_port(0x84, 0x88, &mut sched);
+        run(&mut fdc, &mut sched, SEARCH_NS / 2);
+        fdc.write_port(0x84, C_FORCE_INT << 4, &mut sched);
+        fdc.write_port(0x84, 0x88, &mut sched);
+        run(&mut fdc, &mut sched, SEARCH_NS * 3 / 4);
+        assert!(!fdc.irq_edge);
+        run(&mut fdc, &mut sched, SEARCH_NS / 2);
+        assert!(fdc.irq_edge);
+    }
+
+    #[test]
+    fn a_write_protected_floppy_refuses_to_be_formatted_at_once() {
+        let (mut fdc, mut sched) = with_new_floppy(2);
+        fdc.drive.disk.as_mut().unwrap().write_protected = true;
+        fdc.write_port(0x84, C_WRITE_TRACK << 4, &mut sched);
+        run(&mut fdc, &mut sched, 1_000_000);
+        assert!(fdc.irq_edge);
+        assert_eq!(fdc.read_port(0x84, false) & 0x41, 0x40);
+    }
+
+    /// The software asks the drive before it formats the second side.
+    #[test]
+    fn a_new_floppy_shows_the_8010_how_many_sides_it_has() {
+        for (sides, two_sided) in [(1, 0), (2, 0x20)] {
+            let (mut fdc, _) = with_new_floppy(sides);
+            assert_eq!(fdc.read_port(0xe8, false) & 0x20, two_sided);
+        }
+    }
 }
