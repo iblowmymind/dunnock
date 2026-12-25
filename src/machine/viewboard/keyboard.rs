@@ -75,7 +75,7 @@ pub fn scan_code(k: Key) -> Option<(bool, u8)> {
         RAlt => (true, 0x38), Home => (true, 0x47), Up => (true, 0x48), PageUp => (true, 0x49),
         Left => (true, 0x4B), Right => (true, 0x4D), End => (true, 0x4F), Down => (true, 0x50),
         PageDown => (true, 0x51), Insert => (true, 0x52), Delete => (true, 0x53),
-        LMeta | RMeta | Pause => return None,
+        LMeta | RMeta | Pause | ArrowTab => return None,
     })
 }
 

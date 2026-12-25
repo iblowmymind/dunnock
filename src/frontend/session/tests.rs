@@ -489,6 +489,29 @@ fn releasing_the_mouse_does_not_press_the_last_key_of_the_chord() {
     session.power_off().unwrap();
 }
 
+/// Cmd let go first must not leave the keypad's key down.
+#[test]
+fn cmd_stands_for_a_laptops_missing_keys_only_while_the_mouse_is_captured() {
+    let ctx = egui::Context::default();
+    style::install(&ctx);
+    let (mut session, seen) = fake_session("command-keys-test", false);
+    let frame = |session: &mut Session, key, down| {
+        HostKeys::of(&ctx).push(key, down);
+        let input = egui::RawInput { focused: true, ..Default::default() };
+        ctx.run_ui(input, |ui| session.window(ui)).textures_delta.clear();
+    };
+    frame(&mut session, Key::LMeta, true);
+    frame(&mut session, Key::Num7, true);
+    frame(&mut session, Key::Num7, false);
+    session.set_capture(&ctx, true);
+    seen.lock().clear();
+    frame(&mut session, Key::Num7, true);
+    frame(&mut session, Key::LMeta, false);
+    frame(&mut session, Key::Num7, false);
+    assert_eq!(*seen.lock(), [Seen::Key(Key::Kp7, true), Seen::Key(Key::LMeta, false), Seen::Key(Key::Kp7, false)]);
+    session.power_off().unwrap();
+}
+
 /// The manager's machine card shows the maintenance panel code with the
 /// same label as the machine window's status bar.
 #[test]

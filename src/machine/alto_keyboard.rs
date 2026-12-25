@@ -14,6 +14,7 @@ pub const BOOT_KEY: Key = Key::Pause;
 /// the key printed on the host key.
 pub fn key_label(k: Key) -> Option<&'static str> {
     use Key::*;
+    let k = k.without_keypad();
     if k == BOOT_KEY {
         return Some("BOOT\nbutton");
     }
@@ -27,11 +28,14 @@ pub fn key_label(k: Key) -> Option<&'static str> {
         F1 => "BLANK\nTOP",
         F2 => "BLANK\nMIDDLE",
         F3 => "BLANK\nBOTTOM",
+        F10 => "FL3",
+        F11 => "FL4",
+        F12 => "FR5",
         Escape => "ESC",
         Tab => "TAB",
         LCtrl | RCtrl => "CTRL",
         LShift | RShift => "SHIFT",
-        Return | KpEnter => "RETURN",
+        Return => "RETURN",
         Backquote => "←",
         Delete => "DEL",
         CapsLock => "LOCK",
@@ -51,10 +55,11 @@ pub fn key_for(c: char) -> Option<(Key, bool)> {
     }
 }
 
-/// Alto keyboard word and bit (MSB = 0) for a host key.
+/// Alto keyboard word and bit (MSB = 0) for a host key. FL3, FL4 and FR5
+/// are on the larger ADL keyboard only (Alto HM figure 6).
 pub fn alto_key(k: Key) -> Option<(usize, u8)> {
     use Key::*;
-    Some(match k {
+    Some(match k.without_keypad() {
         Num5 => (0, 0), Num4 => (0, 1), Num6 => (0, 2), E => (0, 3), Num7 => (0, 4), D => (0, 5),
         U => (0, 6), V => (0, 7), Num0 => (0, 8), K => (0, 9), Minus => (0, 10), P => (0, 11),
         Slash => (0, 12), Backslash => (0, 13), Insert | F4 => (0, 14), Backspace => (0, 15),
@@ -63,10 +68,11 @@ pub fn alto_key(k: Key) -> Option<(usize, u8)> {
         Quote => (1, 12), RBracket => (1, 13), F2 => (1, 14), F1 => (1, 15),
         Num1 => (2, 0), Escape => (2, 1), Tab => (2, 2), F => (2, 3), LCtrl | RCtrl => (2, 4),
         C => (2, 5), J => (2, 6), B => (2, 7), Z => (2, 8), LShift => (2, 9), Period => (2, 10),
-        Semicolon => (2, 11), Return | KpEnter => (2, 12), Backquote => (2, 13), Delete => (2, 14),
+        Semicolon => (2, 11), Return => (2, 12), Backquote => (2, 13), Delete => (2, 14),
         R => (3, 0), T => (3, 1), G => (3, 2), Y => (3, 3), H => (3, 4), Num8 => (3, 5),
         N => (3, 6), M => (3, 7), CapsLock => (3, 8), Space => (3, 9), LBracket => (3, 10),
         Equals => (3, 11), RShift => (3, 12), F3 => (3, 13),
+        F10 => (2, 15), F11 => (3, 14), F12 => (3, 15),
         _ => return None,
     })
 }

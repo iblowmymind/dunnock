@@ -372,40 +372,42 @@ impl Dandelion {
     /// the host key is labelled with).
     pub fn key_label(key: Key) -> Option<&'static str> {
         use Key::*;
+        let key = key.without_keypad();
         Some(match key {
             Backspace => "BACK\nSPACE",
             // Cedar 6.1 TerminalDefs.Arrow (61) and TIPMatcher.AsciiAction.
             Backquote => "`\n←",
-            Return | KpEnter => "RETURN",
+            Return => "RETURN",
+            Tab => "PARA\nTAB",
             LShift | RShift => "SHIFT",
             CapsLock => "LOCK",
             Backslash => "FONT\n(\\ |)",
             Escape => "STOP",
             Delete => "DELETE",
-            RAlt => "DEFN/\nEXPAND",
-            LAlt => "KEYBOARD",
-            Right => "OPEN",
-            Left => "PROPS",
-            Up => "COPY",
-            Down => "MOVE",
-            PageUp => "FIND",
-            PageDown => "SAME",
-            End => "SKIP/\nNEXT",
-            Home => "UNDO",
+            RAlt | Left => "DEF'N/\nEXPAND",
+            LAlt | F11 => "KEYBOARD",
+            LCtrl | RCtrl => "PROP'S\n(CTRL)",
+            F12 => "PROP'S",
+            Up => "OPEN",
+            Down => "UNDO",
+            Right => "SKIP/\nNEXT",
+            PageUp => "COPY",
+            PageDown => "MOVE",
+            Home => "SAME",
+            End => "FIND",
+            Insert => "AGAIN",
+            ScrollLock => "HELP",
             F1 => "CENTER",
             F2 => "BOLD",
             F3 => "ITALICS",
-            F4 => "T1",
-            F5 => "T10",
+            F4 => "DEFAULTS",
+            F5 => "SUB-\nSCRIPT",
             F6 => "UNDER-\nLINE",
             F7 => "SUPER-\nSCRIPT",
             F8 => "LARGER/\nSMALLER",
             F9 => "MARGINS",
             F10 => "FONT",
-            F11 => "HELP",
-            F12 => "AGAIN",
-            Insert => "SUB-\nSCRIPT",
-            Pause => "DEFAULTS",
+            ArrowTab => "TAB",
             Space => "",
             _ if Self::key_code(key).is_some() => "",
             _ => return None,
@@ -413,47 +415,47 @@ impl Dandelion {
     }
 
     /// Host key to 8010 keyboard code (Darkstar's code chart).  The layout
-    /// follows the 6085 one, with the 8010's closest keys.
+    /// is GVWin's, as the 6085's and the ViewBoards' is; Ctrl and Alt are
+    /// what Lisp takes for them (1108 User's Guide).
     pub(crate) fn key_code(key: Key) -> Option<u8> {
         use Key::*;
-        Some(match key {
+        Some(match key.without_keypad() {
             A => 0x5c, B => 0x48, C => 0x4a, D => 0x5a, E => 0x6a, F => 0x59, G => 0x58, H => 0x57,
             I => 0x65, J => 0x56, K => 0x55, L => 0x54, M => 0x46, N => 0x47, O => 0x64, P => 0x63,
             Q => 0x6c, R => 0x69, S => 0x5b, T => 0x68, U => 0x66, V => 0x49, W => 0x6b, X => 0x4b,
             Y => 0x67, Z => 0x4c,
             Num0 => 0x73, Num1 => 0x7c, Num2 => 0x7b, Num3 => 0x7a, Num4 => 0x79, Num5 => 0x78,
             Num6 => 0x77, Num7 => 0x76, Num8 => 0x75, Num9 => 0x74,
-            Minus => 0x72, Equals => 0x71, Return | KpEnter => 0x50, Space => 0x36, Backspace => 0x70,
+            Minus => 0x72, Equals => 0x71, Return => 0x50, Space => 0x36, Backspace => 0x70,
             LBracket => 0x62, RBracket => 0x61, Period => 0x44, Comma => 0x45, Slash => 0x43,
             Semicolon => 0x53, Quote => 0x52, Backquote => 0x51, Tab => 0x6d,
             CapsLock => 0x5e, LShift => 0x5f, RShift => 0x42,
             Backslash => 0x33,        // FONT, which is also \ | on this keyboard
             Escape => 0x35,           // STOP
             Delete => 0x3b,           // DELETE
-            RAlt => 0x30,             // DEFN/EXPAND
-            LAlt => 0x32,             // KEYBOARD
-            Right => 0x37,            // OPEN
-            Left => 0x17,             // PROPS
-            Up => 0x19,               // COPY
-            Down => 0x18,             // MOVE
-            PageUp => 0x39,           // FIND
-            PageDown => 0x28,         // SAME
-            End => 0x22,              // SKIP/NEXT
-            Home => 0x15,             // UNDO
+            RAlt | Left => 0x30,      // DEF'N/EXPAND
+            LAlt | F11 => 0x32,       // KEYBOARD
+            LCtrl | RCtrl | F12 => 0x17, // PROP'S: Lisp's CTRL
+            Up => 0x37,               // OPEN: Lisp's META
+            Down => 0x15,             // UNDO
+            Right => 0x22,            // SKIP/NEXT
+            PageUp => 0x19,           // COPY
+            PageDown => 0x18,         // MOVE
+            Home => 0x38,             // SAME, as Star takes it (the chart says 28)
+            End => 0x39,              // FIND
+            Insert => 0x3a,           // AGAIN
+            ScrollLock => 0x23,       // HELP
             F1 => 0x1d,               // CENTER
             F2 => 0x1c,               // BOLD
             F3 => 0x1b,               // ITALICS
-            F4 => 0x1e,               // T1 (CASE on the 6085)
-            F5 => 0x11,               // T10 (STRIKEOUT on the 6085)
+            F4 => 0x12,               // DEFAULTS
+            F5 => 0x14,               // SUBSCRIPT
             F6 => 0x1a,               // UNDERLINE
             F7 => 0x16,               // SUPERSCRIPT
             F8 => 0x13,               // LARGER/SMALLER
             F9 => 0x24,               // MARGINS
             F10 => 0x33,              // FONT
-            F11 => 0x23,              // HELP
-            F12 => 0x3a,              // AGAIN
-            Insert => 0x14,           // SUBSCRIPT
-            Pause => 0x12,            // DEFAULTS
+            ArrowTab => 0x7d,         // the single-arrow TAB
             _ => return None,
         })
     }
@@ -488,6 +490,10 @@ impl Machine for Dandelion {
         if let Some(c) = Self::key_code(key) {
             self.dev.kbd.key(c, down);
         }
+    }
+
+    fn raw_key(&mut self, code: u8, down: bool) {
+        self.dev.kbd.key(code & 0x7f, down);
     }
 
     fn key_watch(&self) -> Option<&crate::machine::key_watch::KeyWatch> {

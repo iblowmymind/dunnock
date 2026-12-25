@@ -189,7 +189,7 @@ impl ApplicationHandler<eframe::UserEvent> for Keyboard<'_> {
 }
 
 /// The key at a place on the host keyboard, whatever its layout prints on
-/// it. The numeric keypad's are the main digits.
+/// it.
 fn key(physical: PhysicalKey) -> Option<Key> {
     use KeyCode as C;
     let PhysicalKey::Code(code) = physical else { return None };
@@ -199,12 +199,12 @@ fn key(physical: PhysicalKey) -> Option<Key> {
         C::KeyM => Key::M, C::KeyN => Key::N, C::KeyO => Key::O, C::KeyP => Key::P, C::KeyQ => Key::Q, C::KeyR => Key::R,
         C::KeyS => Key::S, C::KeyT => Key::T, C::KeyU => Key::U, C::KeyV => Key::V, C::KeyW => Key::W, C::KeyX => Key::X,
         C::KeyY => Key::Y, C::KeyZ => Key::Z,
-        C::Digit0 | C::Numpad0 => Key::Num0, C::Digit1 | C::Numpad1 => Key::Num1, C::Digit2 | C::Numpad2 => Key::Num2, C::Digit3 | C::Numpad3 => Key::Num3, C::Digit4 | C::Numpad4 => Key::Num4,
-        C::Digit5 | C::Numpad5 => Key::Num5, C::Digit6 | C::Numpad6 => Key::Num6, C::Digit7 | C::Numpad7 => Key::Num7, C::Digit8 | C::Numpad8 => Key::Num8, C::Digit9 | C::Numpad9 => Key::Num9,
-        C::Minus | C::NumpadSubtract => Key::Minus, C::Equal | C::NumpadAdd => Key::Equals, C::BracketLeft => Key::LBracket, C::BracketRight => Key::RBracket,
+        C::Digit0 => Key::Num0, C::Digit1 => Key::Num1, C::Digit2 => Key::Num2, C::Digit3 => Key::Num3, C::Digit4 => Key::Num4,
+        C::Digit5 => Key::Num5, C::Digit6 => Key::Num6, C::Digit7 => Key::Num7, C::Digit8 => Key::Num8, C::Digit9 => Key::Num9,
+        C::Minus => Key::Minus, C::Equal | C::NumpadEqual => Key::Equals, C::BracketLeft => Key::LBracket, C::BracketRight => Key::RBracket,
         C::Semicolon => Key::Semicolon, C::Quote => Key::Quote, C::Backquote => Key::Backquote, C::Backslash => Key::Backslash,
-        C::Comma => Key::Comma, C::Period | C::NumpadDecimal => Key::Period, C::Slash | C::NumpadDivide => Key::Slash, C::Space => Key::Space,
-        C::Enter | C::NumpadEnter => Key::Return, C::Backspace => Key::Backspace, C::Tab => Key::Tab, C::Escape => Key::Escape,
+        C::Comma => Key::Comma, C::Period => Key::Period, C::Slash => Key::Slash, C::Space => Key::Space,
+        C::Enter => Key::Return, C::Backspace => Key::Backspace, C::Tab => Key::Tab, C::Escape => Key::Escape,
         C::CapsLock => Key::CapsLock,
         C::ShiftLeft => Key::LShift, C::ShiftRight => Key::RShift, C::ControlLeft => Key::LCtrl, C::ControlRight => Key::RCtrl,
         C::AltLeft => Key::LAlt, C::AltRight => Key::RAlt, C::SuperLeft => Key::LMeta, C::SuperRight => Key::RMeta,
@@ -214,7 +214,13 @@ fn key(physical: PhysicalKey) -> Option<Key> {
         C::Home => Key::Home, C::End => Key::End, C::PageUp => Key::PageUp, C::PageDown => Key::PageDown,
         C::Insert => Key::Insert, C::Delete => Key::Delete,
         C::PrintScreen => Key::PrintScreen, C::ScrollLock => Key::ScrollLock, C::Pause => Key::Pause,
+        // Where a PC has those three, an Apple keyboard has these.
+        C::F13 => Key::PrintScreen, C::F14 => Key::ScrollLock, C::F15 => Key::Pause,
         C::NumLock => Key::NumLock,
+        C::Numpad0 => Key::Kp0, C::Numpad1 => Key::Kp1, C::Numpad2 => Key::Kp2, C::Numpad3 => Key::Kp3, C::Numpad4 => Key::Kp4,
+        C::Numpad5 => Key::Kp5, C::Numpad6 => Key::Kp6, C::Numpad7 => Key::Kp7, C::Numpad8 => Key::Kp8, C::Numpad9 => Key::Kp9,
+        C::NumpadAdd => Key::KpPlus, C::NumpadSubtract => Key::KpMinus, C::NumpadMultiply => Key::KpMultiply,
+        C::NumpadDivide => Key::KpDivide, C::NumpadDecimal => Key::KpPeriod, C::NumpadEnter => Key::KpEnter,
         _ => return None,
     })
 }

@@ -1258,23 +1258,28 @@ impl Daybreak {
         Some(match k {
             Backspace => "BACK\nSPACE",
             Tab => "TAB",
-            Return | KpEnter => "RETURN",
+            Return => "RETURN",
             LShift | RShift => "SHIFT",
             CapsLock => "LOCK",
             Backquote => "ESC\n(symbol)",
+            Backslash => "\\ |\n(` ~)",
             Escape => "STOP",
             Delete => "DELETE",
-            RAlt => "EXPAND",
+            RAlt | Left => "EXPAND",
             LAlt => "META",
-            LCtrl | RCtrl => "KEYBOARD\n(CTRL)",
-            Right => "OPEN\n(HELP)",
-            Left => "PROPS\n(EDIT)",
-            Up => "COPY",
-            Down => "MOVE",
-            PageUp => "FIND",
-            PageDown => "SAME",
-            End => "NEXT",
-            Home => "UNDO",
+            LCtrl | RCtrl => "PROPS\n(CTRL)",
+            F11 => "KEYBOARD",
+            F12 => "PROPS\n(EDIT)",
+            Up => "OPEN\n(HELP)",
+            Down => "UNDO",
+            Right => "NEXT",
+            PageUp => "COPY",
+            PageDown => "MOVE",
+            Home => "SAME",
+            End => "FIND",
+            Insert => "AGAIN",
+            NumLock => "CLEAR\n(DO IT)",
+            KpEnter => ",",
             F1 => "CENTER",
             F2 => "BOLD",
             F3 => "ITALIC",
@@ -1285,8 +1290,6 @@ impl Daybreak {
             F8 => "LARGER/\nSMALLER",
             F9 => "MARGINS",
             F10 => "FONT\n(LOOKS)",
-            F11 => "CLEAR\n(DO IT)",
-            F12 => "AGAIN",
             Space => "",
             _ if Self::key_code(k).is_some() => "",
             _ => return None,
@@ -1296,6 +1299,8 @@ impl Daybreak {
     /// Host key to 6085 keyboard station code.  Station codes were read off
     /// the machine: each was held down and the bit it sets in Pilot's
     /// keyboard bitmap identified. Names in comments are the 6085's; the 1186 relabels a few.
+    /// The layout is GVWin's (gvwin-port), as the 8010's and the ViewBoards'
+    /// is; Ctrl and Alt are what Lisp takes for them.
     pub(crate) fn key_code(k: Key) -> Option<u8> {
         use Key::*;
         Some(match k {
@@ -1308,22 +1313,24 @@ impl Daybreak {
             Comma => 54, Period => 55, Slash => 56, Space => 61,
             Backspace => 17,          // Back Space
             Tab => 18,                // (Para)Tab
-            Return | KpEnter => 31,   // NewPara (Return)
+            Return => 31,             // NewPara (Return)
             LShift => 45, RShift => 57, CapsLock => 109,
             Backquote => 4,           // the key left of 1 (ESC on the 1186, a symbol key)
+            Backslash => 44,          // \ |, beside RETURN, as seen in ViewPoint (` ~ on the 1186)
             Escape => 84,             // STOP
             Delete => 85,             // DELETE
-            RAlt => 63,               // DEFINE/EXPAND ("EXPAND")
+            RAlt | Left => 63,        // DEFINE/EXPAND ("EXPAND")
             LAlt => 46,               // META (the 1186's left Alt)
-            LCtrl | RCtrl => 58,      // KEYBOARD: Ctrl in PC Emulation (pcetrain: <KEYBOARD> = Ctrl)
-            Right => 93,              // OPEN ("HELP")
-            Left => 94,               // PROPS ("EDIT")
-            Up => 89,                 // COPY
-            Down => 92,               // MOVE
-            PageUp => 88,             // FIND
-            PageDown => 91,           // SAME
-            End => 72,                // SKIP/NEXT ("NEXT", keypad)
-            Home => 86,               // UNDO
+            LCtrl | RCtrl | F12 => 94, // PROPS ("EDIT"): Lisp's CTRL (1186 User's Guide)
+            F11 => 58,                // KEYBOARD: Ctrl in PC Emulation (pcetrain: <KEYBOARD> = Ctrl)
+            Up => 93,                 // OPEN ("HELP")
+            Down => 86,               // UNDO
+            Right => 72,              // SKIP/NEXT ("NEXT", keypad)
+            PageUp => 89,             // COPY
+            PageDown => 92,           // MOVE
+            Home => 91,               // SAME
+            End => 88,                // FIND
+            Insert => 87,             // AGAIN
             F1 => 99,                 // CENTER
             F2 => 100,                // BOLD
             F3 => 101,                // ITALIC
@@ -1334,10 +1341,10 @@ impl Daybreak {
             F8 => 106,                // LARGER/SMALLER
             F9 => 107,                // MARGINS
             F10 => 108,               // FONT ("LOOKS")
-            F11 => 68,                // CLEAR ("PrtSc / DO IT", keypad)
-            F12 => 87,                // AGAIN
+            NumLock => 68,            // CLEAR ("PrtSc / DO IT", keypad)
             Kp7 => 69, Kp8 => 70, Kp9 => 71, Kp4 => 73, Kp5 => 74, Kp6 => 75,
             Kp1 => 77, Kp2 => 78, Kp3 => 79, Kp0 => 80, KpPeriod => 82,
+            KpEnter => 83,            // the keypad's comma
             KpPlus => 64, KpMinus => 65, KpMultiply => 66, KpDivide => 67,
             _ => return None,
         })
@@ -1476,11 +1483,6 @@ impl Machine for Daybreak {
     fn raw_key(&mut self, code: u8, down: bool) {
         let c = code & 0x7f;
         self.keys.push_back((0, if down { c } else { c | KEY_UP }));
-    }
-
-    fn key_for(&self, c: char) -> Option<(Key, bool)> {
-        // This keyboard has no \ or |.
-        Key::from_char(c).filter(|(key, _)| Self::key_code(*key).is_some())
     }
 
     fn key_watch(&self) -> Option<&crate::machine::key_watch::KeyWatch> {

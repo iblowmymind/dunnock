@@ -88,7 +88,7 @@ the focus.
 |---|---|
 | `floppy PATH`, `eject` | change or remove the floppy |
 | `type TEXT`, `tty TEXT` | type on the keyboard, or at the maintenance TTY |
-| `key NAME`, `keydown NAME`, `keyup NAME` | press and release, hold, or let go of a key |
+| `key NAME`, `keydown NAME`, `keyup NAME` | press and release, hold, or let go of a key, named as on your keyboard (`F2`, `Up`, `ScrollLock`, `KP7`) |
 | `scan CODE`, `scandown CODE`, `scanup CODE` | the same for a raw code of the emulated keyboard |
 | `mouse DX DY` | move the mouse |
 | `click [left\|middle\|right]`, `press`, `release` | mouse buttons |
@@ -111,6 +111,50 @@ releases them. A few keys never reach a program:
 | Windows | Ctrl+Alt+Del and Win+L |
 | Linux, X11 | the console switches, Ctrl+Alt+F1 to F12 |
 | Linux, Wayland | what the desktop keeps back. It may ask you first; the status bar says when it cannot be asked at all |
+
+## Keys
+
+Help > Keyboard shows your keyboard with what each key is on the machine, and
+the machine's own keyboard with the keys that press it.
+
+The 6085s, the 8010 and the ViewBoards share GVWin's layout:
+
+| Key | Is | Key | Is |
+|---|---|---|---|
+| F1 | CENTER | Up | OPEN |
+| F2 | BOLD | Down | UNDO |
+| F3 | ITALIC | Left | EXPAND |
+| F4 | CASE (8010: DEFAULTS) | Right | NEXT |
+| F5 | STRIKEOUT (8010: SUBSCRIPT) | Page Up | COPY |
+| F6 | UNDERLINE | Page Down | MOVE |
+| F7 | SUPER/SUB (8010: SUPERSCRIPT) | Home | SAME |
+| F8 | LARGER/SMALLER | End | FIND |
+| F9 | MARGINS | Insert | AGAIN |
+| F10 | FONT | Delete | DELETE |
+| F11 | KEYBOARD | Esc | STOP |
+| F12 | PROPS | Scroll Lock | HELP (not on the 6085) |
+
+On the 6085s and the 8010, Ctrl is PROPS, which Lisp takes for its CTRL. Left
+Alt is META on the 6085s and KEYBOARD on the 8010, where Lisp's META is OPEN.
+On the Alto, the Dolphin and the Dorado, F1 to F3 are the three blank keys, F4
+is LF, F5 to F9 the keyset, F10 to F12 the ADL keyboard's FL3, FL4 and FR5, and
+Pause the boot button.
+
+While the mouse is captured, Cmd (the Windows key on a PC) gives the keys a
+laptop lacks, on every machine:
+
+| With Cmd | Is |
+|---|---|
+| 0 to 9, `.`, `=`, `-`, X, `/` | the keypad's 0 to 9, `.`, `+`, `-`, `*`, `/` |
+| `,` | the keypad's Enter |
+| A | Insert (AGAIN) |
+| B | Pause (the Alto's boot button) |
+| C | Num Lock (CLEAR) |
+| H | Scroll Lock (HELP) |
+| `` ` `` | the 8010's TAB key left of 1 |
+
+On a MacBook, fn with the arrow keys gives Page Up, Page Down, Home and End, and
+fn with delete gives Delete.
 
 ## What the emulator guards
 

@@ -57,7 +57,7 @@ fn star() -> Board {
     ]);
     b.row(0.0, 1.5, &[("AGAIN", 0x3a, 1.0), ("DELETE", 0x3b, 1.5)]);
     b.row(0.0, 2.5, &[("FIND", 0x39, 1.0), ("COPY", 0x19, 1.5)]);
-    b.row(0.0, 3.5, &[("SAME", 0x28, 1.0), ("MOVE", 0x18, 1.5)]);
+    b.row(0.0, 3.5, &[("SAME", 0x38, 1.0), ("MOVE", 0x18, 1.5)]);
     b.row(0.0, 4.5, &[("OPEN", 0x37, 1.0), ("PROP'S", 0x17, 1.5)]);
     b.letters(3.0, 1.5, &[
         ("TAB", 0x7d), ("1", 0x7c), ("2", 0x7b), ("3", 0x7a), ("4", 0x79), ("5", 0x78), ("6", 0x77),
@@ -119,7 +119,7 @@ fn daybreak() -> Board {
     b.key(3.0, 3.5, 1.75, 1.0, "LOCK", 109);
     b.letters(4.75, 3.5, &[
         ("A", 33), ("S", 34), ("D", 35), ("F", 36), ("G", 37), ("H", 38), ("J", 39), ("K", 40), ("L", 41),
-        (";", 42), ("'", 43), ("`", 44),
+        (";", 42), ("'", 43), ("\\\n(`)", 44),
     ]);
     b.key(3.0, 4.5, 2.25, 1.0, "SHIFT", 45);
     b.letters(5.25, 4.5, &[
@@ -137,8 +137,8 @@ fn daybreak() -> Board {
 }
 
 /// The Alto II's Microswitch keyboard, as Xerox drawing 217166 has it: the
-/// three keys at the right are blank. To its right, the boot button and the
-/// five-finger keyset.
+/// three keys at the right are blank. To its right, the boot button, the
+/// five-finger keyset and the three keys only the ADL keyboard has.
 fn alto() -> Board {
     const fn bit(word: u16, bit: u16) -> u16 {
         word * 16 + bit
@@ -168,9 +168,10 @@ fn alto() -> Board {
     ]);
     b.row(13.0, 3.0, &[("SHIFT", bit(3, 12), 2.0), ("", bit(3, 13), 1.0)]);
     b.key(3.5, 4.0, 8.75, 1.0, "SPACE", bit(3, 9));
+    b.letters(18.0, 4.0, &[("FL3", bit(2, 15)), ("FL4", bit(3, 14)), ("FR5", bit(3, 15))]);
     b.key(18.0, 0.0, 1.5, 1.0, "BOOT", crate::machine::alto_keyboard::BOOT_ID);
     for (i, legend) in ["KEYSET\n0", "KEYSET\n1", "KEYSET\n2", "KEYSET\n3", "KEYSET\n4"].into_iter().enumerate() {
-        b.key(18.0 + i as f32, 2.0, 1.0, 2.0, legend, crate::machine::alto_keyboard::KEYSET_ID + i as u16);
+        b.key(18.0 + i as f32, 1.5, 1.0, 2.0, legend, crate::machine::alto_keyboard::KEYSET_ID + i as u16);
     }
     b
 }

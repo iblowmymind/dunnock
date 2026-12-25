@@ -13,6 +13,8 @@ pub enum Key {
     PrintScreen, ScrollLock, Pause, NumLock,
     KpDivide, KpMultiply, KpMinus, KpPlus, KpEnter, KpPeriod,
     Kp0, Kp1, Kp2, Kp3, Kp4, Kp5, Kp6, Kp7, Kp8, Kp9,
+    /// The 8010's second TAB key, left of 1. No host key: see `with_command`.
+    ArrowTab,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +25,33 @@ pub enum MouseButton {
 }
 
 impl Key {
+    /// The key this one stands for while Cmd (the Windows key on a PC) is
+    /// held and the machine has the keyboard: those a laptop lacks. The same
+    /// on every machine, none of which has a use for Cmd itself.
+    pub fn with_command(self) -> Option<Key> {
+        use Key::*;
+        Some(match self {
+            Num0 => Kp0, Num1 => Kp1, Num2 => Kp2, Num3 => Kp3, Num4 => Kp4,
+            Num5 => Kp5, Num6 => Kp6, Num7 => Kp7, Num8 => Kp8, Num9 => Kp9,
+            Period => KpPeriod, Equals => KpPlus, Minus => KpMinus, X => KpMultiply, Slash => KpDivide,
+            Comma => KpEnter,
+            C => NumLock, A => Insert, H => ScrollLock, B => Pause, Backquote => ArrowTab,
+            _ => return None,
+        })
+    }
+
+    /// The main keyboard's key for one of the numeric keypad's, as on a
+    /// machine that has no keypad; any other key is itself.
+    pub fn without_keypad(self) -> Key {
+        use Key::*;
+        match self {
+            Kp0 => Num0, Kp1 => Num1, Kp2 => Num2, Kp3 => Num3, Kp4 => Num4,
+            Kp5 => Num5, Kp6 => Num6, Kp7 => Num7, Kp8 => Num8, Kp9 => Num9,
+            KpPeriod => Period, KpPlus => Equals, KpMinus => Minus, KpDivide => Slash, KpEnter => Return,
+            _ => self,
+        }
+    }
+
     /// Parse a key name as used on the command line / in scripts (e.g. "F2", "a", "Return").
     pub fn from_name(s: &str) -> Option<Key> {
         use Key::*;
@@ -40,6 +69,11 @@ impl Key {
             "CAPSLOCK" => CapsLock, "LSHIFT" | "SHIFT" => LShift, "RSHIFT" => RShift,
             "LCTRL" | "CTRL" => LCtrl, "RCTRL" => RCtrl, "LALT" | "ALT" => LAlt, "RALT" => RAlt,
             "LMETA" | "META" | "CMD" | "WIN" => LMeta, "RMETA" => RMeta, "PAUSE" => Pause,
+            "PRINTSCREEN" => PrintScreen, "SCROLLLOCK" => ScrollLock, "NUMLOCK" => NumLock,
+            "KP0" => Kp0, "KP1" => Kp1, "KP2" => Kp2, "KP3" => Kp3, "KP4" => Kp4,
+            "KP5" => Kp5, "KP6" => Kp6, "KP7" => Kp7, "KP8" => Kp8, "KP9" => Kp9,
+            "KP+" => KpPlus, "KP-" => KpMinus, "KP*" => KpMultiply, "KP/" => KpDivide, "KP." => KpPeriod, "KPENTER" => KpEnter,
+            "ARROWTAB" => ArrowTab,
             "F1" => F1, "F2" => F2, "F3" => F3, "F4" => F4, "F5" => F5, "F6" => F6,
             "F7" => F7, "F8" => F8, "F9" => F9, "F10" => F10, "F11" => F11, "F12" => F12,
             "UP" => Up, "DOWN" => Down, "LEFT" => Left, "RIGHT" => Right, "HOME" => Home, "END" => End,

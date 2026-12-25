@@ -206,7 +206,8 @@ type Confirm = Box<dyn FnOnce(&mut Session)>;
 /// A key or mouse button the guest sees held down.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Held {
-    Key(Key),
+    /// The host key, and the one the guest was given for it.
+    Key { host: Key, guest: Key },
     Button(MouseButton),
 }
 
@@ -930,7 +931,7 @@ impl Session {
         self.with_machine(|m| {
             for h in held {
                 match h {
-                    Held::Key(k) => m.key(k, false),
+                    Held::Key { guest, .. } => m.key(guest, false),
                     Held::Button(b) => m.mouse_button(b, false),
                 }
             }
@@ -968,19 +969,16 @@ impl Session {
         let mut g = self.core.lock();
         let Some(m) = g.machine.as_mut() else { return };
         let held = &mut self.held;
-        // Whether the guest is to be told: not of the release of a key it
-        // never saw go down.
-        let mut hold = |h: Held, down: bool| {
-            let was_down = held.contains(&h);
-            held.retain(|x| *x != h);
+        for (host, down) in keys {
+            // A release is of the key the guest saw go down, if it did.
+            let was = held.iter().position(|h| matches!(h, Held::Key { host: k, .. } if *k == host)).map(|i| held.remove(i));
             if down {
-                held.push(h);
-            }
-            down || was_down
-        };
-        for (key, down) in keys {
-            if hold(Held::Key(key), down) {
-                m.key(key, down);
+                let command = captured && held.iter().any(|h| matches!(h, Held::Key { host: Key::LMeta | Key::RMeta, .. }));
+                let guest = if command { host.with_command().unwrap_or(host) } else { host };
+                held.push(Held::Key { host, guest });
+                m.key(guest, true);
+            } else if let Some(Held::Key { guest, .. }) = was {
+                m.key(guest, false);
             }
         }
         for e in events {
@@ -995,7 +993,12 @@ impl Session {
                         egui::PointerButton::Middle => MouseButton::Middle,
                         _ => continue,
                     };
-                    if hold(Held::Button(b), pressed) {
+                    let was_down = held.contains(&Held::Button(b));
+                    held.retain(|h| *h != Held::Button(b));
+                    if pressed {
+                        held.push(Held::Button(b));
+                    }
+                    if pressed || was_down {
                         m.mouse_button(b, pressed);
                     }
                 }
