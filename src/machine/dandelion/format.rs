@@ -29,6 +29,8 @@ use std::path::Path;
 
 const HEADER_AM: u32 = 0x1a141;
 const FIELD_AM: u32 = 0x1a143;
+/// An SA4000 drive has no address marks: a word of ones synchronizes every field.
+const SYNC: u32 = 0x1ffff;
 const CRC: u32 = 0x2beef;
 const TRAILER: u32 = 0x2dead;
 /// Sectors per track for `kind`.
@@ -85,6 +87,7 @@ fn header_pos(kind: DriveType, s: usize) -> usize {
 fn track(kind: DriveType, cyl: usize, head: usize, cyl0: bool, label: impl Fn(usize) -> [u16; 12], data: impl Fn(usize) -> [u16; 256]) -> Vec<u32> {
     let wpt = kind.words_per_track();
     let n = sectors(kind);
+    let (header_am, field_am) = if kind.sa4000() { (SYNC, SYNC) } else { (HEADER_AM, FIELD_AM) };
     let mut t = vec![0u32; wpt];
     // Cylinder 0's fields sit one word earlier and its label and data
     // fields carry a third trailer word; after the first sector, a few words
@@ -92,7 +95,7 @@ fn track(kind: DriveType, cyl: usize, head: usize, cyl0: bool, label: impl Fn(us
     let (lab_off, dat_off, trailers, residue) = if cyl0 { (15, 41, 3, 2) } else { (16, 42, 2, 3) };
     for s in 0..n {
         let hp = header_pos(kind, s);
-        t[hp] = HEADER_AM;
+        t[hp] = header_am;
         t[hp + 1] = cyl as u32;
         t[hp + 2] = ((head << 8) | s) as u32;
         t[hp + 3] = CRC;
@@ -104,7 +107,7 @@ fn track(kind: DriveType, cyl: usize, head: usize, cyl0: bool, label: impl Fn(us
             }
         }
         let lp = hp + lab_off;
-        t[lp] = FIELD_AM;
+        t[lp] = field_am;
         for (i, w) in label(s).iter().enumerate() {
             t[lp + 1 + i] = *w as u32;
         }
@@ -118,7 +121,7 @@ fn track(kind: DriveType, cyl: usize, head: usize, cyl0: bool, label: impl Fn(us
             }
         }
         let dp = hp + dat_off;
-        t[dp] = FIELD_AM;
+        t[dp] = field_am;
         for (i, w) in data(s).iter().enumerate() {
             t[dp + 1 + i] = *w as u32;
         }
@@ -237,9 +240,9 @@ mod tests {
         assert_eq!(t.len(), DriveType::Sa4008.words_per_track());
         for s in 0..SA4_SECTORS {
             let hp = SA4_SECTOR_WORDS * s + 12;
-            assert_eq!(t[hp], HEADER_AM);
+            assert_eq!(t[hp], SYNC);
             assert_eq!((t[hp + 1], t[hp + 2]), (3, ((5 << 8) | s) as u32));
-            assert_eq!(t[hp + 42], FIELD_AM);
+            assert_eq!(t[hp + 42], SYNC);
         }
     }
 

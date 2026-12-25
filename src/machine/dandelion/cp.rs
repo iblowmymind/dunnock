@@ -364,7 +364,7 @@ impl DlionCp {
                 0x2 => {
                     self.xbus = match dev.trident.as_mut() {
                         Some(t) => t.read_kidata(&mut dev.wake),
-                        None => dev.disk.read_kidata(&mut dev.wake),
+                        None => dev.disk.read_kidata(dev.sched.now(), &mut dev.wake),
                     }
                 }
                 0x3 => self.xbus = dev.trident.as_ref().map(|t| t.read_kstatus()).unwrap_or_else(|| dev.disk.read_kstatus()),
@@ -578,7 +578,7 @@ impl DlionCp {
                 0x1 => self.write_iop_ctl(self.xbus as u8, &mut dev.wake),
                 0x2 => match dev.trident.as_mut() {
                     Some(t) => t.set_kodata(self.xbus, &mut dev.wake),
-                    None => dev.disk.set_kodata(self.xbus, &mut dev.wake),
+                    None => dev.disk.set_kodata(self.xbus, dev.sched.now(), &mut dev.wake),
                 },
                 0x3 => match dev.trident.as_mut() {
                     Some(t) => t.set_kctl(self.xbus, &mut dev.wake),

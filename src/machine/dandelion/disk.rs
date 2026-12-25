@@ -35,23 +35,27 @@ const FLUSH_EVERY: Duration = Duration::from_millis(250);
 pub const WORDS_PER_TRACK: usize = 5325;
 /// Time for one word to pass under the head (27 CP cycles, ~3.6 us).
 pub const DISK_WORD_NS: u64 = 3699;
-/// SA4008: 28 sectors of 320 words. At 7.14 MHz a word takes 2.24 us, just
-/// over one CP round (15 cycles, 2.06 us): the disk task's slack is so small
-/// that the emulated CP's task-switch jitter overruns writes, so the word
-/// time is 18 CP cycles (2.47 us, the drive turning at about 2700 rpm).
+/// SA4008: 28 sectors of 320 words at 2964 rpm (SA4000 OEM manual 1.2.1).
 pub const SA4_SECTORS: usize = 28;
 pub const SA4_SECTOR_WORDS: usize = 320;
 pub const SA4_WORDS_PER_TRACK: usize = SA4_SECTORS * SA4_SECTOR_WORDS;
-pub const SA4_WORD_NS: u64 = 2466;
-const SEEK_NS: u64 = 25_000_000;
-/// Length of the SA4000's sector pulse, in word times.
-const SECTOR_PULSE_WORDS: usize = 2;
+pub const SA4_WORD_NS: u64 = 2259;
+/// An SA4000 word takes barely longer than a round of the CP's clicks (15
+/// cycles), after which the disk task still has to reach the cycle that moves
+/// the word. The controller therefore asks for service a little before it
+/// needs the word (Hardware Reference 6.1.3): three CP cycles.
+const SERVICE_LEAD_NS: u64 = 3 * super::CP_CYCLE_NS;
 
 /// A word written as an address mark. The controller syncs on whatever
 /// mark word the microcode wrote: A141/A143 from the Pilot and boot
 /// microcode, FFFF from the SA4000 diagnostics' formatter.
 const AM_FLAG: u32 = 0x10000;
 const HEADER_AM: u32 = 0x1a141;
+/// What an address mark looks like when read back from an SA1000 drive: the
+/// data separator is only finding its place in the mark, and gets just its
+/// last bits, which tell headers from other fields, right. The boot
+/// diagnostics (0702, 0740) expect 6665 from a header's A141.
+const SEPARATED_AM: u32 = 0x6664;
 const FAKE_CRC: u32 = 0x2beef;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +87,27 @@ impl DriveType {
             SA4_WORDS_PER_TRACK
         } else {
             WORDS_PER_TRACK
+        }
+    }
+
+    /// Time until SeekComplete after moving over `tracks` cylinders, from the
+    /// one-track, average (a third of the way) and full access times of the
+    /// SA1000, Q2000 and SA4000 OEM manuals. The Q2080's manual gives none:
+    /// its average is Disk/Trend's, the others are the Q2040's.
+    fn seek_ns(self, tracks: usize) -> u64 {
+        let [one, average, full] = match self {
+            DriveType::Q2040 => [15_000_000, 60_000_000, 100_000_000],
+            DriveType::Q2080 => [15_000_000, 50_000_000, 100_000_000],
+            DriveType::Sa4008 => [20_000_000, 65_000_000, 140_000_000],
+            DriveType::Sa1004 | DriveType::None => [19_000_000, 70_000_000, 150_000_000],
+        };
+        let last = self.geometry().0 as u64 - 1;
+        let third = last / 3;
+        let tracks = (tracks as u64).clamp(1, last);
+        if tracks <= third {
+            one + (average - one) * (tracks - 1) / (third - 1)
+        } else {
+            average + (full - average) * (tracks - third) / (last - third)
         }
     }
 
@@ -330,7 +355,10 @@ impl Sa1000Drive {
     }
 
     fn write(&mut self, w: u32) {
-        let i = self.idx();
+        self.write_at(self.idx(), w);
+    }
+
+    fn write_at(&mut self, i: usize, w: u32) {
         self.tracks[i] = w;
         self.dirty = true;
         let t = i / self.kind.words_per_track();
@@ -357,7 +385,7 @@ impl Sa1000Drive {
             let delta = self.step_count as i64 * if self.direction_in { 1 } else { -1 };
             self.dest_cylinder = (self.cylinder as i64 + delta).clamp(0, self.cylinders as i64 - 1) as usize;
             self.step_count = 0;
-            sched.schedule(SEEK_NS, Ev::DiskSeekDone);
+            sched.schedule(self.kind.seek_ns(delta.unsigned_abs() as usize), Ev::DiskSeekDone);
         }
     }
 }
@@ -383,6 +411,19 @@ enum Phase {
     WaitAm,
     RData,
     RCrc,
+}
+
+/// The word an SA4000's controller is still waiting for, its request for the
+/// next one already made.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Late {
+    None,
+    /// Read from the disk, not yet taken by the microcode.
+    Read(u32),
+    /// Its place on the disk has come, with these flags.
+    Write { at: usize, flags: u32 },
+    /// To be compared with this word of the disk.
+    Verify(u32),
 }
 
 const SR_FIRMWARE: u8 = 0;
@@ -416,6 +457,9 @@ pub struct ShugartController {
     vphase: Phase,
     rphase: Phase,
     count: u32,
+    late: Late,
+    /// When the last word came round.
+    word_at: u64,
     /// DUNNOCK_DISK_LOG: log controller commands.
     log: bool,
     last_kctl: u16,
@@ -453,6 +497,8 @@ impl ShugartController {
             vphase: Phase::WaitAm,
             rphase: Phase::WaitAm,
             count: 0,
+            late: Late::None,
+            word_at: 0,
             log: std::env::var_os("DUNNOCK_DISK_LOG").is_some(),
             last_kctl: 0,
         }
@@ -493,6 +539,39 @@ impl ShugartController {
         self.rphase = Phase::WaitAm;
         self.count = 0;
         self.pipe_len = 0;
+        self.late = Late::None;
+    }
+
+    /// The word that did not come in time: an SA4000 waits a little longer.
+    fn wait_for(&mut self, late: Late) {
+        if self.drive.kind.sa4000() {
+            self.late = late;
+        } else {
+            self.overrun = true;
+        }
+    }
+
+    /// The word still waited for, if the microcode is there in time.
+    fn take_late(&mut self, now: u64) -> Late {
+        let late = std::mem::replace(&mut self.late, Late::None);
+        if late != Late::None && now - self.word_at > SERVICE_LEAD_NS {
+            self.overrun = true;
+            return Late::None;
+        }
+        late
+    }
+
+    /// Write the microcode's next word, with `flags`, under the head.
+    fn write_next(&mut self, flags: u32) {
+        match self.pop() {
+            Some(v) => self.drive.write(v as u32 | flags),
+            None => {
+                if flags != 0 || self.drive.kind.sa4000() {
+                    self.drive.write(flags);
+                }
+                self.wait_for(Late::Write { at: self.drive.idx(), flags });
+            }
+        }
     }
 
     pub fn set_kctl(&mut self, v: u16, wake: &mut u8) {
@@ -569,7 +648,7 @@ impl ShugartController {
             | (self.write_fault as u16) << 3
             | (!self.drive.ready() as u16) << 4
             | (!self.drive.kind.sa4000() as u16) << 5 // ~SA1000/SA4000
-            | (!self.sector_status() as u16) << 6
+            | (self.sector_status() as u16) << 6
             | (self.index_found as u16) << 7
             | (self.firmware_enable as u16) << 8
             | ((self.drive.cylinder == 0) as u16) << 9
@@ -577,15 +656,10 @@ impl ShugartController {
             | (((!self.head_select) & 0x1f) as u16) << 11)
     }
 
-    /// KStatus bit 6: on an SA1000 drive the latched header tag (sector
-    /// found); on an SA4000 drive its raw sector line, which pulses at the
-    /// start of each sector (the diagnostics' interface test watches it).
+    /// KStatus bit 6, SectorFound/HeaderTag': an SA4000 drive's latched sector
+    /// pulse; on an SA1000 drive, that the last mark was not a header's.
     fn sector_status(&self) -> bool {
-        if self.drive.kind.sa4000() {
-            (1..=SECTOR_PULSE_WORDS).contains(&(self.drive.word_index % SA4_SECTOR_WORDS))
-        } else {
-            self.sector_found
-        }
+        self.sector_found == self.drive.kind.sa4000()
     }
 
     pub fn read_ktest(&self) -> u16 {
@@ -599,14 +673,25 @@ impl ShugartController {
         }
     }
 
-    pub fn set_kodata(&mut self, v: u16, wake: &mut u8) {
+    pub fn set_kodata(&mut self, v: u16, now: u64, wake: &mut u8) {
+        match self.take_late(now) {
+            Late::Write { at, flags } => return self.drive.write_at(at, v as u32 | flags),
+            Late::Verify(on_disk) => {
+                self.verify_error |= v as u32 != on_disk;
+                return;
+            }
+            Late::Read(_) | Late::None => {}
+        }
         self.push(v);
         if self.request == SR_WRITE_WORD {
             *wake &= !(1 << T_DISK);
         }
     }
 
-    pub fn read_kidata(&mut self, wake: &mut u8) -> u16 {
+    pub fn read_kidata(&mut self, now: u64, wake: &mut u8) -> u16 {
+        if let Late::Read(word) = self.take_late(now) {
+            return word as u16;
+        }
         if !self.read_word_ready {
             self.overrun = true;
         }
@@ -634,14 +719,20 @@ impl ShugartController {
                 *wake |= 1 << T_DISK;
             }
         }
-        if self.read_word_ready && self.transfer_enable && self.transfer == Transfer::Read && self.rphase == Phase::RData {
+        if self.late != Late::None {
             self.overrun = true;
+            self.late = Late::None;
+        }
+        self.word_at = sched.now();
+        if self.read_word_ready && self.transfer_enable && self.transfer == Transfer::Read && self.rphase == Phase::RData {
+            self.wait_for(Late::Read(self.read_data));
         }
         self.read_word_ready = true;
         self.read_data = self.drive.current;
-        // Sector marks: the SA4000 drive's own pulse at each sector start;
+        // Sector marks: the SA4000 drive's own pulse at each sector start,
+        // the first together with the index pulse;
         // an SA1000 drive has none, and the header's address mark serves.
-        let sector_mark = if self.drive.kind.sa4000() { self.drive.word_index % SA4_SECTOR_WORDS == 1 } else { self.read_data == HEADER_AM };
+        let sector_mark = if self.drive.kind.sa4000() { self.drive.word_index % SA4_SECTOR_WORDS == 0 } else { self.read_data == HEADER_AM };
         if sector_mark {
             self.sector_found = true;
             if self.drive.kind.sa4000() && self.request == SR_SECTOR {
@@ -665,10 +756,7 @@ impl ShugartController {
                     }
                 }
                 Phase::Preamble => {
-                    match self.pop() {
-                        Some(v) => self.drive.write(v as u32),
-                        None => self.overrun = true,
-                    }
+                    self.write_next(0);
                     wk = wants_write;
                     self.count += 1;
                     if self.count > 4 {
@@ -677,11 +765,7 @@ impl ShugartController {
                     }
                 }
                 Phase::AddressMark => {
-                    let v = self.pop().unwrap_or_else(|| {
-                        self.overrun = true;
-                        0
-                    });
-                    self.drive.write(v as u32 | 0x10000);
+                    self.write_next(AM_FLAG);
                     wk = wants_write;
                     self.wphase = Phase::Data;
                 }
@@ -693,10 +777,7 @@ impl ShugartController {
                         self.drive.write(FAKE_CRC);
                     } else {
                         self.count += 1;
-                        match self.pop() {
-                            Some(v) => self.drive.write(v as u32),
-                            None => self.overrun = true,
-                        }
+                        self.write_next(0);
                     }
                 }
                 Phase::Crc => {
@@ -721,11 +802,13 @@ impl ShugartController {
                     }
                 }
                 Phase::RData => {
-                    let wd = self.pop().unwrap_or(0);
+                    let wd = self.pop();
                     if self.read_data & 0x20000 != 0 {
                         self.crc_error = self.read_data != FAKE_CRC;
                         self.vphase = Phase::RCrc;
-                    } else if wd as u32 != self.read_data {
+                    } else if wd.is_none() && self.drive.kind.sa4000() {
+                        self.late = Late::Verify(self.read_data);
+                    } else if wd.unwrap_or(0) as u32 != self.read_data {
                         self.verify_error = true;
                     }
                     wk = true;
@@ -740,6 +823,9 @@ impl ShugartController {
                     if self.read_data & AM_FLAG != 0 {
                         wk = true;
                         self.rphase = Phase::RData;
+                        if !self.drive.kind.sa4000() {
+                            self.read_data = SEPARATED_AM | (self.read_data & 3);
+                        }
                     }
                 }
                 Phase::RData => {
@@ -761,6 +847,131 @@ impl ShugartController {
         if wk {
             *wake |= 1 << T_DISK;
         }
+    }
+}
+
+#[cfg(test)]
+mod boot_diagnostic_tests {
+    //! What Xerox's boot diagnostics (MoonBoot, on the Rigid Disk Diagnostics
+    //! floppy) measure on the drives: tests 0700-0703, 0704-0709, 0738-0741.
+    use super::*;
+
+    const SELECT: u16 = 0x0420;
+    const READ: u16 = 0x0430;
+    const SECTOR_FOUND: u16 = 0x40;
+
+    struct Bench {
+        disk: ShugartController,
+        sched: Scheduler<Ev>,
+        wake: u8,
+    }
+
+    impl Bench {
+        /// A drive whose track 0 has one field at word 12, after `mark`.
+        fn new(kind: DriveType, mark: u32) -> Bench {
+            let mut disk = ShugartController::new();
+            disk.drive.new_pack(kind, Path::new("/dev/null"));
+            disk.drive.tracks[12..15].copy_from_slice(&[AM_FLAG | mark, 0x1111, 0x2222]);
+            Bench { disk, sched: Scheduler::new(), wake: 0 }
+        }
+
+        fn kctl(&mut self, v: u16) {
+            self.disk.set_kctl(v, &mut self.wake);
+        }
+
+        fn word(&mut self) {
+            self.sched.advance(self.disk.drive.kind.word_ns());
+            self.disk.disk_word(&mut self.sched, &mut self.wake);
+        }
+
+        fn kidata(&mut self) -> u16 {
+            self.disk.read_kidata(self.sched.now(), &mut self.wake)
+        }
+
+        fn sector_found(&self) -> bool {
+            !self.disk.read_kstatus() & SECTOR_FOUND != 0
+        }
+    }
+
+    #[test]
+    fn an_address_mark_reads_back_as_the_data_separator_sees_it() {
+        for (kind, mark, seen) in [(DriveType::Q2040, 0xa141, 0x6665), (DriveType::Sa1004, 0xa143, 0x6667), (DriveType::Sa4008, 0xffff, 0xffff)] {
+            let mut b = Bench::new(kind, mark);
+            b.kctl(READ);
+            while b.wake == 0 {
+                b.word();
+            }
+            assert_eq!(b.kidata(), seen, "{kind:?}");
+            b.word();
+            assert_eq!(b.kidata(), 0x1111);
+        }
+    }
+
+    #[test]
+    fn an_sa4000s_sector_pulse_comes_with_the_index_and_stays_until_cleared() {
+        let mut b = Bench::new(DriveType::Sa4008, 0xffff);
+        b.kctl(SELECT);
+        for _ in 0..SA4_WORDS_PER_TRACK {
+            b.word();
+        }
+        assert!(b.disk.index_found && b.sector_found());
+        b.disk.clr_kflags(&mut b.wake);
+        let mut words = 0;
+        while !b.sector_found() {
+            b.word();
+            words += 1;
+        }
+        assert_eq!(words, SA4_SECTOR_WORDS);
+        b.word();
+        assert!(b.sector_found());
+    }
+
+    #[test]
+    fn a_word_taken_three_cycles_into_the_next_is_no_overrun_on_an_sa4000() {
+        for (late_ns, overrun) in [(SERVICE_LEAD_NS, false), (SERVICE_LEAD_NS + 1, true)] {
+            let mut b = Bench::new(DriveType::Sa4008, 0xffff);
+            b.kctl(READ);
+            while b.wake == 0 {
+                b.word();
+            }
+            b.kidata();
+            b.word();
+            b.word();
+            b.sched.advance(late_ns);
+            let word = b.kidata();
+            assert_eq!(b.disk.overrun, overrun);
+            if !overrun {
+                assert_eq!(word, 0x1111);
+                assert_ne!(b.wake, 0, "the next word still asks for service");
+                assert_eq!(b.kidata(), 0x2222);
+            }
+        }
+    }
+
+    #[test]
+    fn a_word_written_three_cycles_late_still_lands_in_its_place_on_an_sa4000() {
+        const WRITE: u16 = 0x0433;
+        let mut b = Bench::new(DriveType::Sa4008, 0xffff);
+        b.kctl(WRITE);
+        while b.wake == 0 {
+            b.word();
+        }
+        for data in 1..=8 {
+            b.word();
+            b.sched.advance(SERVICE_LEAD_NS);
+            b.disk.set_kodata(data, b.sched.now(), &mut b.wake);
+        }
+        assert!(!b.disk.overrun);
+        let written: Vec<u32> = b.disk.drive.tracks.iter().copied().filter(|&w| (1..=8).contains(&(w & 0xffff))).collect();
+        assert_eq!(written, [1, 2, 3, 4, 5, AM_FLAG | 6, 7, 8]);
+    }
+
+    #[test]
+    fn seeks_take_the_time_the_drives_manuals_give() {
+        let ms = |kind: DriveType, tracks| kind.seek_ns(tracks) / 1_000_000;
+        assert_eq!([1, 170, 511].map(|n| ms(DriveType::Q2040, n)), [15, 60, 100]);
+        assert_eq!([1, 85, 255].map(|n| ms(DriveType::Sa1004, n)), [19, 70, 150]);
+        assert_eq!([1, 67, 201].map(|n| ms(DriveType::Sa4008, n)), [20, 65, 140]);
     }
 }
 

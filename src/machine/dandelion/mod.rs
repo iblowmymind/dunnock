@@ -237,7 +237,7 @@ impl Dandelion {
         s.schedule(1_000_000_000, Ev::TodTick);
     }
 
-    fn dispatch(&mut self, ev: Ev) {
+    fn dispatch(&mut self, ev: Ev, late_ns: u64) {
         let d = &mut self.dev;
         match ev {
             Ev::HRetrace => d.display.hretrace(&d.mem, &mut d.sched, &mut d.wake, &mut d.fb),
@@ -253,7 +253,9 @@ impl Dandelion {
             Ev::LostSync => d.display.lost_sync(&mut d.sched, &mut d.fb),
             Ev::DiskWord => {
                 d.disk.disk_word(&mut d.sched, &mut d.wake);
-                d.sched.schedule(d.disk.drive.kind.word_ns(), Ev::DiskWord);
+                // Counted from when this one was due, so that rounding to CP
+                // cycles does not slow the disk down.
+                d.sched.schedule(d.disk.drive.kind.word_ns().saturating_sub(late_ns), Ev::DiskWord);
             }
             Ev::DiskSeekDone => d.disk.seek_done(&mut d.wake),
             Ev::TridentWord => {
@@ -356,8 +358,8 @@ impl Dandelion {
         for _ in 0..cycles {
             self.dev.sched.advance(CP_CYCLE_NS);
             if self.dev.sched.due() {
-                while let Some((ev, _)) = self.dev.sched.pop_due() {
-                    self.dispatch(ev);
+                while let Some((ev, late_ns)) = self.dev.sched.pop_due() {
+                    self.dispatch(ev, late_ns);
                 }
             }
             self.cp.step(&mut self.dev);
@@ -520,12 +522,12 @@ impl Machine for Dandelion {
         let main: Vec<u8> = self.dev.mem.words.iter().flat_map(|w| w.to_be_bytes()).collect();
         let _ = std::fs::write(format!("{p}.main"), main);
         let _ = std::fs::write(format!("{p}.iopram"), &self.dev.ram);
-    }
-
         // The microcode as the machine loaded it, eight bytes a word.
         let control_store: Vec<u8> = self.cp.cs.iter().flat_map(|w| w.to_be_bytes()).collect();
         let _ = std::fs::write(format!("{p}.cs"), control_store);
         let _ = std::fs::write(format!("{p}.regs"), self.cp.registers());
+    }
+
     fn mp_code(&self) -> Option<u16> {
         if self.dev.mp_blank {
             None
@@ -633,6 +635,23 @@ mod tests {
         h.resize(16, 0);
         h[8] = kind;
         std::fs::write(path, h).unwrap();
+    }
+
+    /// Boot diagnostic 0705 times the revolution of a 29 MB disk.
+    #[test]
+    fn an_sa4008_turns_at_2964_rpm() {
+        let mut m = Dandelion::new(&Config { model: crate::machine::Model::Dandelion, ..Config::default() }).unwrap();
+        m.dev.disk.drive.new_pack(disk::DriveType::Sa4008, std::path::Path::new("/dev/null"));
+        let mut index_at = Vec::new();
+        while index_at.len() < 3 {
+            m.step();
+            if !m.dev.disk.read_kstatus() & 0x80 != 0 {
+                index_at.push(m.dev.sched.now());
+                m.dev.disk.clr_kflags(&mut m.dev.wake);
+            }
+        }
+        let revolution = index_at[2] - index_at[1];
+        assert!((20_190_000..=20_290_000).contains(&revolution), "{revolution} ns");
     }
 
     #[test]
