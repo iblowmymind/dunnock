@@ -371,6 +371,20 @@ pub fn test_prefix(name: &str) -> PathBuf {
     dir
 }
 
+/// What `f` gives once it gives something.  A server's first start waits for
+/// the disk, which tests running side by side share: it has half a minute.
+#[cfg(test)]
+pub fn until<T>(mut f: impl FnMut() -> Option<T>) -> Option<T> {
+    let end = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let made = f();
+        if made.is_some() || std::time::Instant::now() >= end {
+            return made;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// A test prefix genesis has not set up yet.
 #[cfg(test)]
 pub fn new_test_prefix(name: &str) -> PathBuf {
@@ -390,13 +404,6 @@ mod tests {
     use crate::config::NetInterface;
     use crate::machine::Model;
     use drongo::{make_pup, parse_pup, Pup, PupAddr};
-
-    fn until<T>(mut f: impl FnMut() -> Option<T>) -> Option<T> {
-        (0..500).find_map(|_| f().or_else(|| {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            None
-        }))
-    }
 
     /// A ten-megabit machine's Ethernet on `prefix`, and a Pup name
     /// lookup frame it sends.
@@ -617,9 +624,30 @@ mod tests {
         assert!(rows.iter().any(|(src, msg)| src == "Time Service" && msg.contains("time to 0#100#")), "{rows:?}");
     }
 
+    /// Run `alto` until the server has sent it a boot file, or for ten
+    /// seconds, and say how many it sent.  The Alto never runs ahead of the
+    /// clock: the server's Breath of Life comes by the clock, and has to
+    /// find the boot keys still held.
+    fn run_until_sent(alto: &mut crate::machine::alto::system::Alto, srv: &Server) -> u64 {
+        use crate::machine::Machine;
+        const STEP: Duration = Duration::from_millis(5);
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(10) {
+            let sent = srv.boot.stats.boot_sent.load(std::sync::atomic::Ordering::Relaxed);
+            if sent >= 1 {
+                return sent;
+            }
+            if u128::from(alto.now_ns()) < start.elapsed().as_nanos() {
+                alto.run_for_deferred(STEP.as_nanos() as u64);
+            } else {
+                std::thread::sleep(STEP);
+            }
+        }
+        0
+    }
+
     #[test]
     fn real_alto_rom_etherboots_from_local_and_nethub() {
-        use crate::machine::Machine;
         // Local mode
         {
             let (prefix, srv) = setup_pup_server("alto-local");
@@ -627,16 +655,7 @@ mod tests {
             cfg.options.insert("localnet.prefix".into(), prefix.display().to_string());
             cfg.options.insert("alto.boot_keys".into(), "BS '".into());
             let mut alto = crate::machine::alto::system::Alto::new(&cfg).expect("Alto ROMs loaded");
-            let mut sent = 0;
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            while std::time::Instant::now() < deadline {
-                alto.run_for_deferred(20_000_000);
-                sent = srv.boot.stats.boot_sent.load(std::sync::atomic::Ordering::Relaxed);
-                if sent >= 1 {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            let sent = run_until_sent(&mut alto, &srv);
             let asked = srv.boot.stats.boot_requested.load(std::sync::atomic::Ordering::Relaxed);
             let rows: Vec<(String, String)> = {
                 let c = srv.prefix.config.lock();
@@ -659,16 +678,7 @@ mod tests {
             };
             cfg.options.insert("alto.boot_keys".into(), "BS '".into());
             let mut alto = crate::machine::alto::system::Alto::new(&cfg).expect("Alto ROMs loaded");
-            let mut sent = 0;
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            while std::time::Instant::now() < deadline {
-                alto.run_for_deferred(20_000_000);
-                sent = srv.boot.stats.boot_sent.load(std::sync::atomic::Ordering::Relaxed);
-                if sent >= 1 {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            let sent = run_until_sent(&mut alto, &srv);
             let asked = srv.boot.stats.boot_requested.load(std::sync::atomic::Ordering::Relaxed);
             let rows: Vec<(String, String)> = {
                 let c = srv.prefix.config.lock();

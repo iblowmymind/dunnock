@@ -23,7 +23,7 @@ pub use drongo::time::{host_utc_offset, ClockOffset, DateTime};
 use crate::machine::daybreak::sysconfig::SysConfig;
 use crate::machine::{FloppyDrive, Model};
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// How the time-of-day clock is set at power-up: the host's local
 /// time, that time shifted by an offset, or a fixed date and time.
@@ -425,10 +425,23 @@ pub fn relative_to(p: &Path, dir: Option<&Path>) -> PathBuf {
     }
 }
 
+/// `p` as the configuration file has it.  One inside the machine folder
+/// `dir` is written with `/`, which Windows reads too, so that the folder
+/// works on every system it is copied to.
+fn written(p: &Path, dir: Option<&Path>) -> String {
+    let p = relative_to(p, dir);
+    let relative = p.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir | Component::ParentDir));
+    if relative {
+        p.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
+    } else {
+        p.display().to_string()
+    }
+}
+
 /// File selectors stored in the machine-specific option map. Like the
 /// rigid disk, paths inside the machine folder travel with its profile.
-fn map_option_paths(key: &str, value: &str, map: impl Fn(&Path) -> PathBuf) -> String {
-    let one = |path: &str| map(Path::new(path)).display().to_string();
+fn map_option_paths(key: &str, value: &str, map: impl Fn(&Path) -> String) -> String {
+    let one = |path: &str| map(Path::new(path));
     match key {
         "alto.trident0" | "alto.trident1" | "alto.trident2" | "alto.trident3" |
         "alto.trident4" | "alto.trident5" | "alto.trident6" | "alto.trident7" |
@@ -649,7 +662,7 @@ impl Config {
         // A value is one line of the file: a line end inside one (pasted
         // into a name, or in a file's name) would start another setting.
         let one_line = |v: &str| v.replace(['\r', '\n'], " ");
-        let p = |p: &Option<PathBuf>| one_line(&p.as_ref().map(|p| relative_to(p, dir.as_deref()).display().to_string()).unwrap_or_default());
+        let p = |p: &Option<PathBuf>| one_line(&p.as_ref().map(|p| written(p, dir.as_deref())).unwrap_or_default());
         let _ = writeln!(s, "# Dunnock machine configuration. Paths are relative to this file.");
         let _ = writeln!(s, "\n[machine]");
         let _ = writeln!(s, "name = {}", one_line(&self.name));
@@ -725,7 +738,7 @@ impl Config {
                 let _ = writeln!(s, "\n[{sec}]");
                 last = sec;
             }
-            let value = map_option_paths(k, v, |path| relative_to(path, dir.as_deref()));
+            let value = map_option_paths(k, v, |path| written(path, dir.as_deref()));
             let _ = writeln!(s, "{key} = {}", one_line(&value));
         }
         s
@@ -756,7 +769,7 @@ impl Config {
             *p = resolve(p);
         }
         for (key, value) in &mut self.options {
-            *value = map_option_paths(key, value, resolve);
+            *value = map_option_paths(key, value, |p| resolve(p).display().to_string());
         }
     }
 

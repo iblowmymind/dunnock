@@ -43,10 +43,9 @@ mod tests {
             let mut server = node_for(&cfg);
             let lookup = request(4, 0o220, b"GrapevineRServer".to_vec());
             let mut now = 0;
-            let reply = (0..500).find_map(|_| {
+            let reply = run::until(|| {
                 server.receive(&lookup, now);
                 now += 10_000_000;
-                std::thread::sleep(std::time::Duration::from_millis(10));
                 server.poll(now).filter(|f| f.get(1) == Some(&0o1000))
             });
             let reply = reply.unwrap_or_else(|| panic!("{model:?}: no answer from the prefix's server"));

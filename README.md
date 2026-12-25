@@ -93,6 +93,7 @@ Dunnock offers some new and exciting features:
 
 **Unreleased**
 - Add Xerox 860 word processor, with printer and Ethernet
+- Fix missing boot presets and slow first start of network services on Windows
 
 **v1.2.1 (12/24/2026)**
 - Move local services to Drongo
