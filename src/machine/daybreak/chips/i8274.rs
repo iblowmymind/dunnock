@@ -80,11 +80,13 @@ pub struct Channel {
     /// The frame arriving on the line, and when its next character is in.
     rx_line: VecDeque<Received>,
     rx_next_at: u64,
+    /// A frame's last character was read: RR1 says so until an error reset.
+    frame_ended: bool,
     /// The transmitter is sending a character until this time (ns).
     tx_busy_until: Option<u64>,
     /// Bytes the guest transmitted, for the host to collect.
     pub output: Vec<u8>,
-    /// Time to send one character (ns); 0 means [`TX_CHAR_NS`].
+    /// Time to send an asynchronous character (ns); 0 means [`TX_CHAR_NS`].
     char_ns: u64,
 }
 
@@ -103,6 +105,7 @@ impl Default for Channel {
             frames: Vec::new(),
             rx_line: VecDeque::new(),
             rx_next_at: 0,
+            frame_ended: false,
             tx_busy_until: None,
             output: Vec::new(),
             char_ns: 0,
@@ -120,7 +123,10 @@ impl Channel {
         match (self.char_ns, self.synchronous()) {
             (0, true) => FRAME_CHAR_NS,
             (0, false) => TX_CHAR_NS,
-            (ns, _) => ns,
+            // Eight bits of one clock each, where an asynchronous character
+            // is ten of sixteen.
+            (ns, true) => (ns * 8 / (10 * 16)).max(1),
+            (ns, false) => ns,
         }
     }
 
@@ -141,10 +147,11 @@ impl Channel {
         s
     }
 
-    /// RR1: all sent, and for the character waiting whether it ends a frame
-    /// (always one of whole octets, with a good check sequence).
+    /// RR1: all sent, and whether the character waiting or the one last read
+    /// ends a frame (always one of whole octets, with a good check sequence).
     fn rr1(&self) -> u8 {
-        0x01 | if self.synchronous() { 0x06 } else { 0 } | if self.rx.front().is_some_and(|c| c.ends_frame) { 0x80 } else { 0 }
+        let ends = self.frame_ended || self.rx.front().is_some_and(|c| c.ends_frame);
+        0x01 | if self.synchronous() { 0x06 } else { 0 } | if ends { 0x80 } else { 0 }
     }
 
     /// The modem's carrier comes or goes.
@@ -197,6 +204,7 @@ impl Channel {
                 // other now, and asks to be read.  The 6085's IOP notes the
                 // end of the frame first and takes the character after it.
                 6 => {
+                    self.frame_ended = false;
                     if let Some(c) = self.rx.front_mut() {
                         c.ends_frame = false;
                     }
@@ -280,7 +288,9 @@ impl Channel {
     }
 
     fn read_data(&mut self) -> u8 {
-        self.rx.pop_front().map_or(0, |c| c.byte)
+        let Some(c) = self.rx.pop_front() else { return 0 };
+        self.frame_ended |= c.ends_frame;
+        c.byte
     }
 
     fn rx_interrupt(&self) -> bool {
@@ -330,7 +340,8 @@ impl I8274 {
         I8274 { part: Part::Z80Sio, ..I8274::new() }
     }
 
-    /// The line's character time, from the baud-rate generator (ns).
+    /// The time an asynchronous character takes (ns): 160 of the baud-rate
+    /// generator's clocks.
     pub fn set_char_time(&mut self, ns: u64) {
         self.a.char_ns = ns;
         self.b.char_ns = ns;
@@ -561,6 +572,37 @@ mod tests {
         assert_eq!(cause(&mut m), 6);
         assert_eq!(u16::from_le_bytes([first, m.read(0x40)]), frame_check(&[]));
         assert!(!m.interrupt());
+    }
+
+    /// The 8010's IOP reads a frame's last character and then asks RR1 what
+    /// it was; told nothing, it took the frame for one still coming, and
+    /// the Services Mail Gateway stalled.
+    #[test]
+    fn the_end_of_a_frame_can_be_asked_for_after_its_last_character_was_read() {
+        let mut m = synchronous();
+        m.receive_frame(false, &[]);
+        for (at, last) in [(0, false), (FRAME_CHAR_NS, true)] {
+            m.tick(at);
+            m.read(0x40);
+            m.write(0x44, 0x01);
+            assert_eq!(m.read(0x44) & 0x80 != 0, last);
+        }
+        m.write(0x44, 0x30);
+        m.write(0x44, 0x01);
+        assert_eq!(m.read(0x44) & 0x80, 0, "until an error reset");
+    }
+
+    /// Services 11.0 loads its generator with 192 for 9600 bits a second,
+    /// which came out as 600.
+    #[test]
+    fn a_synchronous_character_takes_eight_clocks_of_the_generator() {
+        let mut m = synchronous();
+        m.set_char_time(192 * 160 * 1_000_000_000 / 1_843_200);
+        m.receive_frame(false, &[1, 2]);
+        m.tick(0);
+        assert_eq!(m.read(0x40), 1);
+        m.tick(8 * 1_000_000_000 / 9600);
+        assert_eq!(m.read(0x40), 2);
     }
 
     #[test]
