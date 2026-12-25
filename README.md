@@ -93,8 +93,12 @@ Dunnock offers some new and exciting features:
 
 **Unreleased**
 - Add Xerox 860 word processor, with printer and Ethernet
-- Fix missing boot presets and slow first start of network services on Windows
-- Add speed limit slider, from 25% to unlimited
+- Add new blank floppies under Storage
+- Add Drongo's web client, web Manager and internet mail
+- Replace speed cap with a speed limit slider (saved machines go back to 100%)
+- Rework 6085 and 8010 keyboards to match GVWin, show each machine's own under Help > Keyboard
+- Send desktop shortcuts to the machine while the mouse is captured
+- Fix 8010 disks (29 MB ones must be made again), Alto disks on Dolphin, boot presets on Windows
 
 **v1.2.1 (12/24/2026)**
 - Move local services to Drongo
