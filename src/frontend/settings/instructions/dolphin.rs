@@ -5,16 +5,16 @@ use super::{release, Category};
 pub(super) const CATEGORIES: &[Category] = &[
     Category {
         title: "Alto OS and Mesa",
-        setup: "Set Ethernet to Local network services. Make the unpacked pack into a disk with Storage → Convert Alto Pack → \
-                SA4000 for Dolphin, choose that disk in Storage and set Alternate boot to Normal.",
+        setup: "Set Ethernet to Local network services. Make the pack into a disk with Storage → Convert Alto \
+                Pack → SA4000 for Dolphin, choose that disk in Storage and set Alternate boot to Normal.",
         releases: &[
             release(
                 "Alto OS 20/16 • Mesa 6",
-                "Copy Mesa6-14.bfs!4 as Mesa6-14.bfs and convert it. Start. At Executive 12 enter ? to list \
-                files, bravo for the editor or compiler charIOPack for Mesa.",
+                "Save the pack as Mesa6-14.bfs and convert it. Start. At Executive 12 enter ? to list files, \
+                bravo for the editor or compiler charIOPack for Mesa.",
             )
                 .network("1100-alto")
-                .trees("--shallow --match 'Mesa6-14.bfs!*' indigo/basicdisks"),
+                .media(&[("Mesa6-14.bfs", "https://xeroxparcarchive.computerhistory.org/indigo/basicdisks/Mesa6-14.bfs!4")]),
         ],
     },
     Category {
@@ -24,16 +24,17 @@ pub(super) const CATEGORIES: &[Category] = &[
         releases: &[
             release(
                 "Klamath 11.0 • September 1984",
-                "Select six 96K boards and Alternate boot AlphaMesa Ethernet. In Othello accept RD0. Press Ctrl-P at \
-                NeedsScavenging.\nCreate Physical Volume on RD0. Decline the old bad page table, name it \
-                Pilot, request 3 volumes, decline Alto and diagnostic space. Create Othello 3000 debugger, \
-                Tajo 26000 normal and CoPilot 16021 debugger. Confirm only on a blank pack.\nOpen Dunnock. \
-                Prefix each file with <portola>Klamath>. Fetch TajoD0.boot to Tajo and CoPilotD0.boot to \
-                CoPilot. Use Germ with D0.germ on both, Initial with InitialPilotD0.eb on RD0 and Pilot \
-                with PilotD0.eb on both. For physical volume prompts use Y for Tajo and N for \
-                CoPilot.\nSet P to Tajo and confirm all four prompts. Boot CoPilot with empty switches. \
-                After Tajo appears, restart with pilot-disk. Keep Ethernet on Local network services for the time service. Use Exec \
-                Ops → CoPilot → GO to switch. Enter P and Return in Debug.log to return.",
+                "Select six 96K boards and Alternate boot AlphaMesa Ethernet. In Othello accept RD0. Press Ctrl-P \
+                at NeedsScavenging.\n\
+                Create Physical Volume on RD0. Decline the old bad page table, name it Pilot, request 3 volumes, \
+                decline Alto and diagnostic space. Create Othello 3000 debugger, Tajo 26000 normal and CoPilot \
+                16021 debugger. Confirm only on a blank pack.\n\
+                Open Dunnock. Prefix each file with <portola>Klamath>. Fetch TajoD0.boot to Tajo and \
+                CoPilotD0.boot to CoPilot. Use Germ with D0.germ on both, Initial with InitialPilotD0.eb on RD0 \
+                and Pilot with PilotD0.eb on both. For physical volume prompts use Y for Tajo and N for CoPilot.\n\
+                Set P to Tajo and confirm all four prompts. Boot CoPilot with empty switches. After Tajo \
+                appears, restart with pilot-disk. Keep Ethernet on Local network services for the time service. \
+                Use Exec Ops → CoPilot → GO to switch. Enter P and Return in Debug.log to return.",
             )
                 .network("1100-klamath"),
             release(
@@ -44,7 +45,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 untested.",
             )
                 .network("1100-klamath")
-                .trees("--shallow --match 'TajoD0.boot!1' _cd8_/portola/calaveras"),
+                .trees("_cd8_/portola/calaveras"),
             release(
                 "Othello 11.0i • Early Klamath",
                 "Use four 128K boards, Large format and pilot-ether (BS P). Othello reaches MP 0990. Use \
@@ -54,7 +55,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 files. CoPilot with D0.germ!1 stopped at MP 0923 (label check).",
             )
                 .network("1100-pilot")
-                .trees("--shallow cyan/d0/klamath cyan/d0/klamath/sdd"),
+                .trees("cyan/d0/klamath"),
             release(
                 "Klamath ENX • July 1984",
                 "Othello 11.0l reaches MP 0990 then traps on Open at MP 0020. September Othello installed \
@@ -62,15 +63,14 @@ pub(super) const CATEGORIES: &[Category] = &[
                 ENX expects 10 Mb Ethernet. Use the September 3 Mb images for this machine.",
             )
                 .network("1100-klamath")
-                .trees("--shallow --match '*D0ENX.boot!*' _cd8_/portola/klamath"),
+                .trees("_cd8_/portola/klamath"),
             release(
                 "Calaveras ENX • February 1985",
-                "Using the December procedure with either TajoD0ENX.boot!6 from Portola or \
-                TajoD0ENX.boot!1 from PupGateway installed the files but stopped at MP 0937 on boot. \
-                Choose the December TajoD0.boot!1 for a working desktop.",
+                "Using the December procedure with TajoD0ENX.boot!6 installed the files but stopped at MP 0937 on \
+                boot. Choose the December TajoD0.boot!1 for a working desktop.",
             )
                 .network("1100-klamath")
-                .trees("--shallow --match 'TajoD0ENX.boot!*' _cd8_/portola/calaveras _cd8_/pupgateway/dlion"),
+                .trees("_cd8_/portola/calaveras"),
             release(
                 "XDE",
                 "The PARC and Bitsavers searches found no separate Dolphin XDE release. Use September Klamath for Tajo and \
@@ -78,25 +78,25 @@ pub(super) const CATEGORIES: &[Category] = &[
             ),
             release(
                 "Sierra 10.0",
-                "Use four 128K boards. Replace Pup 3400 with Trinity Initial, 3421 with Sierra PilotD0.eb, \
-                4010 and 4011 with Ethernet-headered Sierra germ and Othello. Boot alto-ether and enter \
-                MesaNetExec.boot then Othello. The second germ transfer stopped at MP 0915. \
-                Both worlds booted from disk in the test harness.",
+                "Use four 128K boards. In Boot Service map Pup 3400 to Trinity Initial, 3421 to Sierra \
+                PilotD0.eb, and 4010 and 4011 to Ethernet-headered Sierra germ and Othello, with + Add Mapping → \
+                Add Files…. Boot alto-ether and enter MesaNetExec.boot then Othello. The second germ transfer \
+                stopped at MP 0915. Both worlds booted from disk in the test harness.",
             )
                 .network("1100-pilot")
-                .trees("--shallow --match 'Initial.eb!*' --match 'InitialPilot.eb!*' --match '*D0.*' \
-                cyan/d0/trinity _cd8_/portola/sierra"),
+                .trees("cyan/d0/trinity _cd8_/portola/sierra"),
         ],
     },
     Category {
         title: "Interlisp-D",
-        setup: "Select four 128K boards, Large format and a blank 29 MB SA4000. Set Ethernet to Local network services, \
-                and serve archive/eris/Lisp as host file drawer eris / Lisp. Set Alternate boot to Alto \
-                Ethernet.\n\
-                At BCPL Net Executive enter NewOs.boot. Answer Y to install, Y to the long dialog, Y to \
-                ERASE, N to both disks (single 11,368-page Alto partition), Y to 406 cylinders and Y to \
-                14 sectors, then OK, a disk name and N for password. Enter Dunnock as host and Alto as \
-                directory (served from _CD8_ / alto).\n\
+        setup: "Select four 128K boards and Large format. In Storage make a disk with Convert Alto Pack → SA4000 \
+                for Dolphin, from the Mesa6-14.bfs of the Alto OS card, and choose it. Set Ethernet to Local \
+                network services and Alternate boot to Alto Ethernet.\n\
+                At BCPL Net Executive enter NewOs.boot. Answer Y to install, Y to the long dialog and Y to \
+                ERASE. Enter Dunnock as host and Alto as directory. Answer N to both disks, Y to 406 cylinders \
+                and Y to 14 sectors, then OK. Answer N to the three questions about error logging and memory \
+                errors, press Return for your name and the disk name, and answer N for password. Then set \
+                Alternate boot to Normal.\n\
                 At the Alto Executive prepare the swap file:\n\
                 delete DMT.boot\n\
                 FTP Dunnock Dir/c Alto Ret/c InstallSwat.run Sys.Errors CreateFile.run\n\
@@ -104,10 +104,8 @@ pub(super) const CATEGORIES: &[Category] = &[
                 delete InstallSwat.run\n\
                 CreateFile.run LISP.VIRTUALMEM 8000D\n\
                 delete CreateFile.run\n\
-                Retrieve the release's Lisp.run, Lisp.syms, DolphinLispMC.eb and AltoD0MC.eb over FTP \
-                from <Lisp>, then run the lisp command below. A blank SA4000 has no InitialAltoD0.eb on \
-                cylinder 0, so cold-booting with alto-disk requires installing InitialAltoD0.eb to RD0 \
-                first (otherwise keep alto-ether).",
+                Retrieve the release's Lisp.run, Lisp.syms, DolphinLispMC.eb and AltoD0MC.eb over FTP, then run \
+                the lisp command below.",
         releases: &[
             release(
                 "Chorus",
@@ -196,14 +194,14 @@ pub(super) const CATEGORIES: &[Category] = &[
     },
     Category {
         title: "Smalltalk-80",
-        setup: "Use four 128K boards, Large format and the Alto disk from the Alto OS card. Enable Pup \
-                boot and FTP.",
+        setup: "Use four 128K boards, Large format and the Alto disk from the Alto OS card.",
         releases: &[
             release(
                 "Customer Version 3 • November 1982",
-                "From dolphin_smalltalk.zip remove .1 from the two .run files and image. Join the two \
-                sources pieces in order. Share the four files as ST and retrieve them using FTP onto an \
-                Alto pack with free space. Run mc1100st80-82-11-15-customer.run, then launch the image.",
+                "From dolphin_smalltalk.zip remove .1 from the two .run files and image. Join the two sources \
+                pieces in order. In File Service, Add Drawer… ST to an online volume, copy the four files to it \
+                in File Manager, and retrieve them with FTP onto an Alto pack with free space. Run \
+                mc1100st80-82-11-15-customer.run, then launch the image.",
             )
                 .media(&[
                     ("Dolphin disks", "https://ftp.mirrorservice.org/sites/www.bitsavers.org/bits/Xerox/1100/"),

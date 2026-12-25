@@ -8,7 +8,7 @@
 //! `cargo test --test drongo_netboot -- --ignored --nocapture`.  The
 //! Dorado's boot button is tried the same way on the Alto NetExec, from
 //! the folder DUNNOCK_DORADO_BOOT_DIR names (`IO/Murray` of
-//! `crates/drongo/scripts/parc-mirror.py --preset 1132-alto`).
+//! `crates/drongo/scripts/parc-mirror.py --plain-dir --preset 1132-alto`).
 
 use dunnock::config::{BootDevice, Config, NetInterface};
 use dunnock::machine::{self, Model};

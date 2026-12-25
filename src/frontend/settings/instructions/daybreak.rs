@@ -124,19 +124,15 @@ pub(super) const CATEGORIES: &[Category] = &[
                 ]),
             release(
                 "Pilot / Othello",
-                "Enable XNS boot, select Alternate Boot → Ethernet and reset. Use matching Dove boot files \
-                from your media. Untested beyond the Initial request.",
+                "Reset and press F3 at the boot icons for Ethernet. Use matching Dove boot files from your media. \
+                Untested beyond the Initial request.",
             )
                 .network("6085-pilot"),
             release(
                 "Network Executive • Ethernet",
-                "Copy the files out of the Standard Etherboot floppies into Boot with \
-                scripts/xerox-floppy-files.py IMAGES -o Boot. Enable XNS boot, choose Machine → \
-                Alternate Boot → Ethernet and reset. Verified to the Network Executive menu and the Installer's logon.",
+                "Reset and press F3 at the boot icons for Ethernet. Verified to the Network Executive menu and \
+                the Installer's logon.",
             )
-                .media(&[
-                    ("Standard Etherboot Files", "https://ftp.mirrorservice.org/sites/www.bitsavers.org/bits/Xerox/Services/Standard_Etherboot_Files_1.1.2_2.0_Network_Services_11.1.3_1Q91.zip"),
-                ])
                 .network("6085-netexec"),
         ],
     },
@@ -262,8 +258,8 @@ pub(super) const CATEGORIES: &[Category] = &[
         releases: &[
             release(
                 "BasicCedar NFS",
-                "Supply matching Initial, Mesa and germ files. Enable XNS boot, select Ethernet and reset. \
-                The mirror supplies only the BasicCedar boot file. Installation unverified.",
+                "Supply matching Initial, Mesa and germ files. Reset and press F3 at the boot icons for Ethernet. \
+                The PARC archive has only the BasicCedar boot file. Installation unverified.",
             )
                 .network("6085-cedar"),
         ],
@@ -309,8 +305,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 ]),
             release(
                 "Ethernet diagnostics",
-                "Enable XNS boot. Select Alternate Boot → Ethernet diagnostics and reset with the matching \
-                Dove files.",
+                "Reset and choose Ethernet diagnostics at the boot icons, with the matching Dove files.",
             )
                 .network("6085-diag"),
         ],

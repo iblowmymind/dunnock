@@ -10,7 +10,8 @@ characters from byte 34), then its data pages.
 For example, Xerox's Standard Etherboot floppies (bitsavers
 bits/Xerox/Services) hold the microcode, germs and boot files of the
 8010, 6085 and 6085-2 Network Executive, Installer and diagnostics that
-Dunnock's "netexec" boot presets name; copy them into the Boot folder.
+Drongo's "netexec" boot presets name. The Drongo Manager's File Manager
+opens these floppies too, and copies their files to a file drawer.
 
 Usage: xerox-floppy-files.py IMAGE [IMAGE ...]            (list)
        xerox-floppy-files.py IMAGE [IMAGE ...] -o OUTDIR  (copy out)

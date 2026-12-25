@@ -10,8 +10,9 @@ const LCM_DISKS: (&str, &str) = (
 pub(super) const CATEGORIES: &[Category] = &[
     Category {
         title: "Alto OS",
-        setup: "Set Alternate boot to Normal. In Storage choose an unpacked copy of the pack as Rigid disk. \
-                After a BFS import reopen the resulting .dsk to keep changes.",
+        setup: "Set Alternate boot to Normal. In Storage choose a copy of the pack as Rigid disk. Save \
+                downloaded packs without the !number at the end of their names. After a BFS import reopen the \
+                resulting .dsk to keep changes.",
         releases: &[
             release(
                 "1975 • Xerox Alto System",
@@ -31,16 +32,14 @@ pub(super) const CATEGORIES: &[Category] = &[
             ),
             release(
                 "19/16",
-                "Start BravoX.BFS from Indigo BasicDisks or unpack stancsl.dsk.Z. Type BravoX on the \
-                BravoX pack.",
+                "Start BravoX.BFS, or unpack stancsl.dsk.Z. Type BravoX on the BravoX pack.",
             )
-                .command("python3 parc-mirror.py --plain-dir -o archive --shallow --match 'BravoX.BFS!*' indigo/basicdisks"),
+                .media(&[("BravoX.BFS", "https://xeroxparcarchive.computerhistory.org/indigo/basicdisks/BravoX.BFS!2")]),
             release(
                 "20/16",
-                "Copy NonProg.BFS!16 from archive/Indigo/BasicDisks as NonProg.BFS. Boot it and type \
-                bravo. GSL and ProofReader packs boot the same way.",
+                "Start NonProg.BFS and type bravo. GSL and ProofReader packs boot the same way.",
             )
-                .command("python3 parc-mirror.py --plain-dir -o archive --shallow --match 'NonProg.BFS!*' indigo/basicdisks"),
+                .media(&[("NonProg.BFS", "https://xeroxparcarchive.computerhistory.org/indigo/basicdisks/NonProg.BFS!16")]),
         ],
     },
     Category {
@@ -50,24 +49,24 @@ pub(super) const CATEGORIES: &[Category] = &[
         releases: &[
             release(
                 "Mesa 5.0",
-                "Choose Alto II XM with 2K ROM for Mesa 5.0 microcode. Open Mesa5.bfs from Indigo BasicDisks \
-                as the rigid disk. It contains both Diablo 44 packs. Type compiler at Executive 11 for the \
-                Compile prompt. BasicMesa.disk also boots to Executive 11.",
+                "Choose Alto II XM with 2K ROM for Mesa 5.0 microcode. Open Mesa5.bfs as the rigid disk. It \
+                contains both Diablo 44 packs. Type compiler at Executive 11 for the Compile prompt. \
+                BasicMesa.disk also boots to Executive 11.",
             )
-                .command("python3 parc-mirror.py --plain-dir -o archive --shallow --match 'Mesa5.bfs!*' indigo/basicdisks"),
+                .media(&[("Mesa5.bfs", "https://xeroxparcarchive.computerhistory.org/indigo/basicdisks/Mesa5.bfs!1")]),
             release(
                 "Mesa 6.0 • Compiler 6.1",
-                "Boot MesaProg.BFS. Serve a source folder as host file drawer Dunnock / SRC. Enter ftp Dunnock retrieve \
-                <SRC>Hello.mesa then compiler hello. Check type compiler.log. Program execution remains \
-                unverified.",
+                "Boot MesaProg.BFS. In File Service, Add Drawer… SRC to an online volume and copy the source to \
+                it in File Manager. Enter ftp Dunnock retrieve <SRC>Hello.mesa then compiler hello. Check type \
+                compiler.log. Program execution remains unverified.",
             )
-                .command("python3 parc-mirror.py --plain-dir -o archive --shallow --match 'MesaProg.BFS!*' indigo/basicdisks"),
+                .media(&[("MesaProg.BFS", "https://xeroxparcarchive.computerhistory.org/indigo/basicdisks/MesaProg.BFS!12")]),
             release(
                 "BCPL • March 1980",
                 "Boot BcplProg.BFS. Type bcpl for the compiler banner. For a local source file enter bcpl \
                 prog.bcpl then bldr prog and prog.",
             )
-                .command("python3 parc-mirror.py --plain-dir -o archive --shallow --match 'BcplProg.BFS!*' indigo/basicdisks"),
+                .media(&[("BcplProg.BFS", "https://xeroxparcarchive.computerhistory.org/indigo/basicdisks/BcplProg.BFS!13")]),
         ],
     },
     Category {
@@ -141,8 +140,9 @@ pub(super) const CATEGORIES: &[Category] = &[
                 .network("alto-netexec"),
             release(
                 "Mesa Net Executive",
-                "At BCPL Net Executive type MesaNetExec.boot. For 8.0c or 11.0 supply Murray.boot or \
-                AlphaMesaMesaNetExec.boot as a custom Pup row and type its name.",
+                "At BCPL Net Executive type MesaNetExec.boot. For 8.0c or 11.0 copy Murray.boot or \
+                AlphaMesaMesaNetExec.boot to a file drawer, map it in Boot Service with + Add Mapping → Add \
+                Files… and type its name.",
             )
                 .media(&[
                     ("network boot files", "https://ftp.mirrorservice.org/sites/www.bitsavers.org/bits/Xerox/Alto/Alto_Netboot_Files.zip"),
@@ -176,9 +176,9 @@ pub(super) const CATEGORIES: &[Category] = &[
                 .command("dunnock --type alto --hd IFS.BFS --set alto.trident0=ifs-t80.dk"),
             release(
                 "Alto Gateway • Mesa 6.1",
-                "On a MesaProg.BFS copy leave 1000 pages free. Serve a folder holding Gateway.image as \
-                host file drawer Dunnock / GW. Enter ftp Dunnock retrieve <GW>Gateway.image then Gateway. Verified to the Tajo \
-                window.",
+                "On a MesaProg.BFS copy leave 1000 pages free. In File Service, Add Drawer… GW to an online \
+                volume and copy Gateway.image to it in File Manager. Enter ftp Dunnock retrieve \
+                <GW>Gateway.image then Gateway. Verified to the Tajo window.",
             )
                 .media(&[("Gateway image", "https://xeroxparcarchive.computerhistory.org/ibis/altogateway/fixed/Gateway.image!1")]),
             release(

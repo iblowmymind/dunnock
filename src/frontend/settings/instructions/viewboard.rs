@@ -9,13 +9,12 @@ macro_rules! categories {
 pub(super) const $name: &[Category] = &[Category {
     title: "GlobalView for the PC",
     setup: "Create a disk (BTYDSK01.DSK) in Storage. The Installer floppy (disk 2 of 8) is not in the \
-            archive, so install by booting the network installer (using Alternate Boot > Ethernet) \
-            InstallerNSBounty.boot. (found in the Services 11.2 Boot Files set on BitSavers)",
+            archive, so install by booting the network installer, InstallerNSBounty.boot, with \
+            Alternate Boot → Ethernet.",
     releases: &[
         release(
             "XGV-PC 3.2, local network",
-            "Set Ethernet to Local network services. In the Drongo Manager, put InstallerNSBounty.boot in a file \
-            drawer, map it in Boot Service, and boot from Ethernet. Log on; with no file \
+            "Set Ethernet to Local network services and boot from Ethernet. Log on; with no file \
             service the Installer opens COMMAND MODE (from a menu, type 911 and Special Logon \
             iaccepttherisk). You must then read the partition and install scripts from the network \
             installation scripts floppy and adapt them with Floppy Open and Close commands before/after \

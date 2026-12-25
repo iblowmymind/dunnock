@@ -151,19 +151,13 @@ pub(super) const CATEGORIES: &[Category] = &[
                 ]),
             release(
                 "Pilot / Othello • Ethernet",
-                "Enable XNS boot. Choose Machine → Alternate Boot → Ethernet and Reset. Use a scratch pack \
-                for disk maintenance.",
+                "Choose Machine → Alternate Boot → Ethernet and Reset. Use a scratch pack for disk maintenance.",
             )
                 .network("8010-pilot"),
             release(
                 "Network Executive • Ethernet",
-                "Copy the files out of the Standard Etherboot floppies into Boot with \
-                scripts/xerox-floppy-files.py IMAGES -o Boot. Enable XNS boot, choose Machine → \
-                Alternate Boot → Ethernet and reset. Verified to the Network Executive menu.",
+                "Choose Machine → Alternate Boot → Ethernet and Reset. Verified to the Network Executive menu.",
             )
-                .media(&[
-                    ("Standard Etherboot Files", "https://ftp.mirrorservice.org/sites/www.bitsavers.org/bits/Xerox/Services/Standard_Etherboot_Files_1.1.2_2.0_Network_Services_11.1.3_1Q91.zip"),
-                ])
                 .network("8010-netexec"),
         ],
     },
@@ -186,12 +180,12 @@ pub(super) const CATEGORIES: &[Category] = &[
                 "Use an existing 1108 Koto loader to load LISP.SYSOUT!15. A complete installation set is \
                 missing. Untested.",
             )
-                .command("python3 parc-mirror.py --plain-dir -o archive eris/lisp/koto/basics"),
+                .trees("eris/lisp/koto/basics"),
             release(
                 "Lyric",
                 "Use LispDlion.db!1 with the 1108 loader and load LISP.SYSOUT!1. Untested.",
             )
-                .command("python3 parc-mirror.py --plain-dir -o archive phylum/lisp/lyric/basics"),
+                .trees("phylum/lisp/lyric/basics"),
             release(
                 "Medley 1.0",
                 "Boot 212003.IMD from Floppy. On a blank Q2040 select 1 → 5, then 10 with System Files 1–2 \
@@ -214,17 +208,16 @@ pub(super) const CATEGORIES: &[Category] = &[
     },
     Category {
         title: "Cedar",
-        setup: "Choose 1536 KW, 16K control store and −40 years. Set Ethernet to Local network services, \
-                and in the Drongo Manager set the Time Service clock offset to −40 years, \
-                give Ivy / CedarUser an empty writable host file drawer, and add a user such as \
-                CedarUser.pa.\nIf login text remains over CommandTool after rollback, click Idle at the far \
-                right of the top bar, even if the label is missing. Press Space and log in again to \
-                redraw Viewers.",
+        setup: "Choose 1536 KW, 16K control store and −40 years. Set Ethernet to Local network services. In the \
+                Drongo Manager set Clock Offset to -40y in Configuration, add the user CedarUser in \
+                Clearinghouse, and make the volume Ivy with the drawer CedarUser, which that user owns.\n\
+                If login text remains over CommandTool after rollback, click Idle at the far right of the top \
+                bar, even if the label is missing. Press Space and log in again to redraw Viewers.",
         releases: &[
             release(
                 "6.1 • Network installation",
                 "Use a blank Q2040. Select Alternate Ethernet, Reset and hold N through MP 0812. Log in \
-                and decline automatic initialization. In Iago enter set p before each line — Cedar Cyan \
+                as CedarUser.pa and decline automatic initialization. In Iago enter set p before each line — Cedar Cyan \
                 Cyan, User Ivy Ivy, Fonts $ Cyan. Verify with list p. Run create u, answer N twice and \
                 accept 16000 pages. Y erases RD0. After the restart, answer No to a personal profile if \
                 Ivy is empty. Let BringOver finish. Cedar continues past the missing XC1-2-2-Fonts.df \
@@ -235,9 +228,9 @@ pub(super) const CATEGORIES: &[Category] = &[
                 .network("8010-cedar61"),
             release(
                 "6.1 • Installed disk",
-                "Extract Cedar61.7z and select a copy of Cedar61-DLion-q2040.img. Choose Rigid disk and \
-                Reset. Log in and decline the personal profile if Ivy is empty. Check the Cyan share \
-                in CommandTool with the command below.",
+                "Extract Cedar61.7z and select a copy of Cedar61-DLion-q2040.img. Choose Rigid disk and Reset. \
+                Log in and decline the personal profile if Ivy is empty. Check the volume Cyan in CommandTool \
+                with the command below.",
             )
                 .command("ls [Cyan]<CedarFonts>Top>*")
                 .media(&[
@@ -290,7 +283,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 ]),
             release(
                 "Diagnostics • Ethernet",
-                "Enable XNS boot. Choose Ethernet diagnostics instead of Floppy and reset.",
+                "Choose Machine → Alternate Boot → Ethernet diagnostics and Reset.",
             )
                 .network("8010-diag"),
         ],

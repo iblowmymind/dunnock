@@ -9,11 +9,11 @@ pub(super) const CATEGORIES: &[Category] = &[
         releases: &[
             release(
                 "Alto OS 20/16 • Mesa 6",
-                "Convert Mesa6-14.bfs from Indigo BasicDisks with Storage → Convert Alto Pack → T-300 for \
-                Dorado and choose the disk in Storage. At Executive 12 enter ? or compiler charIOPack.",
+                "Save the pack as Mesa6-14.bfs. Convert it with Storage → Convert Alto Pack → T-300 for Dorado \
+                and choose the disk in Storage. At Executive 12 enter ? or compiler charIOPack.",
             )
                 .network("1132-alto")
-                .trees("--shallow --match 'Mesa6-14.bfs!*' indigo/basicdisks"),
+                .media(&[("Mesa6-14.bfs", "https://xeroxparcarchive.computerhistory.org/indigo/basicdisks/Mesa6-14.bfs!4")]),
             release(
                 "Alto disk packs",
                 "Convert games, bcpl, nonprog or diag to a T-300 for Dorado (Storage → Convert Alto Pack) \
@@ -29,21 +29,22 @@ pub(super) const CATEGORIES: &[Category] = &[
         releases: &[
             release(
                 "6.1 • BasicCedar and Iago",
-                "Serve a writable empty folder as host file drawer Ivy / CedarUser, and add the user \
-                CedarUser.pa with your password, in the Drongo Manager.\nStart and enter NetCedar, then Cedar. Wait through \
-                MP 812. Log in, answer N for automatic initialization and enter Iago.\nEnter set p before \
-                each mapping — Cedar Cyan Cyan, User Ivy Ivy, Fonts $ Cyan. Check list p. Enter create u, \
-                accept 0 Alto partitions, answer N twice and accept 32000 VM pages. Y erases RD0.\n\
+                "In the Drongo Manager add the user CedarUser in Clearinghouse, and make the volume Ivy with \
+                the drawer CedarUser, which that user owns.\n\
+                Start and enter NetCedar, then Cedar. Wait through MP 812. Log in as CedarUser.pa, answer N for automatic \
+                initialization and enter Iago.\n\
+                Enter set p before each mapping — Cedar Cyan Cyan, User Ivy Ivy, Fonts $ Cyan. Check list p. \
+                Enter create u, accept 0 Alto partitions, answer N twice and accept 32000 VM pages. Y erases \
+                RD0.\n\
                 After the restart, answer No to a personal profile if Ivy is empty and let BringOver and \
-                BootTool finish (Cedar continues past the missing XC1-2-2-Fonts.df warning). Because \
-                create u on an unformatted disk installs InitialEtherAltoMesaDorado.eb, boot into Iago \
-                once more (hold P + L, or use BootTool with switch L) and run Install Initial Microcode \
-                (accepting [Cyan]<Cedar6.1>Top>InitialDiskDorado.eb). Thereafter, set Alternate boot back \
-                to Normal (Partition key None) and start — a plain boot loads Cedar from RD0 (hold F for a \
-                full boot or L for Iago). Once logged in, run Checkpoint in CommandTool for fast rollback \
-                on subsequent boots.\n\
-                T-300 disk checks passed. On a T-80, BringOver \
-                stopped at MP 815 (Germ remote debugger). The archive lacks XC1-2-2-Fonts.df.",
+                BootTool finish (Cedar continues past the missing XC1-2-2-Fonts.df warning). Because create u on \
+                an unformatted disk installs InitialEtherAltoMesaDorado.eb, boot into Iago once more (hold P + \
+                L, or use BootTool with switch L) and run Install Initial Microcode (accepting \
+                [Cyan]<Cedar6.1>Top>InitialDiskDorado.eb). Thereafter, set Alternate boot back to Normal \
+                (Partition key None) and start — a plain boot loads Cedar from RD0 (hold F for a full boot or L \
+                for Iago). Once logged in, run Checkpoint in CommandTool for fast rollback on subsequent boots.\n\
+                T-300 disk checks passed. On a T-80, BringOver stopped at MP 815 (Germ remote debugger). The \
+                archive lacks XC1-2-2-Fonts.df.",
             )
                 .network("1132-cedar61"),
             release(
@@ -66,14 +67,15 @@ pub(super) const CATEGORIES: &[Category] = &[
     },
     Category {
         title: "Interlisp-D",
-        setup: "Select 4 MW, Large format and a blank Alto/Pilot T-300 (or T-80). Set Ethernet to Local network services. \
-                Set Alternate boot to NetExec and Partition key to None.\n\
-                At BCPL Net Executive enter NewOs.boot. Answer Y to install, Y to the long dialog, Y to \
-                ERASE, Y to both disks, Y to 406 cylinders and Y to 14 sectors, then OK, a disk name and \
-                N for password. Enter Dunnock as host and Alto as directory (served from _CD8_ / alto). \
-                After NewOs finishes, set Alternate boot back to Normal so the Dorado boots from disk. (If a \
-                fresh partition needs header initialization run DiEx.boot from NetExec first; \
-                Scavenger.boot checks or repairs it.)\n\
+        setup: "Select 4 MW, Large format and a blank Alto/Pilot T-300 (or T-80). Set Ethernet to Local network \
+                services. Set Alternate boot to NetExec and Partition key to None.\n\
+                At BCPL Net Executive enter NewOs.boot. Answer Y to install, Y to the long dialog and Y to \
+                ERASE. Enter Dunnock as host and Alto as directory. Answer Y to both disks, Y to 406 cylinders \
+                and Y to 14 sectors, then OK. Answer N to the three questions about error logging and memory \
+                errors, press Return for your name and the disk name, and answer N for password. After NewOs \
+                finishes, set Alternate boot back to Normal so the Dorado boots from disk. (If a fresh partition \
+                needs header initialization run DiEx.boot from NetExec first; Scavenger.boot checks or repairs \
+                it.)\n\
                 At the Alto Executive prepare the swap file as in NewUserDisk.cm:\n\
                 delete DMT.boot\n\
                 FTP Dunnock Dir/c Alto Ret/c InstallSwat.run Sys.Errors CreateFile.run\n\
@@ -81,9 +83,9 @@ pub(super) const CATEGORIES: &[Category] = &[
                 delete InstallSwat.run\n\
                 CreateFile.run LISP.VIRTUALMEM 15002D (use 20000D for Lyric / large sysouts)\n\
                 delete CreateFile.run\n\
-                Retrieve the release's Lisp.run, Lisp.syms, DoradoLispMC.eb and AltoD1MC.eb over FTP \
-                from its mirrored <Lisp> directory, then run the lisp command below (use lisp/M if plain \
-                lisp returns to the Executive without loading DoradoLispMC.eb).",
+                Retrieve the release's Lisp.run, Lisp.syms, DoradoLispMC.eb and AltoD1MC.eb over FTP, then run \
+                the lisp command below (use lisp/M if plain lisp returns to the Executive without loading \
+                DoradoLispMC.eb).",
         releases: &[
             release(
                 "Chorus",
@@ -127,8 +129,8 @@ pub(super) const CATEGORIES: &[Category] = &[
                 .command("lisp {ERIS}<Lisp>Carol>Basics>LISP.SYSOUT"),
             release(
                 "Harmony",
-                "FTP ERIS Dir/c <Lisp>Harmony>Basics> Ret/c Lisp.run Lisp.syms DoradoLispMC.eb \
-                AltoD1MC.eb. At the Lisp prompt, (PLUS 3 4) should return 7.",
+                "FTP ERIS Dir/c <Lisp>Harmony>Basics> Ret/c Lisp.run Lisp.syms DoradoLispMC.eb AltoD1MC.eb. Press \
+                Return for no init file. At the Lisp prompt, (PLUS 3 4) should return 7.",
             )
                 .network("1132-lisp")
                 .trees("eris/lisp/harmony/basics")
@@ -159,8 +161,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 .command("lisp {ERIS}<Lisp>Koto>Basics>LISP.SYSOUT"),
             release(
                 "Lyric • Xerox Lisp",
-                "Also serve archive/phylum/Lisp as host file drawer phylum / Lisp. Use a 20000D \
-                LISP.VIRTUALMEM for big sysouts (15002D fits LISP.SYSOUT!1).\n\
+                "Use a 20000D LISP.VIRTUALMEM for big sysouts (15002D fits LISP.SYSOUT!1).\n\
                 FTP PHYLUM Dir/c <Lisp>Lyric>Basics> Ret/c Lisp.run Lisp.syms DoradoLispMC.eb AltoD1MC.eb",
             )
                 .network("1132-lisp")
@@ -168,17 +169,16 @@ pub(super) const CATEGORIES: &[Category] = &[
                 .command("lisp {PHYLUM}<Lisp>Lyric>Basics>LISP.SYSOUT"),
             release(
                 "Medley 1.0",
-                "Medley lacks Dorado microcode. Using Lyric microcode with a Medley sysout remains \
-                unverified.",
+                "Install Lyric first. Medley lacks Dorado microcode. Using Lyric microcode with a Medley sysout \
+                remains unverified.",
             )
                 .network("1132-lisp")
-                .trees("phylum/lisp/lyric/basics phylum/medley/1.0"),
+                .trees("phylum/medley/1.0"),
         ],
     },
     Category {
         title: "Smalltalk",
-        setup: "Set Ethernet to Local network services. In the Drongo Manager, put your DSemu Ethernet image in a file drawer as \
-                SmalltalkDorado.eb and map it in Boot Service as Dorado microcode number 3111. Set Alternate boot to Smalltalk.",
+        setup: "Set Ethernet to Local network services and Alternate boot to Smalltalk.",
         releases: &[
             release(
                 "76 • XM",
