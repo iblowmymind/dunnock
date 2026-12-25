@@ -1007,8 +1007,7 @@ impl Host {
         if down && self.ctrl_alt != 0 {
             return;
         }
-        let Some((e0, code)) = super::keyboard::scan_code(key) else { return };
-        let Some((n, toggle)) = super::keyboard::translate(e0, code) else { return };
+        let Some((n, toggle)) = super::keyboard::level_v(key) else { return };
         let a = KBD + n as u32 / 16;
         let mask = 0x8000u16 >> (n % 16);
         let w = b.word(a);

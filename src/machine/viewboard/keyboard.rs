@@ -89,10 +89,15 @@ pub fn translate(e0: bool, code: u8) -> Option<(u8, bool)> {
     }
 }
 
-/// The key a host key produces, for Help > Keyboard.
+/// The Level V key a host key presses (and whether it toggles).
+pub fn level_v(k: Key) -> Option<(u8, bool)> {
+    let (e0, code) = scan_code(k)?;
+    translate(e0, code)
+}
+
+/// The key a host key produces, for Help ▸ Keyboard.
 pub fn key_label(k: Key) -> Option<&'static str> {
-    let (e0, c) = scan_code(k)?;
-    let (n, _) = translate(e0, c)?;
+    let (n, _) = level_v(k)?;
     let name = LEVEL_V[n as usize];
     // Keys printed the same on both keyboards show as "".
     let host = format!("{k:?}");

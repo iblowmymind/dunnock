@@ -849,7 +849,7 @@ impl Session {
             }
         }
         if self.keyboard_open {
-            super::keyboard::window(&ctx, &mut self.keyboard_open, self.cfg.model);
+            self.keyboard_open = super::keyboard::window(&ctx, &self.id, &self.cfg.display_name(), self.cfg.model);
         }
     }
 
@@ -1157,7 +1157,12 @@ impl Session {
             MenuAction::Exit => self.requests.push(Request::Quit),
             MenuAction::TypeClipboard if self.typing.is_some() => self.stop_typing(),
             MenuAction::TypeClipboard => self.type_clipboard(),
-            MenuAction::Keyboard => self.keyboard_open = true,
+            MenuAction::Keyboard => {
+                if self.keyboard_open {
+                    ctx.send_viewport_cmd_to(super::keyboard::viewport(&self.id), egui::ViewportCommand::Focus);
+                }
+                self.keyboard_open = true;
+            }
             MenuAction::About => self.requests.push(Request::About),
             MenuAction::Start => self.show(),
             MenuAction::Import | MenuAction::Remove | MenuAction::ConvertAltoPack(_) => self.requests.push(Request::Menu(a)),

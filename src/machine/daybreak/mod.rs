@@ -1296,12 +1296,7 @@ impl Daybreak {
     /// Host key to 6085 keyboard station code.  Station codes were read off
     /// the machine: each was held down and the bit it sets in Pilot's
     /// keyboard bitmap identified. Names in comments are the 6085's; the 1186 relabels a few.
-    #[cfg(test)]
-    pub(crate) fn key_code_for_test(k: Key) -> Option<u8> {
-        Self::key_code(k)
-    }
-
-    fn key_code(k: Key) -> Option<u8> {
+    pub(crate) fn key_code(k: Key) -> Option<u8> {
         use Key::*;
         Some(match k {
             Q => 19, W => 20, E => 21, R => 22, T => 23, Y => 24, U => 25, I => 26, O => 27, P => 28,

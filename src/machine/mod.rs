@@ -387,6 +387,18 @@ pub fn key_label(model: Model, key: Key) -> Option<&'static str> {
     }
 }
 
+/// The number of the key a host key presses on `model`'s own keyboard: the
+/// 8010's key code, the 6085's station, the Alto's word and bit
+/// (`alto_keyboard::key_id`) or the Level V number.
+pub fn key_id(model: Model, key: Key) -> Option<u16> {
+    match model {
+        Model::Dandelion => dandelion::Dandelion::key_code(key).map(u16::from),
+        Model::Daybreak | Model::Duke => daybreak::Daybreak::key_code(key).map(u16::from),
+        Model::Dolphin | Model::Dorado | Model::Alto => alto_keyboard::key_id(key),
+        Model::ViewBoard(_) => viewboard::keyboard::level_v(key).map(|(n, _)| u16::from(n)),
+    }
+}
+
 /// The rigid disk types a new disk can be created as, per system:
 /// (key, description).
 pub fn disk_types(model: Model) -> Vec<(&'static str, String)> {
@@ -495,8 +507,9 @@ mod tests {
             PrintScreen, ScrollLock, Pause, NumLock,
         ];
         for k in all {
-            assert_eq!(super::dandelion::Dandelion::key_label(k).is_some(), super::dandelion::Dandelion::key_code_for_test(k).is_some(), "8010 {k:?}");
-            assert_eq!(super::daybreak::Daybreak::key_label(k).is_some(), super::daybreak::Daybreak::key_code_for_test(k).is_some(), "6085 {k:?}");
+            for model in Model::ALL {
+                assert_eq!(key_label(model, k).is_some(), key_id(model, k).is_some(), "{model:?} {k:?}");
+            }
         }
     }
 

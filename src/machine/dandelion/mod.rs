@@ -414,12 +414,7 @@ impl Dandelion {
 
     /// Host key to 8010 keyboard code (Darkstar's code chart).  The layout
     /// follows the 6085 one, with the 8010's closest keys.
-    #[cfg(test)]
-    pub(crate) fn key_code_for_test(k: Key) -> Option<u8> {
-        Self::key_code(k)
-    }
-
-    fn key_code(key: Key) -> Option<u8> {
+    pub(crate) fn key_code(key: Key) -> Option<u8> {
         use Key::*;
         Some(match key {
             A => 0x5c, B => 0x48, C => 0x4a, D => 0x5a, E => 0x6a, F => 0x59, G => 0x58, H => 0x57,

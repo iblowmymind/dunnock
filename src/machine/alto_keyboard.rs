@@ -71,6 +71,23 @@ pub fn alto_key(k: Key) -> Option<(usize, u8)> {
     })
 }
 
+/// The numbers in `key_id` of the keyset's first paddle and the boot button,
+/// after the keyboard's four words.
+pub const KEYSET_ID: u16 = 64;
+pub const BOOT_ID: u16 = 80;
+
+/// The number of the key a host key presses: 16 times its word plus its bit
+/// on the keyboard, or its paddle or the boot button.
+pub fn key_id(k: Key) -> Option<u16> {
+    if k == BOOT_KEY {
+        return Some(BOOT_ID);
+    }
+    if let Some(i) = KEYSET_KEYS.iter().position(|&p| p == k) {
+        return Some(KEYSET_ID + i as u16);
+    }
+    alto_key(k).map(|(word, bit)| word as u16 * 16 + u16::from(bit))
+}
+
 /// The host keys standing for the keyset's five paddles, leftmost first.
 /// F5-F9 are a row of five that the keyboard itself leaves free.
 pub const KEYSET_KEYS: [Key; 5] = [Key::F5, Key::F6, Key::F7, Key::F8, Key::F9];
