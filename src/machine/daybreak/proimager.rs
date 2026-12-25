@@ -225,7 +225,7 @@ impl ProImager {
             self.answer_in -= clocks;
         } else {
             self.answer_in = 0;
-            self.control.extend(self.pending.drain(..));
+            self.control.append(&mut self.pending);
         }
     }
 
