@@ -548,6 +548,9 @@ fn the_machine_card_and_status_bar_share_the_mp_label() {
     assert_eq!(session.mp_label().as_deref(), Some("MP ----"), "before the guest sets it");
     session.mp = Some(150);
     assert_eq!(session.mp_label().as_deref(), Some("MP 0150"));
+    session.cfg.model = Model::X860;
+    session.mp = Some(0xe599);
+    assert_eq!(session.mp_label().as_deref(), Some("MP E599"), "the 860's codes have letters");
     session.power = Power::Stopped("no PROMs".into());
     assert_eq!(session.mp_label(), None, "a machine that could not start has no panel to show");
     session.power = Power::Paused;
@@ -556,7 +559,7 @@ fn the_machine_card_and_status_bar_share_the_mp_label() {
     assert_eq!(session.mp_label(), None, "the Alto has no maintenance panel");
     // The 6085 and the ViewBoards show their codes on the screen instead.
     session.mp = Some(8000);
-    for model in Model::ALL.into_iter().filter(|m| !matches!(m, Model::Dandelion | Model::Dolphin)) {
+    for model in Model::ALL.into_iter().filter(|m| !matches!(m, Model::Dandelion | Model::Dolphin | Model::X860)) {
         session.cfg.model = model;
         assert_eq!(session.mp_label(), None, "{model:?}");
     }

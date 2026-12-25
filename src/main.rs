@@ -386,7 +386,7 @@ fn main() {
             };
             // If the emulation panics, what the guest wrote to its disks
             // is still good: save it before going down.
-            let run = std::panic::AssertUnwindSafe(|| run_headless(m.as_mut(), seconds, shot, shot_every, print_mp, realtime, script));
+            let run = std::panic::AssertUnwindSafe(|| run_headless(m.as_mut(), seconds, shot, shot_every, print_mp.then_some(cfg.model), realtime, script));
             match std::panic::catch_unwind(run) {
                 Ok(Ok(())) => 0,
                 Ok(Err(unsaved)) => failed(format!("not saved: {unsaved}"), 1),
@@ -426,7 +426,7 @@ fn run_headless(
     seconds: f64,
     shot: Option<PathBuf>,
     shot_every: Option<f64>,
-    print_mp: bool,
+    print_mp: Option<Model>,
     realtime: bool,
     mut script: Vec<(u64, Command)>,
 ) -> Result<(), String> {
@@ -480,10 +480,10 @@ fn run_headless(
                 std::thread::sleep(ahead);
             }
         }
-        if print_mp {
+        if let Some(model) = print_mp {
             let mp = m.mp_code();
             if mp != last_mp {
-                println!("[{:9.3}s] MP {}", m.now_ns() as f64 / 1e9, mp.map(|v| if m.name().contains("6085") { format!("{v:04x}") } else { format!("{v:04}") }).unwrap_or("----".into()));
+                println!("[{:9.3}s] MP {}", m.now_ns() as f64 / 1e9, model.mp_figures(mp));
                 last_mp = mp;
             }
         }

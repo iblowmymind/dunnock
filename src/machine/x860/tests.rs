@@ -92,6 +92,7 @@ fn a_system_disc_starts_and_draws_on_the_page() {
 fn a_disc_that_cannot_be_started_is_told_on_the_page() {
     let mut m = machine();
     assert!(m.screen_text().contains("Insert a system disc in the left disc station"));
+    assert_eq!(m.mp_code(), Some(0), "its own test has passed");
     let good = || system_disc(&records(&[HALT]));
     let mut other = good();
     other.track_mut(1, 0).unwrap().sectors[3].data[5] = 0x80;
@@ -99,21 +100,32 @@ fn a_disc_that_cannot_be_started_is_told_on_the_page() {
     damaged.track_mut(1, 0).unwrap().sectors[3].data[100] ^= 1;
     let mut cut = system_disc(&[&records(&[HALT; 600])[..], &[0; 500]].concat());
     cut.track_mut(1, 0).unwrap().sectors.remove(4);
-    for (disc, why) in [
-        (other, "This is not a system disc"),
-        (damaged, "Cylinder 1, sector 4 is damaged"),
-        (cut, "The program goes on at cylinder 1, sector 5, which cannot be read"),
-        (system_disc(&[0x03, 0x00]), "The program on this disc cannot be read"),
+    for (disc, code, why) in [
+        (other, 0xe599, "This is not a system disc"),
+        (damaged, 0xe100, "Cylinder 1, sector 4 is damaged"),
+        (cut, 0xe100, "The program goes on at cylinder 1, sector 5, which cannot be read"),
+        (system_disc(&[0x03, 0x00]), 0xe100, "The program on this disc cannot be read"),
     ] {
         m.hw.discs.insert(0, Some(disc)).unwrap();
         m.boot();
         assert!(m.screen_text().contains(why), "{why}: {}", m.screen_text());
-        assert_eq!(m.state, State::Waiting);
+        assert_eq!((&m.state, m.mp_code()), (&State::Waiting, Some(code)), "{why}");
     }
     // Then the right one goes in.
     m.hw.discs.insert(0, Some(good())).unwrap();
     m.boot();
-    assert_eq!(m.state, State::Running);
+    assert_eq!((&m.state, m.mp_code()), (&State::Running, Some(0)));
+}
+
+/// As the diagnostics do when they pass: LXI H,9999, CALL 0084, HLT.
+#[test]
+fn the_diagnostic_panel_keeps_the_code_the_software_shows_until_restart() {
+    let mut m = machine_with(system_disc(&records(&[0x31, 0x00, 0x90, 0x21, 0x99, 0x99, 0xcd, 0x84, 0x00, HALT])));
+    m.run_for(1_000_000);
+    assert_eq!((m.halted(), m.mp_code()), (None, Some(0x9999)));
+    assert!(m.status().contains("MP 9999"), "{}", m.status());
+    m.reset();
+    assert_eq!(m.mp_code(), Some(0));
 }
 
 #[test]

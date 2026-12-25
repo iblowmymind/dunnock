@@ -26,6 +26,40 @@ const SECTORS: usize = 2 * 76 * 8;
 const CHAIN: u8 = 0x04;
 const PROGRAM: u8 = 0x28;
 
+/// Why a disc does not start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    NotSystemDisc,
+    /// The program goes on at a cylinder and sector that cannot be read.
+    Unreadable(u8, u8),
+    /// The CRC of a cylinder and sector is wrong.
+    Damaged(u8, u8),
+    BadProgram,
+}
+
+impl Refusal {
+    /// The code on the diagnostic panel, from the E Codes of the Reference
+    /// Manual (2-10): E599 is a disc that is not a system disc. For one that
+    /// is not understood it has "E1xx", which the software writes as E100.
+    pub fn code(self) -> u16 {
+        match self {
+            Refusal::NotSystemDisc => 0xe599,
+            Refusal::Unreadable(..) | Refusal::Damaged(..) | Refusal::BadProgram => 0xe100,
+        }
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Refusal::NotSystemDisc => write!(f, "This is not a system disc"),
+            Refusal::Unreadable(cylinder, r) => write!(f, "The program goes on at cylinder {cylinder}, sector {r}, which cannot be read"),
+            Refusal::Damaged(cylinder, r) => write!(f, "Cylinder {cylinder}, sector {r} is damaged"),
+            Refusal::BadProgram => write!(f, "The program on this disc cannot be read"),
+        }
+    }
+}
+
 /// The software in memory, ready to run.
 pub struct Program {
     pub memory: Vec<u8>,
@@ -54,21 +88,21 @@ pub(super) fn crc(bytes: &[u8]) -> u16 {
     })
 }
 
-/// Load the program of a system disc.  The error says why it cannot be.
-pub fn load(disc: &FloppyImage) -> Result<Program, String> {
+/// Load the program of a system disc.
+pub fn load(disc: &FloppyImage) -> Result<Program, Refusal> {
     let mut at = first(disc).unwrap_or(FIRST);
     let start = sector(disc, at).filter(|s| s[0] == CHAIN && s[5] == PROGRAM);
     if start.is_none() {
-        return Err("This is not a system disc".into());
+        return Err(Refusal::NotSystemDisc);
     }
     let mut records = Vec::new();
     // The segment that starts the system is the chain's first; a chain that
     // loops ends after as many sectors as a disc has.
     for _ in 0..SECTORS {
         let (cylinder, r) = (at.0, at.1 & !SECOND_SIDE);
-        let s = sector(disc, at).ok_or(format!("The program goes on at cylinder {cylinder}, sector {r}, which cannot be read"))?;
+        let s = sector(disc, at).ok_or(Refusal::Unreadable(cylinder, r))?;
         if crc(&s[..CRC_AT]).to_be_bytes() != s[CRC_AT..] {
-            return Err(format!("Cylinder {cylinder}, sector {r} is damaged"));
+            return Err(Refusal::Damaged(cylinder, r));
         }
         records.extend_from_slice(&s[HEADER..CRC_AT]);
         if s[6] & 1 != 0 {
@@ -76,7 +110,7 @@ pub fn load(disc: &FloppyImage) -> Result<Program, String> {
         }
         at = (s[3], s[4]);
     }
-    run(&records).ok_or("The program on this disc cannot be read".into())
+    run(&records).ok_or(Refusal::BadProgram)
 }
 
 /// Carry out the load records.

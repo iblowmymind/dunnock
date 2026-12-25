@@ -54,6 +54,35 @@ channel 1 the display. On the second, channel 0 receives from the Ethernet, 1 se
 
 Port 24 resets the keyboard (bit 0) and the printer (bit 2). Reasoned.
 
+## Diagnostic panel
+
+Under the cover of the on/off switch the controller has two buttons, four lights and four hexadecimal figures (Operator
+Manual, Book One, 1-29). Button 1 is RESTART and button 2 runs the diagnostics. Dunnock shows the figures as the
+machine's MP code, and `--print-mp` logs them.
+
+The software sets them through the boot ROM: `CALL 0084` shows HL. The diagnostics pass 9999 [their sector 7,5], which is
+what the manual says a passed test shows. Seen: system disc 6.3 without its cylinders from 8 on shows E300 there, and
+without those from 14 on, when it has its page up, it says LOAD ERROR - E300 on the screen instead. Unknown: which port the ROM writes, and what drives the lights. No code
+was found on the discs that writes the figures itself.
+
+| Code | Meaning | From |
+|---|---|---|
+| 0000 | the machine's own test has passed | Reference Manual, 4-5 |
+| 9999 | the diagnostics have passed; any other number is a fault | Reference Manual, 4-5 |
+| E1xx | some of the information on the disc is not understood | Reference Manual, 2-10 |
+| E2xx, E8xx, E9xx | possible hardware fault | same, 2-10 and 2-11 |
+| E3xx | nothing on the disc can be read | same, 2-10 |
+| E4xx | the information was not stored properly on the disc | same |
+| E5xx | not a system disc; E599 is also a disc put in wrongly | same, 2-10 and 5-9 |
+| E6xx | not a diagnostic disc | same, 2-11 |
+| E7xx | a problem with the disc | same |
+| E0xx | the system software stopped; not in the manual | read in the code [AC5F, 67B0] |
+| EA00 | the software found no working memory behind its bank window as it started; not in the manual | read in the code [6218] |
+
+In place of the ROM, Dunnock shows 0000 on the XEROX page and leaves it there when the software starts. A disc that is no
+system disc gives E599, and a damaged one E100. Reasoned: the software itself writes E100, E200 and E300 with zeros,
+and what the ROM puts in the last two figures is not known.
+
 ## Identity
 
 Port 31 reads as a byte that is the machine's own. A system disc holds the serial number and that byte (in two

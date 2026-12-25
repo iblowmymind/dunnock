@@ -201,7 +201,18 @@ impl Model {
     /// Whether the machine has a four-digit maintenance panel to show. The
     /// 6085s and ViewBoards have none: their codes appear on the screen.
     pub fn has_mp(self) -> bool {
-        matches!(self, Model::Dandelion | Model::Dolphin)
+        matches!(self, Model::Dandelion | Model::Dolphin | Model::X860)
+    }
+
+    /// The four figures of a maintenance panel code, or dashes for a dark
+    /// panel. The 6085s' and the 860's codes are hexadecimal ("E599").
+    pub fn mp_figures(self, code: Option<u16>) -> String {
+        match (self, code) {
+            (_, None) => "----".into(),
+            (Model::X860, Some(code)) => format!("{code:04X}"),
+            (Model::Daybreak | Model::Duke, Some(code)) => format!("{code:04x}"),
+            (Model::Alto | Model::Dorado | Model::Dolphin | Model::Dandelion | Model::ViewBoard(_), Some(code)) => format!("{code:04}"),
+        }
     }
 
     /// The name used in configuration files and on the command line.
@@ -297,7 +308,8 @@ pub trait Machine: Send {
     /// Relative mouse motion, in the guest's units.
     fn mouse_move(&mut self, dx: i32, dy: i32);
     fn mouse_button(&mut self, button: MouseButton, down: bool);
-    /// The maintenance-panel (MP) code currently displayed, if lit.
+    /// The maintenance-panel (MP) code currently displayed, if lit (see
+    /// `Model::mp_figures`).
     fn mp_code(&self) -> Option<u16>;
     /// Swap the floppy disk in one of `Model::floppy_drives` (None ejects).
     fn insert_floppy(&mut self, drive: FloppyDrive, path: Option<&std::path::Path>) -> std::io::Result<()>;

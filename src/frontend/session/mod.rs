@@ -1065,11 +1065,9 @@ impl Session {
     /// card show it: "MP 0150", "MP ----" before the guest has set it, and
     /// None on a machine without one or that could not start.
     pub(crate) fn mp_label(&self) -> Option<String> {
-        match (&self.power, self.mp) {
-            (Power::Stopped(_), _) => None,
-            _ if !self.cfg.model.has_mp() => None,
-            (_, Some(mp)) => Some(format!("MP {mp:04}")),
-            (_, None) => Some("MP ----".into()),
+        match self.power {
+            Power::Stopped(_) => None,
+            Power::Running | Power::Paused => self.cfg.model.has_mp().then(|| format!("MP {}", self.cfg.model.mp_figures(self.mp))),
         }
     }
 

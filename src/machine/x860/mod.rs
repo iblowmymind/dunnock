@@ -18,7 +18,7 @@ mod printer;
 #[cfg(test)]
 mod tests;
 
-pub use boot::load;
+pub use boot::{load, Refusal};
 pub use display::Page;
 pub use keyboard::{code as key_code, key_label};
 
@@ -74,8 +74,8 @@ const DMA_RECEIVE: usize = 0;
 const DMA_SEND: usize = 1;
 const DMA_PRINTER: usize = 3;
 
-/// The boot ROM's routine that shows the error code in HL.
-const ROM_SHOW_ERROR: u16 = 0x0084;
+/// The boot ROM's routine that shows HL on the diagnostic panel.
+const ROM_SHOW_CODE: u16 = 0x0084;
 
 /// What a machine is where the disc does not say: a master disc makes a
 /// system disc for the machine it runs on, which is that of the first
@@ -219,7 +219,7 @@ impl Hardware {
         for (restart, vector) in [(0x2c, 0x17), (0x34, 0x1d), (0x3c, 0x23)] {
             self.rom[restart..restart + 4].copy_from_slice(&[PUSH_PSW, JMP, vector, 0x38]);
         }
-        self.rom[usize::from(ROM_SHOW_ERROR)] = RET;
+        self.rom[usize::from(ROM_SHOW_CODE)] = RET;
     }
 
     /// Where the map puts `address` in memory.
@@ -233,7 +233,7 @@ impl Hardware {
 
     /// Whether `pc` is in the part of the boot ROM that is missing.
     fn in_missing_rom(&self, pc: u16) -> bool {
-        self.kernel && pc < SYSTEM_RAM && !(0x08..0x40).contains(&pc) && pc != ROM_SHOW_ERROR
+        self.kernel && pc < SYSTEM_RAM && !(0x08..0x40).contains(&pc) && pc != ROM_SHOW_CODE
     }
 
     /// The bytes of a transfer from memory.
@@ -462,8 +462,9 @@ pub struct X860 {
     /// How far behind `run_for` the machine is, in nanoseconds.
     debt: i64,
     write_protect: bool,
-    /// The last error code the software gave the boot ROM to show.
-    error: Option<u16>,
+    /// The four hexadecimal figures on the diagnostic panel, which the boot
+    /// ROM sets: 0000 once its own test has passed.
+    panel: u16,
 }
 
 impl X860 {
@@ -476,7 +477,7 @@ impl X860 {
             clocks: 0,
             debt: 0,
             write_protect: cfg.floppy_write_protect,
-            error: None,
+            panel: 0,
         };
         machine.hw.discs.fast = cfg.fast_disks;
         for drive in FloppyDrive::ALL {
@@ -489,9 +490,13 @@ impl X860 {
     /// XEROX page and why it is still there.
     fn boot(&mut self) {
         let disc = self.hw.discs.disc(FloppyDrive::First as usize);
+        self.panel = 0;
         let why = match disc.map(boot::load) {
             None => "Insert a system disc in the left disc station".into(),
-            Some(Err(why)) => why,
+            Some(Err(refusal)) => {
+                self.panel = refusal.code();
+                refusal.to_string()
+            }
             Some(Ok(program)) => {
                 self.hw.identity = self.hw.discs.identity();
                 self.hw.start(&program);
@@ -508,8 +513,8 @@ impl X860 {
     fn step(&mut self) -> u64 {
         let clocks = if self.state == State::Running {
             let pc = self.cpu.pc();
-            if self.hw.kernel && pc == ROM_SHOW_ERROR {
-                self.error = Some(u16::from_be_bytes([self.cpu.regs().h, self.cpu.regs().l]));
+            if self.hw.kernel && pc == ROM_SHOW_CODE {
+                self.panel = u16::from_be_bytes([self.cpu.regs().h, self.cpu.regs().l]);
             }
             if self.hw.in_missing_rom(pc) {
                 self.state = State::Stopped(format!("The software called the boot ROM at {pc:04X}, and no copy of that ROM is known"));
@@ -599,7 +604,7 @@ impl Machine for X860 {
     fn mouse_button(&mut self, _button: MouseButton, _down: bool) {}
 
     fn mp_code(&self) -> Option<u16> {
-        None
+        Some(self.panel)
     }
 
     fn insert_floppy(&mut self, drive: FloppyDrive, path: Option<&Path>) -> io::Result<()> {
@@ -650,14 +655,11 @@ impl Machine for X860 {
 
     fn status(&self) -> String {
         let state = match &self.state {
-            State::Waiting => "waiting for a system disc".to_string(),
-            State::Running => match self.error {
-                Some(code) => format!("running, last error {code:04X}"),
-                None => "running".to_string(),
-            },
-            State::Stopped(why) => why.clone(),
+            State::Waiting => "waiting for a system disc",
+            State::Running => "running",
+            State::Stopped(why) => why,
         };
-        format!("{}: {state}", self.name())
+        format!("{}: MP {}, {state}", self.name(), super::Model::X860.mp_figures(self.mp_code()))
     }
 
     fn reconnect(&mut self, old: &Config, new: &Config) -> Result<(), String> {
@@ -677,7 +679,6 @@ impl Machine for X860 {
         let ethernet = std::mem::replace(&mut self.hw.ethernet, nowhere).reset();
         self.hw = Hardware { discs, ..Hardware::new(ethernet, self.hw.display.page) };
         self.cpu = I8085::new();
-        self.error = None;
         self.state = State::Waiting;
         self.boot();
     }

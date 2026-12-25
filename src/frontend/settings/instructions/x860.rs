@@ -39,6 +39,15 @@ pub(super) const CATEGORIES: &[Category] = &[Category {
             DM439.IMD (diagnostics) stops: it needs the boot ROM, and no copy of that is known.",
         )
         .media(&[MEDIA_SET_1, MEDIA_SET_2]),
+        release(
+            "Codes on the diagnostic panel",
+            "The MP figures in the status bar are the panel under the cover of the on/off switch. 0000 is normal, and 9999 means \
+            the diagnostics have passed.\n\
+            E1xx: something on the disc is not understood. E3xx: nothing on it can be read. E4xx: it was not written properly. E5xx: it is not \
+            a system disc. E6xx: it is not a diagnostic disc. E7xx: a problem with the disc.\n\
+            E2xx, E8xx and E9xx: a hardware fault.",
+        )
+        .media(&[MEDIA_MANUALS]),
     ],
 }, Category {
     title: "Ethernet",
