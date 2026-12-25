@@ -7,7 +7,7 @@
 //! backspacing, half-line feeds and absolute tabs land where the host puts
 //! them; underline, bold and shadow modes are kept per character. Pages go
 //! to the print pipeline at the end of a page, at a job boundary, or when
-//! the host has been quiet for a while.
+//! the guest has been quiet for a while.
 //!
 //! Understood: CR, LF, FF, BS, HT, SP; ESC 1/2/8 (tab stops), ESC 9/0
 //! (margins), ESC 5/6 (print direction), ESC HT n / ESC VT n (absolute
@@ -21,7 +21,6 @@
 
 use super::{Face, Glyph, Job, Page, Paper};
 use std::collections::{BTreeSet, VecDeque};
-use std::time::Duration;
 
 const ESC: u8 = 0x1b;
 
@@ -49,7 +48,7 @@ const MAX_PAGE_GLYPHS: usize = 100_000;
 pub struct DiabloPrinter {
     name: String,
     pub paper: Paper,
-    /// Ends the job when the host goes quiet.
+    /// Ends the job when the guest goes quiet.
     pub quiet: super::Quiet,
     hmi: i32,
     vmi: i32,
@@ -76,7 +75,7 @@ impl DiabloPrinter {
         let mut p = DiabloPrinter {
             name: name.to_string(),
             paper,
-            quiet: super::Quiet::new(Duration::from_secs(5)),
+            quiet: super::Quiet::default(),
             hmi: 12,
             vmi: 8,
             x: 0,
@@ -347,9 +346,10 @@ impl DiabloPrinter {
         Some(Job { title: self.name.clone(), paper: self.paper, pages })
     }
 
-    /// Hand the job to the print pipeline once the host has gone quiet.
-    pub fn poll(&mut self) {
-        if self.quiet.poll() {
+    /// Hand the job to the print pipeline once the guest has gone quiet at
+    /// machine time `now`.
+    pub fn poll(&mut self, now: u64) {
+        if self.quiet.poll(now) {
             if let Some(job) = self.take_job() {
                 super::submit(job);
             }

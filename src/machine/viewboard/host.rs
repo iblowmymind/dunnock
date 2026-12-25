@@ -930,7 +930,7 @@ impl Host {
             self.note_mouse();
         }
         self.ether_poll(b);
-        self.printer.poll();
+        self.printer.poll(self.now);
         self.serial_poll(b);
         if let Display::Vga { .. } = self.cfg.display {
             self.drain_fifo(b);
@@ -1942,6 +1942,7 @@ impl Host {
     fn serial_poll(&mut self, b: &mut Board) {
         let now = self.now;
         let Some(s) = self.serial.as_mut() else { return };
+        s.link.poll(now);
         // The COMSTAT timer: poll the device status every 500 ms.
         if now >= s.status_at {
             s.status_at = now + 500_000_000;

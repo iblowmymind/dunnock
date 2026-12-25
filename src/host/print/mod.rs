@@ -56,25 +56,22 @@ impl Paper {
 }
 
 /// Tells a character printer that its job has ended: nothing has come from
-/// the host for `idle`, on a clock that stops while the machine is paused
-/// (on the host's clock, resuming a machine paused in the middle of a job
-/// printed the job in two).
+/// the guest for `IDLE_NS` of machine time, as for the other printers. On
+/// the host's clock a slowed or paused machine printed one job in two.
+#[derive(Default)]
 pub struct Quiet {
-    pub idle: std::time::Duration,
-    clock: crate::host::clock::RunClock,
+    /// The machine's time at the last poll.
+    now: u64,
     /// When the last of the job arrived, while one is under way.
-    last: Option<std::time::Duration>,
+    last: Option<u64>,
 }
 
 impl Quiet {
-    pub fn new(idle: std::time::Duration) -> Quiet {
-        Quiet { idle, clock: Default::default(), last: None }
-    }
+    pub const IDLE_NS: u64 = 5_000_000_000;
 
     /// Something for the job arrived.
     pub fn touch(&mut self) {
-        self.clock.tick();
-        self.last = Some(self.clock.now());
+        self.last = Some(self.now);
     }
 
     /// The job was taken: nothing is under way.
@@ -82,10 +79,15 @@ impl Quiet {
         self.last = None;
     }
 
-    /// Whether a job is under way and the host has been quiet for `idle`.
-    pub fn poll(&mut self) -> bool {
-        self.clock.tick();
-        self.last.is_some_and(|last| self.clock.now() - last >= self.idle)
+    /// Whether a job is under way and the guest has been quiet for
+    /// `IDLE_NS` at machine time `now`.
+    pub fn poll(&mut self, now: u64) -> bool {
+        if now < self.now {
+            // Reset, the machine counts from zero again.
+            self.last = self.last.map(|_| now);
+        }
+        self.now = now;
+        self.last.is_some_and(|last| now - last >= Self::IDLE_NS)
     }
 }
 
@@ -261,24 +263,20 @@ pub fn temp_pdf(job: &Job) -> std::io::Result<PathBuf> {
 mod tests {
     use super::*;
 
-    /// Resuming a machine paused in the middle of a job must not end the
-    /// job: the pause doesn't count as the host going quiet.
+    /// A job ends by the machine's time, whatever its speed limit, and a
+    /// reset in the middle of one does not hold it back.
     #[test]
-    fn a_pause_is_not_the_host_going_quiet() {
-        use std::time::Duration;
-        let mut quiet = Quiet::new(Duration::from_millis(200));
-        assert!(!quiet.poll(), "no job under way");
+    fn a_character_printer_s_job_ends_after_five_seconds_of_machine_time() {
+        let mut quiet = Quiet::default();
+        assert!(!quiet.poll(Quiet::IDLE_NS), "no job under way");
         quiet.touch();
-        std::thread::sleep(Duration::from_millis(300));
-        assert!(!quiet.poll(), "the machine was not running");
-        let polled_from = std::time::Instant::now();
-        while !quiet.poll() {
-            assert!(polled_from.elapsed() < Duration::from_secs(5));
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(polled_from.elapsed() >= Duration::from_millis(90));
+        assert!(!quiet.poll(2 * Quiet::IDLE_NS - 1));
+        assert!(quiet.poll(2 * Quiet::IDLE_NS));
+        quiet.touch();
+        assert!(!quiet.poll(10), "the machine was reset");
+        assert!(quiet.poll(10 + Quiet::IDLE_NS));
         quiet.clear();
-        assert!(!quiet.poll());
+        assert!(!quiet.poll(3 * Quiet::IDLE_NS));
     }
 
     /// A job queued for a print dialog that will never come (the window

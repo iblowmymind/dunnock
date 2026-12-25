@@ -119,7 +119,7 @@ impl BitLine {
         if !out.is_empty() {
             self.link.send(&out);
         }
-        self.link.poll();
+        self.link.poll(now);
         let room = MAX_RX.saturating_sub(self.rx_queue.len());
         if room > 0 {
             self.rx_queue.extend(self.link.receive(room));

@@ -118,6 +118,7 @@ impl Rs232Option {
             return;
         }
         self.next_ns = now + char_ns;
+        self.link.poll(now);
         // Channel A's transmitter is not wired to the line.
         self.sio.a.output.clear();
         let out = std::mem::take(&mut self.sio.b.output);

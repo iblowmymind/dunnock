@@ -223,6 +223,7 @@ impl Devices {
             self.printer_next = now + tty_char_ns;
             let out = std::mem::take(&mut self.tty.tx);
             self.printer.send(&out);
+            self.printer.poll(now);
             if self.tty_echo.len() < 1 << 16 {
                 self.tty_echo.extend_from_slice(&out);
             }

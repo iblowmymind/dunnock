@@ -7,7 +7,7 @@
 //! * `file:PATH`          output appended to a file; nothing arrives
 //! * `printer[:PAPER]`    a character printer: output is laid out on pages
 //!                        (Letter unless PAPER names another size) and printed
-//!                        through the print pipeline when the host goes quiet
+//!                        through the print pipeline when the guest goes quiet
 //! * `4045[:PAPER]`       a Xerox 4045 Laser CP in Diablo 630 emulation
 //!                        (ViewPoint's Local Character Printing 630)
 //! * `console`            a terminal window the GUI opens when the machine
@@ -289,12 +289,12 @@ impl Link {
         }
     }
 
-    /// Let a printer hand over a finished job (for links nothing is read
-    /// from, such as a printer on an output-only port).
-    pub fn poll(&mut self) {
+    /// Let a printer hand over a finished job: machine time is `now`. Every
+    /// port calls it as it runs, whether or not it reads from the link.
+    pub fn poll(&mut self, now: u64) {
         match self {
-            Link::Printer(p) => p.poll(),
-            Link::Laser(p) => p.poll(),
+            Link::Printer(p) => p.poll(now),
+            Link::Laser(p) => p.poll(now),
             _ => {}
         }
     }
@@ -303,15 +303,8 @@ impl Link {
     pub fn receive(&mut self, max: usize) -> Vec<u8> {
         let max = max.max(1);
         match self {
-            Link::None | Link::File(_) => Vec::new(),
-            Link::Printer(p) => {
-                p.poll();
-                Vec::new()
-            }
-            Link::Laser(p) => {
-                p.poll();
-                p.take_replies(max)
-            }
+            Link::None | Link::File(_) | Link::Printer(_) => Vec::new(),
+            Link::Laser(p) => p.take_replies(max),
             Link::Console(p) => p.take_typed(max),
             Link::Tcp(socket) => socket.receive(max),
         }

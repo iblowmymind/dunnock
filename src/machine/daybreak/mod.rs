@@ -1166,6 +1166,7 @@ impl Daybreak {
         self.io.input_port = self.io.input_port & !0x0400 | if on { 0 } else { 0x0400 };
         let out = std::mem::take(&mut self.io.mpsc.a.output);
         self.rs232.send(&out);
+        self.rs232.poll(self.now_ns);
         if self.io.mpsc.synchronous(false) {
             Framer::send(&mut self.rs232, &self.io.mpsc.take_frames(false));
             if self.io.mpsc.wants_frame(false) {
@@ -1188,6 +1189,7 @@ impl Daybreak {
             return;
         }
         self.dce.send(&out);
+        self.dce.poll(self.now_ns);
         if self.io.mpsc.rx_pending(true) == 0 {
             if let Some(&b) = self.dce.receive(1).first() {
                 self.io.mpsc.receive(true, b);

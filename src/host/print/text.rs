@@ -1,6 +1,6 @@
 //! A character printer (draft, daisy-wheel or dot-matrix) on a serial or
 //! parallel port. It lays the byte stream out on pages and hands the job to
-//! the print pipeline when the host has been quiet for a while.
+//! the print pipeline when the guest has been quiet for a while.
 //!
 //! Understood: CR, LF, FF (new page), BS (overstrike: the later character
 //! wins unless it is a space or an underscore), HT (every 8 columns) and
@@ -8,14 +8,13 @@
 //! for pitch, spacing and emphasis).
 
 use super::{Job, Page, Paper};
-use std::time::Duration;
 
 pub struct TextPrinter {
     name: String,
     pub paper: Paper,
     pub cpi: f32,
     pub lpi: f32,
-    /// Ends the job when the host goes quiet.
+    /// Ends the job when the guest goes quiet.
     pub quiet: super::Quiet,
     pages: Vec<Page>,
     lines: Vec<Vec<char>>,
@@ -31,7 +30,7 @@ impl TextPrinter {
             paper,
             cpi: 10.0,
             lpi: 6.0,
-            quiet: super::Quiet::new(Duration::from_secs(5)),
+            quiet: super::Quiet::default(),
             pages: Vec::new(),
             lines: Vec::new(),
             row: 0,
@@ -141,9 +140,10 @@ impl TextPrinter {
         Some(Job { title: self.name.clone(), paper: self.paper, pages })
     }
 
-    /// Hand the job to the print pipeline once the host has gone quiet.
-    pub fn poll(&mut self) {
-        if self.quiet.poll() {
+    /// Hand the job to the print pipeline once the guest has gone quiet at
+    /// machine time `now`.
+    pub fn poll(&mut self, now: u64) {
+        if self.quiet.poll(now) {
             if let Some(job) = self.take_job() {
                 super::submit(job);
             }
