@@ -524,6 +524,7 @@ impl Config {
             ("dolphin", "import_alto") => {
                 self.options.insert("dolphin.import_alto".into(), parse_bool(v).ok_or_else(bad)?.to_string());
             }
+            ("x860", "page") => crate::machine::x860::Page::from_key(v).ok_or_else(bad)?.store(self),
             // Older profiles have a mirror root, which nothing uses.
             ("localnet", "archive_dir") => {}
             ("localnet", "time_offset") => {
@@ -1081,6 +1082,22 @@ mod tests {
         let back = ClockOffset::Y2K.apply(t);
         assert_eq!(back.div_euclid(86_400).rem_euclid(7), t.div_euclid(86_400).rem_euclid(7));
         assert_eq!(ClockOffset::parse("3x"), None);
+    }
+
+    #[test]
+    fn the_860s_screen_round_trips_and_no_other_name_is_taken() {
+        use crate::machine::x860::Page;
+        let file = std::env::temp_dir().join(format!("dunnock-860-{}.cfg", std::process::id()));
+        for (key, page) in [("partial", Page::Partial), ("Full", Page::Full)] {
+            let mut cfg = Config { model: Model::X860, ..Default::default() };
+            cfg.set("x860", "page", key).unwrap();
+            cfg.save(Some(&file)).unwrap();
+            let (loaded, warnings) = Config::load(&file);
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(Page::from_config(&loaded), page);
+        }
+        std::fs::remove_file(file).unwrap();
+        assert!(Config::default().set("x860", "page", "half").is_err());
     }
 
     #[test]

@@ -49,8 +49,11 @@ impl Page {
     const OPTION: &str = "x860.page";
 
     pub fn from_config(cfg: &Config) -> Page {
-        let chosen = cfg.option(Page::OPTION);
-        Page::ALL.into_iter().find(|page| Some(page.key()) == chosen).unwrap_or_default()
+        cfg.option(Page::OPTION).and_then(Page::from_key).unwrap_or_default()
+    }
+
+    pub fn from_key(key: &str) -> Option<Page> {
+        Page::ALL.into_iter().find(|page| page.key().eq_ignore_ascii_case(key))
     }
 
     pub fn store(self, cfg: &mut Config) {
