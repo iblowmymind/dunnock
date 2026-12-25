@@ -42,6 +42,7 @@ pub fn keyboard(model: Model) -> Option<Vec<GuestKey>> {
         Model::Dandelion => star(),
         Model::Daybreak | Model::Duke => daybreak(),
         Model::Alto | Model::Dolphin | Model::Dorado => alto(),
+        Model::X860 => x860(),
         Model::ViewBoard(_) => return None,
     };
     Some(board.0)
@@ -133,6 +134,43 @@ fn daybreak() -> Board {
     b.letters(19.25, 3.5, &[("4", 73), ("5", 74), ("6", 75)]);
     b.letters(19.25, 4.5, &[("1", 77), ("2", 78), ("3", 79)]);
     b.row(18.25, 5.5, &[("0", 80, 2.0), (".", 82, 1.0), (",", 83, 1.0)]);
+    b
+}
+
+/// The 860's: bitsavers' photograph of one.
+fn x860() -> Board {
+    let mut b = Board::default();
+    b.row(0.0, 0.0, &[("FORMAT", 0x2a, 1.5), ("DEL", 0x3a, 1.0), ("INDEX\n↧", 0x3b, 1.0)]);
+    b.row(0.0, 1.0, &[("PROGRAM", 0x29, 1.5), ("COPY", 0x39, 1.0)]);
+    b.row(0.0, 2.0, &[("SEARCH", 0x28, 1.5), ("MOVE", 0x38, 1.0)]);
+    b.row(0.0, 3.0, &[("STORE", 0x27, 1.5), ("RPLCE", 0x37, 1.0)]);
+    b.letters(4.0, 0.0, &[
+        ("TAB\n→", 0x7d), ("1", 0x7c), ("2", 0x7b), ("3", 0x7a), ("4", 0x79), ("5", 0x78), ("6", 0x77), ("7", 0x76),
+        ("8", 0x75), ("9", 0x74), ("0", 0x73), ("-", 0x72), ("=", 0x71),
+    ]);
+    b.key(17.0, 0.0, 1.5, 1.0, "BACK\nSPACE", 0x70);
+    b.key(4.0, 1.0, 1.5, 1.0, "INDENT\n⇒", 0x6d);
+    b.letters(5.5, 1.0, &[
+        ("Q", 0x6c), ("W", 0x6b), ("E", 0x6a), ("R", 0x69), ("T", 0x68), ("Y", 0x67), ("U", 0x66), ("I", 0x65), ("O", 0x64),
+        ("P", 0x63), ("° ¼\n! ½", 0x62), ("[\n]", 0x61),
+    ]);
+    b.key(17.5, 1.0, 1.0, 2.0, "RETURN", 0x50);
+    b.key(4.0, 2.0, 1.75, 1.0, "LOCK", 0x5e);
+    b.letters(5.75, 2.0, &[
+        ("A", 0x5c), ("S", 0x5b), ("D", 0x5a), ("F", 0x59), ("G", 0x58), ("H", 0x57), ("J", 0x56), ("K", 0x55), ("L", 0x54),
+        (";", 0x53), ("'", 0x52),
+    ]);
+    b.key(4.0, 3.0, 2.25, 1.0, "SHIFT", 0x5f);
+    b.letters(6.25, 3.0, &[
+        ("Z", 0x4c), ("X", 0x4b), ("C", 0x4a), ("V", 0x49), ("B", 0x48), ("N", 0x47), ("M", 0x46), (",", 0x45), (".", 0x44), ("/", 0x43),
+    ]);
+    b.key(16.25, 3.0, 2.25, 1.0, "SHIFT", 0x42);
+    b.row(6.75, 4.0, &[("CODE", 0x3c, 1.5), ("SPACE", 0x36, 6.0), ("CODE", 0x2d, 1.5)]);
+    b.row(19.0, 0.0, &[("MARK", 0x22, 1.0), ("PARA", 0x23, 1.5), ("PAGE", 0x25, 1.0)]);
+    b.row(19.0, 1.0, &[("UND", 0x20, 1.0), ("LINE", 0x24, 1.5)]);
+    b.key(21.5, 1.0, 1.0, 2.0, "ACCPT", 0x34);
+    b.row(19.0, 2.0, &[("SCROLL", 0x30, 1.0), ("WORD", 0x33, 1.5)]);
+    b.row(19.0, 3.0, &[("RVRSE", 0x31, 1.0), ("CHAR", 0x32, 1.5), ("STOP", 0x35, 1.0)]);
     b
 }
 

@@ -3,6 +3,7 @@
 //!
 //! ```text
 //! floppy PATH      insert a floppy image        eject           remove it
+//! floppy2 PATH     the same for a second drive   eject2
 //! type TEXT        type text (\n = Return)      key NAME        press+release a key
 //! screenshot PATH  save the screen as PNG       reset           power-cycle
 //! mouse DX DY      move the mouse               click [BUTTON]  click left/middle/right
@@ -12,15 +13,15 @@
 //! ```
 
 use crate::input::{Key, MouseButton};
-use crate::machine::{Input, Machine, Typist};
+use crate::machine::{FloppyDrive, Input, Machine, Typist};
 use std::io::BufRead;
 use std::sync::mpsc::{channel, Receiver};
 use std::thread;
 
 #[derive(Debug, Clone)]
 pub enum Command {
-    Floppy(String),
-    Eject,
+    Floppy(FloppyDrive, String),
+    Eject(FloppyDrive),
     Type(String),
     /// Characters for the machine's TTY console (`tty TEXT`; \n sends Return).
     Tty(String),
@@ -54,8 +55,10 @@ pub fn parse(line: &str) -> Option<Command> {
         None => (line, ""),
     };
     Some(match cmd {
-        "floppy" | "insert" if !arg.is_empty() => Command::Floppy(arg.to_string()),
-        "eject" => Command::Eject,
+        "floppy" | "insert" if !arg.is_empty() => Command::Floppy(FloppyDrive::First, arg.to_string()),
+        "floppy2" if !arg.is_empty() => Command::Floppy(FloppyDrive::Second, arg.to_string()),
+        "eject" => Command::Eject(FloppyDrive::First),
+        "eject2" => Command::Eject(FloppyDrive::Second),
         "type" => Command::Type(arg.replace("\\n", "\n")),
         "tty" => Command::Tty(arg.replace("\\n", "\n").replace("\\r", "\r")),
         "key" if !arg.is_empty() => Command::Key(arg.to_string()),
@@ -154,13 +157,13 @@ pub fn catch_signals() {
 /// happens at once.  Returns false to quit.
 pub fn apply(m: &mut dyn Machine, typist: &mut Typist, c: Command) -> bool {
     match c {
-        Command::Floppy(p) => {
-            if let Err(e) = m.insert_floppy(Some(std::path::Path::new(&p))) {
+        Command::Floppy(drive, p) => {
+            if let Err(e) = m.insert_floppy(drive, Some(std::path::Path::new(&p))) {
                 eprintln!("floppy {p}: {e}");
             }
         }
-        Command::Eject => {
-            let _ = m.insert_floppy(None);
+        Command::Eject(drive) => {
+            let _ = m.insert_floppy(drive, None);
         }
         Command::Tty(t) => m.tty_input(t.replace('\n', "\r").as_bytes()),
         Command::Type(t) => {

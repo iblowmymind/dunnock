@@ -369,7 +369,7 @@ impl crate::machine::Machine for ViewBoard {
         self.host.mp
     }
 
-    fn insert_floppy(&mut self, path: Option<&Path>) -> io::Result<()> {
+    fn insert_floppy(&mut self, _drive: super::FloppyDrive, path: Option<&Path>) -> io::Result<()> {
         if let Some(f) = self.host.floppy.as_mut() {
             f.save_if_modified()?;
         }
@@ -386,7 +386,7 @@ impl crate::machine::Machine for ViewBoard {
         Ok(())
     }
 
-    fn floppy_file(&self) -> Option<std::path::PathBuf> {
+    fn floppy_file(&self, _drive: super::FloppyDrive) -> Option<std::path::PathBuf> {
         self.host.floppy.as_ref().map(|f| f.path.clone())
     }
 

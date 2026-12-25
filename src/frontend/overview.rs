@@ -4,7 +4,7 @@
 use super::session;
 use crate::config::{Config, NetInterface};
 use crate::machine::{self, Model, SerialPorts};
-use std::path::PathBuf;
+use std::path::Path;
 
 type Rows = Vec<(String, String)>;
 
@@ -43,6 +43,7 @@ pub(super) fn system_rows(c: &Config) -> Rows {
             r.push(("Hardware".into(), system.label().into()));
             r.push(("Memory".into(), format!("{} KW", 64 * system.memory_banks(c))));
         }
+        Model::X860 => r.push(("Screen".into(), machine::x860::Page::from_config(c).label().into())),
         Model::Daybreak | Model::Duke => {
             use crate::machine::daybreak::sysconfig;
             // The 6085-2's memory is fixed (DCM-2 with 4 MB).
@@ -64,7 +65,7 @@ pub(super) fn system_rows(c: &Config) -> Rows {
 }
 
 pub(super) fn storage_rows(c: &Config) -> Rows {
-    let disk = |p: &Option<PathBuf>| match p {
+    let disk = |p: Option<&Path>| match p {
         Some(p) => {
             let size = std::fs::metadata(p).map(|m| format!(" ({:.1} MB)", m.len() as f64 / 1e6)).unwrap_or_else(|_| " (missing)".into());
             format!("{}{size}", session::file_name(p))
@@ -79,19 +80,20 @@ pub(super) fn storage_rows(c: &Config) -> Rows {
             r.push(("Trident".into(), "None".into()));
         }
         for (drive, path) in units {
-            r.push((drive.label(), disk(&Some(path))));
+            r.push((drive.label(), disk(Some(&path))));
         }
-    } else {
+    } else if c.model.has_rigid_disk() {
         // The Alto's rigid disk is Diablo drive 0.
-        r.push((if c.model == Model::Alto { "Diablo 0" } else { "Rigid" }.into(), disk(&c.hard_disk)));
+        r.push((if c.model == Model::Alto { "Diablo 0" } else { "Rigid" }.into(), disk(c.hard_disk.as_deref())));
     }
     if c.model == Model::Alto {
         for drive in session::PackDrive::configured(c) {
-            r.push((drive.label(), disk(&drive.image(c))));
+            r.push((drive.label(), disk(drive.image(c).as_deref())));
         }
     }
-    if c.model.has_floppy() {
-        r.push(("Floppy".into(), disk(&c.floppy)));
+    for &drive in c.model.floppy_drives() {
+        let label = if c.model.floppy_drives().len() > 1 { format!("{} floppy", c.model.floppy_name(drive)) } else { "Floppy".into() };
+        r.push((label, disk(c.floppy_in(drive))));
     }
     r
 }

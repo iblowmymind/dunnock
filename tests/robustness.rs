@@ -127,18 +127,61 @@ fn malformed_disk_images_are_refused_or_survived() {
             let pack = file.display().to_string();
             let in_each_drive = [
                 Config { model, hard_disk: Some(file.clone()), ..Config::default() },
-                Config { model, floppy: Some(file.clone()), ..Config::default() },
+                Config { model, floppy: Some(file.clone()), floppy2: Some(file.clone()), ..Config::default() },
                 Config { model, trident_controller: true, options: [("alto.disk1".to_string(), pack.clone()), ("alto.trident0".to_string(), pack)].into(), ..Config::default() },
             ];
             for config in in_each_drive {
                 // An error is the right answer; so is a machine that runs.
                 if let Ok(mut machine) = machine::create(&config) {
                     machine.run_for(5_000_000);
-                    let _ = machine.insert_floppy(Some(&file));
+                    let _ = machine.insert_floppy(machine::FloppyDrive::First, Some(&file));
                     machine.run_for(1_000_000);
                 }
             }
         }
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An 860 system disc is a program: whatever its load records and links
+/// say, and whatever the processor then runs, the machine stands.
+#[test]
+fn malformed_860_system_discs_are_refused_or_survived() {
+    use dunnock::host::media::floppy::{FloppyImage, Mode, Track};
+    use dunnock::machine::x860;
+    let crc = |bytes: &[u8]| bytes.iter().fold(0xffff_u16, |crc, byte| (0..8).fold(crc ^ u16::from(*byte) << 8, |crc, _| if crc & 0x8000 != 0 { crc << 1 ^ 0x1021 } else { crc << 1 }));
+    let path = std::env::temp_dir().join(format!("dunnock-robust-860-{}.imd", std::process::id()));
+    let mut random = Random(0x0860_0860_0860_0860);
+    let mut started = 0;
+    for round in 0..300 {
+        let mut disc = FloppyImage::blank(&path, 3);
+        let mut track = Track::formatted(Mode::Fm500, 1, 0, 8, 512, 0);
+        for sector in &mut track.sectors {
+            // Every sector is the program's, whichever one follows.
+            let next = random.next() as u8 % 10;
+            sector.data[..8].copy_from_slice(&[4, 0, 0, 1, next, 0x28, u8::from(next.is_multiple_of(3)), 0xff]);
+            let records = random.bytes(502);
+            sector.data[8..510].copy_from_slice(&records);
+            for record in sector.data[8..510].as_chunks_mut::<5>().0 {
+                record[0] = [3, 6, 7, 8, 9][usize::from(record[0] % 5)];
+            }
+            if round % 2 == 0 {
+                // A program that loads, and then runs whatever it is.
+                sector.data[8..14].copy_from_slice(&[9, 0x40, 0, 3, 200, 0xfb]);
+                sector.data[213..217].copy_from_slice(&[8, 0x40, 0, 0x10]);
+            }
+            let sum = crc(&sector.data[..510]);
+            sector.data[510..].copy_from_slice(&sum.to_be_bytes());
+        }
+        disc.set_track(1, 0, track);
+        if x860::load(&disc).is_err() {
+            continue;
+        }
+        started += 1;
+        std::fs::write(&path, disc.to_imd()).unwrap();
+        let mut machine = machine::create(&Config { model: Model::X860, floppy: Some(path.clone()), fast_disks: true, ..Config::default() }).unwrap();
+        machine.run_for(20_000_000);
+    }
+    assert!(started > 50, "{started} discs started");
+    let _ = std::fs::remove_file(path);
 }

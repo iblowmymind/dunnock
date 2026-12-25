@@ -11,6 +11,7 @@ mod dolphin;
 mod dorado;
 mod duke;
 mod viewboard;
+mod x860;
 
 struct Category {
     title: &'static str,
@@ -73,6 +74,7 @@ fn categories(model: Model) -> &'static [Category] {
         Model::ViewBoard(crate::machine::viewboard::Variant::One) => viewboard::CATEGORIES_1,
         Model::ViewBoard(crate::machine::viewboard::Variant::Two) => viewboard::CATEGORIES_2,
         Model::ViewBoard(crate::machine::viewboard::Variant::Three) => viewboard::CATEGORIES_3,
+        Model::X860 => x860::CATEGORIES,
     }
 }
 

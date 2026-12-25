@@ -18,6 +18,7 @@ Dunnock is a multisystem emulator for computers built by Xerox.
 | XGV-PC ViewBoard (I/II/III) | Working. |
 | 1132 (Dorado) | Working. |
 | 1100 (Dolphin) | Working. Printer pending. RS-232 untested. |
+| 860 | Working, with printer and Ethernet. Telephone lines pending. No boot or character ROM known. |
 | Alto (I/II XM) | Working. Tape drive pending. Dover printing and EIA serial untested. |
 
 ### Screenshots
@@ -89,6 +90,9 @@ Dunnock offers some new and exciting features:
 - Read/write IMD, DMK and raw floppy disk image support
 
 ## Changelog 
+
+**Unreleased**
+- Add Xerox 860 word processor, with printer and Ethernet
 
 **v1.2.1 (12/24/2026)**
 - Move local services to Drongo

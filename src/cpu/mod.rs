@@ -13,6 +13,11 @@ pub trait Bus8085 {
     fn mem_write(&mut self, addr: u16, value: u8);
     fn io_read(&mut self, port: u8) -> u8;
     fn io_write(&mut self, port: u8, value: u8);
+    /// INTR's acknowledge cycle: the address of the CALL an 8259A answers
+    /// it with, or None for the RST given to `I8085::set_intr`.
+    fn int_ack(&mut self) -> Option<u16> {
+        None
+    }
 }
 
 /// System bus seen by an Intel 80186 (external accesses only: the integrated

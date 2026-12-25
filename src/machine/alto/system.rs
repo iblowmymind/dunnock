@@ -135,7 +135,7 @@ impl Machine for Alto {
     fn mp_code(&self) -> Option<u16> {
         None
     }
-    fn insert_floppy(&mut self, _path: Option<&std::path::Path>) -> io::Result<()> {
+    fn insert_floppy(&mut self, _drive: crate::machine::FloppyDrive, _path: Option<&std::path::Path>) -> io::Result<()> {
         Ok(())
     }
     fn save(&mut self) -> Result<(), String> {

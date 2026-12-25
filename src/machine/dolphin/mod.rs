@@ -604,7 +604,7 @@ impl Machine for Dolphin {
             None
         }
     }
-    fn insert_floppy(&mut self, _path: Option<&std::path::Path>) -> io::Result<()> {
+    fn insert_floppy(&mut self, _drive: super::FloppyDrive, _path: Option<&std::path::Path>) -> io::Result<()> {
         Ok(())
     }
     fn reconnect(&mut self, old: &Config, new: &Config) -> Result<(), String> {

@@ -24,10 +24,11 @@ With no arguments, the machine manager is opened.
   -start               start the machine as soon as the window opens
   --list-machines      list the library's machines and exit
   --type M             system type: 8010 (default), 6085, 6085-II, 1100, 1132, alto,
-                       viewboard1, viewboard2, viewboard3 (XGV-PC)
+                       viewboard1, viewboard2, viewboard3 (XGV-PC), 860
   --set alto.system_type=AltoI|OneKRom|TwoKRom|ThreeKRam (default ThreeKRam)
   --hd PATH            rigid disk image (on the 8010, a Trident pack is Trident unit 0)
   --floppy PATH        floppy image (.imd or .dmk)
+  --floppy2 PATH       (860) the disc in the right disc station
   --memory KW          memory in kilowords (128..768..1792 for 8010)
   --host-id ID         Ethernet host address, e.g. 00:00:aa:01:23:45
   --net SPEC           none | nethub:HOST:PORT | local (Drongo; --set localnet.prefix=DIR) |
@@ -78,7 +79,7 @@ headless / automation:
                        that keep wall-clock time, e.g. a Dodo boot service)
 
 While running (window or headless), commands can be typed on stdin:
-  floppy PATH | eject | type TEXT | tty TEXT | key NAME | keydown NAME | keyup NAME | scan CODE | scandown CODE | scanup CODE |
+  floppy PATH | eject | floppy2 PATH | eject2 | type TEXT | tty TEXT | key NAME | keydown NAME | keyup NAME | scan CODE | scandown CODE | scanup CODE |
   dumpmem PATH |
   mouse DX DY | click [BUTTON] | press [BUTTON] | release [BUTTON] |
   screenshot PATH | reset | status | quit
@@ -195,6 +196,7 @@ fn main() {
                 trident_given = true;
             }
             "--floppy" => cfg.floppy = Some(need(&mut i).into()),
+            "--floppy2" => cfg.floppy2 = Some(need(&mut i).into()),
             "--eeprom" => cfg.eeprom = Some(need(&mut i).into()),
             "--boot-rom" => cfg.boot_rom = Some(need(&mut i).into()),
             "--memory" => {
@@ -330,7 +332,7 @@ fn main() {
             }
             "--swap" => {
                 let (p, at) = parse_at(&need(&mut i)).unwrap_or_else(|| die("--swap PATH@SECONDS"));
-                script.push((at, Command::Floppy(p)));
+                script.push((at, Command::Floppy(machine::FloppyDrive::First, p)));
             }
             "--key" => {
                 let (k, at) = parse_at(&need(&mut i)).unwrap_or_else(|| die("--key NAME@SECONDS"));

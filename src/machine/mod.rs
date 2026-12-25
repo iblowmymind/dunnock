@@ -15,6 +15,7 @@ pub mod dorado;
 pub mod daybreak;
 pub mod duke;
 pub mod viewboard;
+pub mod x860;
 
 use crate::input::{Key, MouseButton};
 use crate::video::Framebuffer;
@@ -47,6 +48,19 @@ pub enum Model {
     /// An XGV-PC ViewBoard, a Mesa processor on a card: I (ISA, with its
     /// own 19-inch display), II (ISA, on the PC's VGA) or III (Micro Channel).
     ViewBoard(viewboard::Variant),
+    /// Xerox 860 Information Processing System, a word processor.
+    X860,
+}
+
+/// A floppy drive: the only one of most machines, or the second of an 860.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FloppyDrive {
+    First,
+    Second,
+}
+
+impl FloppyDrive {
+    pub const ALL: [FloppyDrive; 2] = [FloppyDrive::First, FloppyDrive::Second];
 }
 
 /// One alternate boot: how the configuration stores it and its name.
@@ -57,7 +71,7 @@ pub struct AltBoot {
 }
 
 impl Model {
-    pub const ALL: [Model; 9] = [
+    pub const ALL: [Model; 10] = [
         Model::Alto,
         Model::Dorado,
         Model::Dolphin,
@@ -67,6 +81,7 @@ impl Model {
         Model::ViewBoard(viewboard::Variant::One),
         Model::ViewBoard(viewboard::Variant::Two),
         Model::ViewBoard(viewboard::Variant::Three),
+        Model::X860,
     ];
 
     /// Whether this is one of the XGV-PC's ViewBoards.
@@ -74,15 +89,40 @@ impl Model {
         matches!(self, Model::ViewBoard(_))
     }
 
+    /// The machine's floppy drives.
+    pub fn floppy_drives(self) -> &'static [FloppyDrive] {
+        match self {
+            Model::Dolphin | Model::Dorado | Model::Alto => &[],
+            Model::Dandelion | Model::Daybreak | Model::Duke | Model::ViewBoard(_) => &[FloppyDrive::First],
+            Model::X860 => &FloppyDrive::ALL,
+        }
+    }
+
     /// Whether the machine has a floppy drive.
     pub fn has_floppy(self) -> bool {
-        !matches!(self, Model::Dolphin | Model::Dorado | Model::Alto)
+        !self.floppy_drives().is_empty()
+    }
+
+    /// Which drive `drive` is, as the Storage menu numbers it: the 860
+    /// tells its operator of the left and the right one.
+    pub fn floppy_name(self, drive: FloppyDrive) -> &'static str {
+        match (self, drive) {
+            (Model::X860, FloppyDrive::First) => "Left",
+            (Model::X860, FloppyDrive::Second) => "Right",
+            (_, FloppyDrive::First) => "0",
+            (_, FloppyDrive::Second) => "1",
+        }
+    }
+
+    /// Whether the machine has a rigid disk, or a controller for one.
+    pub fn has_rigid_disk(self) -> bool {
+        self != Model::X860
     }
 
     /// The floppy drive, as the Storage menu names it.
     pub fn floppy_kind(self) -> &'static str {
         match self {
-            Model::Dandelion => "8-inch floppy",
+            Model::Dandelion | Model::X860 => "8-inch floppy",
             m if m.is_viewboard() => "3½-inch floppy",
             _ => "5¼-inch floppy",
         }
@@ -145,14 +185,14 @@ impl Model {
     pub fn boot_pushes(self) -> std::ops::RangeInclusive<u32> {
         match self {
             Model::Dorado => 1..=4,
-            Model::Alto | Model::Dolphin | Model::Dandelion | Model::Daybreak | Model::Duke | Model::ViewBoard(_) => std::ops::RangeInclusive::new(1, 0),
+            Model::Alto | Model::Dolphin | Model::Dandelion | Model::Daybreak | Model::Duke | Model::ViewBoard(_) | Model::X860 => std::ops::RangeInclusive::new(1, 0),
         }
     }
 
     /// Which serial ports the host can attach to.
     pub fn serial_ports(self) -> SerialPorts {
         match self {
-            Model::Dorado => SerialPorts::None,
+            Model::Dorado | Model::X860 => SerialPorts::None,
             Model::Alto | Model::Dolphin => SerialPorts::BitLine,
             Model::Dandelion | Model::Daybreak | Model::Duke | Model::ViewBoard(_) => SerialPorts::PortAndPrinter,
         }
@@ -176,6 +216,7 @@ impl Model {
             Model::ViewBoard(viewboard::Variant::One) => "viewboard1",
             Model::ViewBoard(viewboard::Variant::Two) => "viewboard2",
             Model::ViewBoard(viewboard::Variant::Three) => "viewboard3",
+            Model::X860 => "860",
         }
     }
 
@@ -191,6 +232,7 @@ impl Model {
             Model::ViewBoard(viewboard::Variant::One) => "Xerox ViewBoard I (XGV-PC)",
             Model::ViewBoard(viewboard::Variant::Two) => "Xerox ViewBoard II (XGV-PC)",
             Model::ViewBoard(viewboard::Variant::Three) => "Xerox ViewBoard III (XGV-PC)",
+            Model::X860 => "Xerox 860",
         }
     }
 
@@ -205,6 +247,7 @@ impl Model {
             "viewboard1" | "viewboard-i" | "viewboardi" | "vb1" | "xgv-pc" => Some(Model::ViewBoard(viewboard::Variant::One)),
             "viewboard2" | "viewboard-ii" | "viewboardii" | "vb2" => Some(Model::ViewBoard(viewboard::Variant::Two)),
             "viewboard3" | "viewboard-iii" | "viewboardiii" | "vb3" => Some(Model::ViewBoard(viewboard::Variant::Three)),
+            "860" | "860ips" | "860-ips" => Some(Model::X860),
             _ => None,
         }
     }
@@ -256,11 +299,11 @@ pub trait Machine: Send {
     fn mouse_button(&mut self, button: MouseButton, down: bool);
     /// The maintenance-panel (MP) code currently displayed, if lit.
     fn mp_code(&self) -> Option<u16>;
-    /// Swap the floppy disk (None ejects).
-    fn insert_floppy(&mut self, path: Option<&std::path::Path>) -> std::io::Result<()>;
-    /// The file the floppy in the drive is saved to, which is not always
+    /// Swap the floppy disk in one of `Model::floppy_drives` (None ejects).
+    fn insert_floppy(&mut self, drive: FloppyDrive, path: Option<&std::path::Path>) -> std::io::Result<()>;
+    /// The file the floppy in `drive` is saved to, which is not always
     /// the one it was loaded from (see `FloppyImage::save_if_modified`).
-    fn floppy_file(&self) -> Option<std::path::PathBuf> {
+    fn floppy_file(&self, _drive: FloppyDrive) -> Option<std::path::PathBuf> {
         None
     }
     /// Write what the guest has changed on its disks to their files.  The
@@ -372,6 +415,7 @@ pub fn create(cfg: &crate::config::Config) -> std::io::Result<Box<dyn Machine>> 
         Model::Dorado => Ok(Box::new(dorado::system::Dorado::new(cfg)?)),
         Model::Alto => Ok(Box::new(alto::system::Alto::new(cfg)?)),
         Model::ViewBoard(variant) => Ok(Box::new(viewboard::ViewBoard::new(variant, cfg)?)),
+        Model::X860 => Ok(Box::new(x860::X860::new(cfg)?)),
     }
 }
 
@@ -384,6 +428,7 @@ pub fn key_label(model: Model, key: Key) -> Option<&'static str> {
         Model::Daybreak | Model::Duke => daybreak::Daybreak::key_label(key),
         Model::Dolphin | Model::Dorado | Model::Alto => alto_keyboard::key_label(key),
         Model::ViewBoard(_) => viewboard::ViewBoard::key_label(key),
+        Model::X860 => x860::key_label(key),
     }
 }
 
@@ -396,6 +441,7 @@ pub fn key_id(model: Model, key: Key) -> Option<u16> {
         Model::Daybreak | Model::Duke => daybreak::Daybreak::key_code(key).map(u16::from),
         Model::Dolphin | Model::Dorado | Model::Alto => alto_keyboard::key_id(key),
         Model::ViewBoard(_) => viewboard::keyboard::level_v(key).map(|(n, _)| u16::from(n)),
+        Model::X860 => x860::key_code(key).map(u16::from),
     }
 }
 
@@ -421,6 +467,7 @@ pub fn disk_types(model: Model) -> Vec<(&'static str, String)> {
         Model::Dorado => dorado::disk::disk_types(),
         Model::Alto => alto::disk::disk_types(),
         Model::ViewBoard(_) => viewboard::DISK_SIZES.iter().map(|&mb| (viewboard::disk_key(mb), format!("{mb}MB virtual disk ({}C)", mb * 64))).collect(),
+        Model::X860 => Vec::new(),
     }
 }
 
@@ -489,6 +536,7 @@ pub fn new_disk(model: Model, kind: &str, path: &std::path::Path, host_id: u64) 
         Model::Dorado => dorado::disk::new_disk(kind, path),
         Model::Alto => alto::disk::new_disk(kind, path),
         Model::ViewBoard(variant) => viewboard::new_disk(variant, kind, path),
+        Model::X860 => Err("The 860 has no rigid disk".into()),
     }
 }
 
@@ -509,7 +557,9 @@ mod tests {
         ];
         for k in all {
             for model in Model::ALL {
-                assert_eq!(key_label(model, k).is_some(), key_id(model, k).is_some(), "{model:?} {k:?}");
+                // The arrows are no keys of the 860: they move a finger on its CAT.
+                let on_the_cat = model == Model::X860 && matches!(k, Up | Down | Left | Right);
+                assert_eq!(key_label(model, k).is_some(), key_id(model, k).is_some() || on_the_cat, "{model:?} {k:?}");
             }
         }
     }

@@ -36,6 +36,11 @@ The sections are `[machine]` (name, type, memory, host ID), `[disks]`,
 settings (`[alto]`, `[dorado]`, `[dolphin]`, `[viewboard]`, `[localnet]`).
 Any key can also be set for one run with `--set SECTION.KEY=VALUE`.
 
+An 860 has two drives: `[disks] floppy` (or `--floppy`) is the disc in the left
+one, which it starts from, and `floppy2` (`--floppy2`) the disc in the right one.
+`[x860] page = partial` gives it the 25-line screen instead of the full page.
+What is known of the machine is in [xerox-860.md](xerox-860.md).
+
 A serial port (`[serial] rs232`, `dce`) is one of:
 
 | Value | The port is |
@@ -87,6 +92,7 @@ the focus.
 | Command | Effect |
 |---|---|
 | `floppy PATH`, `eject` | change or remove the floppy |
+| `floppy2 PATH`, `eject2` | the same for the second drive of an 860 |
 | `type TEXT`, `tty TEXT` | type on the keyboard, or at the maintenance TTY |
 | `key NAME`, `keydown NAME`, `keyup NAME` | press and release, hold, or let go of a key, named as on your keyboard (`F2`, `Up`, `ScrollLock`, `KP7`) |
 | `scan CODE`, `scandown CODE`, `scanup CODE` | the same for a raw code of the emulated keyboard |

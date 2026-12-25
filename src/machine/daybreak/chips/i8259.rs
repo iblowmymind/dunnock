@@ -36,6 +36,9 @@ pub struct I8259 {
     irr: u8,
     isr: u8,
     vector_base: u8,
+    /// ICW1 and ICW2 as written: an 8080 or 8085 is given a CALL address
+    /// made of the two (`call_address`).
+    call: [u8; 2],
     icw3: u8,
     /// 0 = operational, 1 = expect ICW2, 2 = ICW3, 3 = ICW4.
     init_step: u8,
@@ -70,6 +73,7 @@ impl I8259 {
             irr: 0,
             isr: 0,
             vector_base: 0,
+            call: [0; 2],
             icw3: 0,
             init_step: 0,
             read_isr: false,
@@ -133,6 +137,7 @@ impl I8259 {
     pub fn write_command(&mut self, v: u8) {
         if v & 0x10 != 0 {
             // ICW1: start initialisation.
+            self.call = [v, 0];
             self.icw4_needed = v & 0x01 != 0;
             self.single = v & 0x02 != 0;
             self.level_triggered = v & 0x08 != 0;
@@ -207,6 +212,7 @@ impl I8259 {
         match self.init_step {
             1 => {
                 self.vector_base = v & 0xF8;
+                self.call[1] = v;
                 self.init_step = if self.single {
                     if self.icw4_needed {
                         3
@@ -318,6 +324,15 @@ impl I8259 {
             self.lowest = line & 7;
         }
         self.vector_base.wrapping_add(line & 7)
+    }
+
+    /// The address of the CALL that answers an 8080 or 8085: ICW2 is its
+    /// high byte, ICW1 bits 7-5 begin the low one, and the lines are 4 or 8
+    /// bytes apart (ICW1 bit 2).
+    pub fn call_address(&self, line: u8) -> u16 {
+        let [icw1, high] = self.call;
+        let low = if icw1 & 0x04 != 0 { (icw1 & 0xE0) | (line & 7) << 2 } else { (icw1 & 0xC0) | (line & 7) << 3 };
+        u16::from_be_bytes([high, low])
     }
 
     /// Acknowledge a cascade line without latching it in service.  Used for
@@ -496,6 +511,16 @@ mod tests {
         assert_eq!(p.isr(), 0x80);
         // Poll is one-shot.
         assert_eq!(p.read(false), 0x00, "back to reading IRR");
+    }
+
+    #[test]
+    fn an_8085_is_sent_to_the_address_its_initialisation_gave() {
+        for (icw1, icw2, line, address) in [(0x12, 0xFE, 5, 0xFE28), (0xF6, 0x20, 3, 0x20EC), (0xD2, 0x20, 7, 0x20F8)] {
+            let mut p = I8259::new();
+            p.write(false, icw1);
+            p.write(true, icw2);
+            assert_eq!(p.call_address(line), address, "{icw1:02x} {icw2:02x}");
+        }
     }
 
     /// Rotation is more than an EOI: it also moves the priorities.

@@ -600,7 +600,7 @@ impl I8085 {
             } else if req & LINE_55 != 0 {
                 VEC_RST55
             } else {
-                (self.intr_opcode & 0x38) as u16
+                bus.int_ack().unwrap_or(u16::from(self.intr_opcode & 0x38))
             }
         };
         self.halted = false;
@@ -1096,6 +1096,38 @@ mod tests {
         assert!(!cpu.ie());
         assert_eq!(cpu.interrupt_masks(), 0x07);
         assert!(!cpu.halted());
+    }
+
+    /// An 8259A answers the interrupt with a CALL to anywhere.
+    #[test]
+    fn intr_goes_where_the_interrupt_controller_sends_it() {
+        struct WithController(TestBus);
+        impl Bus8085 for WithController {
+            fn mem_read(&mut self, addr: u16) -> u8 {
+                self.0.mem_read(addr)
+            }
+            fn mem_write(&mut self, addr: u16, value: u8) {
+                self.0.mem_write(addr, value);
+            }
+            fn io_read(&mut self, port: u8) -> u8 {
+                self.0.io_read(port)
+            }
+            fn io_write(&mut self, port: u8, value: u8) {
+                self.0.io_write(port, value);
+            }
+            fn int_ack(&mut self) -> Option<u16> {
+                Some(0xfe28)
+            }
+        }
+        // EI ; NOP ; NOP
+        let mut bus = WithController(TestBus::new(&[0xfb, 0, 0]));
+        let mut cpu = cpu_with_sp();
+        cpu.set_intr(true, 0xff);
+        cpu.step(&mut bus);
+        cpu.step(&mut bus);
+        cpu.step(&mut bus);
+        assert_eq!(cpu.pc() & 0xfff8, 0xfe28);
+        assert_eq!(bus.0.mem[0x7ffe..0x8000], [2, 0], "the return address");
     }
 
     #[test]

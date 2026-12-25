@@ -51,10 +51,10 @@ impl Machine for Fake {
     fn mp_code(&self) -> Option<u16> {
         None
     }
-    fn insert_floppy(&mut self, _: Option<&Path>) -> std::io::Result<()> {
+    fn insert_floppy(&mut self, _: FloppyDrive, _: Option<&Path>) -> std::io::Result<()> {
         Ok(())
     }
-    fn floppy_file(&self) -> Option<PathBuf> {
+    fn floppy_file(&self, _: FloppyDrive) -> Option<PathBuf> {
         Some("games-2.imd".into())
     }
     fn save(&mut self) -> Result<(), String> {
@@ -140,7 +140,7 @@ fn the_configuration_follows_a_floppy_saved_under_another_name() {
     // A floppy changed between the look at the drive and the following
     // is not mistaken for the old one saved under another name.
     session.begin_frame(&ctx, false);
-    session.set_floppy(Some("other.imd".into())).unwrap();
+    session.set_floppy(FloppyDrive::First, Some("other.imd".into())).unwrap();
     session.follow_floppy();
     assert_eq!(session.cfg.floppy, Some("other.imd".into()));
     session.cfg.floppy = Some("games-2.imd".into());
@@ -149,6 +149,33 @@ fn the_configuration_follows_a_floppy_saved_under_another_name() {
     assert!(saved.floppy.is_some_and(|f| f.ends_with("games-2.imd")));
     std::fs::remove_file(path).unwrap();
     session.power_off().unwrap();
+}
+
+/// The 860's two drives are changed, followed and locked one by one.
+#[test]
+fn a_disc_goes_in_either_drive_of_an_860_but_not_in_both() {
+    let dir = std::env::temp_dir().join(format!("dunnock-860-drives-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let [left, right] = ["left.img", "right.img"].map(|name| dir.join(name));
+    for disc in [&left, &right] {
+        std::fs::write(disc, vec![0u8; 368_640]).unwrap();
+    }
+    let mut session = Session::start("drives-test".into(), Config { model: Model::X860, throttle: false, ..Config::default() });
+    session.set_running(false);
+    session.set_floppy(FloppyDrive::First, Some(left.clone())).unwrap();
+    assert!(session.set_floppy(FloppyDrive::Second, Some(left.clone())).is_err());
+    session.set_floppy(FloppyDrive::Second, Some(right.clone())).unwrap();
+    let in_drives = |s: &mut Session| FloppyDrive::ALL.map(|drive| s.with_machine(|m| m.floppy_file(drive)).flatten());
+    assert_eq!(in_drives(&mut session), [Some(left), Some(right.clone())]);
+    let rows: Vec<_> = session.menu_state().floppies.into_iter().map(|row| row.disk).collect();
+    assert_eq!(rows, [Some("left.img".to_string()), Some("right.img".to_string())]);
+    // Settings can change one and leave the other.
+    session.apply_settings(Config { floppy: None, ..session.cfg.clone() });
+    assert_eq!(in_drives(&mut session), [None, Some(right.clone())]);
+    // The disc still in is still this machine's.
+    assert!(ImageLocks::acquire([right]).is_err());
+    session.power_off().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A reset or power-off whose save fails must not go ahead and lose what
@@ -209,16 +236,16 @@ fn a_second_machine_cannot_start_on_a_disk_in_use() {
     let floppy = dir.join("f.img");
     std::fs::write(&floppy, vec![0u8; 368_640]).unwrap();
     let mut third = Session::start("lock-third".into(), Config { model: Model::Daybreak, throttle: false, ..Config::default() });
-    first.set_floppy(Some(floppy.clone())).unwrap();
-    assert!(third.set_floppy(Some(floppy.clone())).is_err() && third.cfg.floppy.is_none());
-    third.console(console::Command::Floppy(floppy.display().to_string()));
+    first.set_floppy(FloppyDrive::First, Some(floppy.clone())).unwrap();
+    assert!(third.set_floppy(FloppyDrive::First, Some(floppy.clone())).is_err() && third.cfg.floppy.is_none());
+    third.console(console::Command::Floppy(FloppyDrive::First, floppy.display().to_string()));
     assert!(third.cfg.floppy.is_none(), "the console's floppy command is refused too");
-    first.set_floppy(None).unwrap();
-    third.set_floppy(Some(floppy)).unwrap();
+    first.set_floppy(FloppyDrive::First, None).unwrap();
+    third.set_floppy(FloppyDrive::First, Some(floppy)).unwrap();
     // Another disk chosen in Settings waits for a reset: until then the
     // machine still runs on, and holds, the one it started with.
     first.apply_settings(Config { hard_disk: Some(dir.join("later.dsk")), ..cfg() });
-    first.set_floppy(None).unwrap();
+    first.set_floppy(FloppyDrive::First, None).unwrap();
     second.reset();
     assert!(second.error().is_some(), "the disk in use is still held");
     // Power off frees the disk: the second machine starts on a reset.

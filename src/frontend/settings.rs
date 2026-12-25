@@ -6,7 +6,8 @@ use crate::config::{ClockOffset, Config, DateTime, NetInterface, TodMode};
 use crate::machine::alto::SystemType;
 use crate::machine::daybreak::sysconfig::{self, Kind};
 use crate::machine::dandelion::trident;
-use crate::machine::{self, Model, SerialPorts};
+use crate::machine::x860;
+use crate::machine::{self, FloppyDrive, Model, SerialPorts};
 use super::session::file_name;
 use super::{style, widgets};
 use eframe::egui;
@@ -200,6 +201,27 @@ mod layout_tests {
         }
     }
 
+    #[test]
+    fn an_860_shows_its_two_drives_and_no_rigid_disk() {
+        let ctx = egui::Context::default();
+        style::install(&ctx);
+        let cfg = Config { model: Model::X860, floppy2: Some("letters.imd".into()), ..Config::default() };
+        let mut settings = Settings::new("test".into(), &cfg, Page::Storage, true, PathBuf::new());
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(440.);
+            settings.storage(ui);
+        });
+        output.textures_delta.clear();
+        let texts: Vec<_> = output.shapes.iter().filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        }).collect();
+        for shown in ["Left floppy disk", "Right floppy disk", "letters.imd"] {
+            assert!(texts.iter().any(|t| t == shown), "{shown}: {texts:?}");
+        }
+        assert!(!texts.iter().any(|t| t == "Rigid disk"), "{texts:?}");
+    }
+
     /// Apply must not write back the media the form opened with, which would
     /// undo what the machine's window has loaded in the meantime.
     #[test]
@@ -211,6 +233,7 @@ mod layout_tests {
         settings.edit.display.linear = true;
         let mut new = old.clone();
         new.floppy = Some("b.imd".into());
+        new.floppy2 = Some("c.imd".into());
         new.hard_disk = Some("new.dsk".into());
         new.floppy_write_protect = true;
         new.display.status_bar = !old.display.status_bar;
@@ -218,7 +241,7 @@ mod layout_tests {
         new.set_alternate_boot("BS");
         settings.sync(&old, &new);
         let edit = &settings.edit;
-        assert_eq!((edit.floppy.clone(), edit.hard_disk.clone()), (new.floppy.clone(), new.hard_disk.clone()));
+        assert_eq!((&edit.floppy, &edit.floppy2, &edit.hard_disk), (&new.floppy, &new.floppy2, &new.hard_disk));
         assert!(edit.floppy_write_protect && edit.display.status_bar == new.display.status_bar);
         assert_eq!(edit.options, new.options);
         assert_eq!((edit.name.as_str(), edit.display.linear), ("Edited", true), "the form's own edits stay");
@@ -270,7 +293,7 @@ enum Pick {
     Trident(usize, Option<&'static str>),
     /// An 8010 Trident unit: choose a pack, or make one of the given type.
     DlionTrident(usize, Option<&'static str>),
-    Floppy,
+    Floppy(FloppyDrive),
     Eeprom,
 }
 
@@ -333,6 +356,7 @@ impl Settings {
         carry!(display.linear);
         carry!(display.status_bar);
         carry!(floppy);
+        carry!(floppy2);
         carry!(floppy_write_protect);
         carry!(hard_disk);
         carry!(trident_controller);
@@ -517,7 +541,7 @@ impl Settings {
                 }
                 Err(e) => self.error = Some(e),
             },
-            Pick::Floppy => self.edit.floppy = Some(path),
+            Pick::Floppy(drive) => *self.edit.floppy_mut(drive) = Some(path),
             Pick::Eeprom => self.edit.eeprom = Some(path),
         }
     }
@@ -628,6 +652,7 @@ impl Settings {
             Model::ViewBoard(_) => self.viewboard_system(ui),
             Model::Dorado => self.dorado_system(ui),
             Model::Alto => self.alto_system(ui),
+            Model::X860 => self.x860_system(ui),
             Model::Daybreak | Model::Duke => {
                 let duke = self.edit.model == Model::Duke;
                 if duke {
@@ -754,6 +779,22 @@ impl Settings {
             opts.remove("dolphin.colour");
         }
         self.alternate_boot_card(ui, |_, _| {}, "Takes effect at the next reset.");
+    }
+
+    fn x860_system(&mut self, ui: &mut egui::Ui) {
+        let mut page = x860::Page::from_config(&self.edit);
+        widgets::card(ui, "Display", |ui| {
+            widgets::form(ui, "x860disp", |ui| {
+                widgets::row(ui, "Screen", |ui| {
+                    egui::ComboBox::from_id_salt("x860page").width(240.0).selected_text(page.label()).show_ui(ui, |ui| {
+                        for choice in x860::Page::ALL {
+                            ui.selectable_value(&mut page, choice, choice.label());
+                        }
+                    });
+                });
+            });
+        });
+        page.store(&mut self.edit);
     }
 
     fn dorado_system(&mut self, ui: &mut egui::Ui) {
@@ -897,7 +938,7 @@ impl Settings {
         }
         if self.edit.uses_trident() {
             self.dlion_tridents(ui);
-        } else {
+        } else if model.has_rigid_disk() {
             widgets::card(ui, "Rigid disk", |ui| {
                 let hard_disk = self.edit.hard_disk.as_ref().map(|p| p.display().to_string());
                 show_path(ui, hard_disk.as_deref());
@@ -983,17 +1024,18 @@ impl Settings {
                 });
             });
         }
-        if model.has_floppy() {
-            widgets::card(ui, "Floppy disk", |ui| {
-                let floppy = self.edit.floppy.as_ref().map(|p| p.display().to_string());
+        for &drive in model.floppy_drives() {
+            let title = if model.floppy_drives().len() > 1 { format!("{} floppy disk", model.floppy_name(drive)) } else { "Floppy disk".into() };
+            widgets::card(ui, &title, |ui| {
+                let floppy = self.edit.floppy_in(drive).map(|p| p.display().to_string());
                 show_path(ui, floppy.as_deref());
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     if ui.button("Choose…").clicked() {
-                        self.open(Pick::Floppy);
+                        self.open(Pick::Floppy(drive));
                     }
-                    if ui.add_enabled(self.edit.floppy.is_some(), egui::Button::new("Eject")).clicked() {
-                        self.edit.floppy = None;
+                    if ui.add_enabled(self.edit.floppy_in(drive).is_some(), egui::Button::new("Eject")).clicked() {
+                        *self.edit.floppy_mut(drive) = None;
                     }
                     ui.checkbox(&mut self.edit.floppy_write_protect, "Write protected");
                 });

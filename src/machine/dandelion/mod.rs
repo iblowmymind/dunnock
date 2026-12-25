@@ -533,7 +533,7 @@ impl Machine for Dandelion {
         }
     }
 
-    fn insert_floppy(&mut self, path: Option<&Path>) -> io::Result<()> {
+    fn insert_floppy(&mut self, _drive: super::FloppyDrive, path: Option<&Path>) -> io::Result<()> {
         match path {
             Some(p) => {
                 let mut img = FloppyImage::load(p)?;
@@ -545,7 +545,7 @@ impl Machine for Dandelion {
         Ok(())
     }
 
-    fn floppy_file(&self) -> Option<std::path::PathBuf> {
+    fn floppy_file(&self, _drive: super::FloppyDrive) -> Option<std::path::PathBuf> {
         self.dev.fdc.disk_file()
     }
 

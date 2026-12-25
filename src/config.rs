@@ -21,7 +21,7 @@
 
 pub use drongo::time::{host_utc_offset, ClockOffset, DateTime};
 use crate::machine::daybreak::sysconfig::SysConfig;
-use crate::machine::Model;
+use crate::machine::{FloppyDrive, Model};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -218,6 +218,8 @@ pub struct Config {
     /// 8010: the Trident packs in units 0..3 (None: no pack in that unit).
     pub trident_disks: [Option<PathBuf>; TRIDENT_UNITS],
     pub floppy: Option<PathBuf>,
+    /// The second floppy drive's, on the machine that has one (the 860).
+    pub floppy2: Option<PathBuf>,
     pub floppy_write_protect: bool,
     /// Disk and floppy operations complete at once instead of taking a real
     /// drive's seek, rotation and transfer times.
@@ -296,6 +298,7 @@ impl Default for Config {
             trident_controller: false,
             trident_disks: Default::default(),
             floppy: None,
+            floppy2: None,
             floppy_write_protect: false,
             fast_disks: false,
             net_interface: NetInterface::None,
@@ -561,6 +564,7 @@ impl Config {
             }
             ("disks", k) if trident_unit_key(k).is_some() => self.trident_disks[trident_unit_key(k).unwrap()] = path(v),
             ("disks", "floppy") => self.floppy = path(v),
+            ("disks", "floppy2") => self.floppy2 = path(v),
             ("disks", "floppy_write_protect") => self.floppy_write_protect = parse_bool(v).ok_or_else(bad)?,
             ("disks", "fast_disks") => self.fast_disks = parse_bool(v).ok_or_else(bad)?,
             ("network", "interface") => {
@@ -669,6 +673,7 @@ impl Config {
             }
         }
         let _ = writeln!(s, "floppy = {}", p(&self.floppy));
+        let _ = writeln!(s, "floppy2 = {}", p(&self.floppy2));
         let _ = writeln!(s, "floppy_write_protect = {}", self.floppy_write_protect);
         let _ = writeln!(s, "fast_disks = {}", self.fast_disks);
         let _ = writeln!(s, "\n[network]");
@@ -756,20 +761,42 @@ impl Config {
 
     /// The disk and ROM image paths of the typed settings.
     pub fn paths_mut(&mut self) -> impl Iterator<Item = &mut PathBuf> {
-        [&mut self.hard_disk, &mut self.floppy, &mut self.eeprom, &mut self.boot_rom].into_iter().chain(self.trident_disks.iter_mut()).flatten()
+        [&mut self.hard_disk, &mut self.floppy, &mut self.floppy2, &mut self.eeprom, &mut self.boot_rom].into_iter().chain(self.trident_disks.iter_mut()).flatten()
     }
 
     /// The disk images a machine made from this configuration writes to,
-    /// apart from its floppy: the rigid disk and the packs, which stay in
+    /// apart from its floppies: the rigid disk and the packs, which stay in
     /// until it is reset (see `media::ImageLocks`).
     pub fn packs(&self) -> Vec<PathBuf> {
         let packs = self.options.iter().filter(|(key, value)| (key.starts_with("alto.trident") || *key == "alto.disk1") && !value.is_empty());
         std::iter::once(&self.hard_disk).chain(&self.trident_disks).flatten().cloned().chain(packs.map(|(_, value)| PathBuf::from(value))).collect()
     }
 
-    /// Every disk image the machine writes to: the packs and the floppy.
+    /// Every disk image the machine writes to: the packs and the floppies.
     pub fn images(&self) -> Vec<PathBuf> {
-        self.packs().into_iter().chain(self.floppy.clone()).collect()
+        self.packs().into_iter().chain(self.floppies()).collect()
+    }
+
+    /// The image in one of the machine's floppy drives; none for a drive
+    /// this model does not have.
+    pub fn floppy_in(&self, drive: FloppyDrive) -> Option<&Path> {
+        let image = match drive {
+            FloppyDrive::First => &self.floppy,
+            FloppyDrive::Second => &self.floppy2,
+        };
+        image.as_deref().filter(|_| self.model.floppy_drives().contains(&drive))
+    }
+
+    pub fn floppy_mut(&mut self, drive: FloppyDrive) -> &mut Option<PathBuf> {
+        match drive {
+            FloppyDrive::First => &mut self.floppy,
+            FloppyDrive::Second => &mut self.floppy2,
+        }
+    }
+
+    /// The images in the machine's floppy drives.
+    pub fn floppies(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.model.floppy_drives().iter().filter_map(|drive| self.floppy_in(*drive).map(Path::to_path_buf))
     }
 
     /// Whether the machine uses the 8010's large-disk (Trident) controller.

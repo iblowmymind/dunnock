@@ -9,7 +9,7 @@ use super::{style, widgets};
 use crate::config::{Config, DateTime};
 use crate::frontend::console;
 use crate::input::{Key, MouseButton};
-use crate::machine::{self, Machine, Model};
+use crate::machine::{self, FloppyDrive, Machine, Model};
 use crate::host::media::{ImageLocks, WriteBack};
 use eframe::egui;
 use super::file_dialog::FileDialog;
@@ -29,7 +29,7 @@ use console_window::ConsoleWindow;
 pub(crate) use pack_drive::trident_type;
 pub use pack_drive::{PackDrive, PackRow};
 pub use super::menu::{MenuAction, NATIVE_MENU};
-pub(crate) use super::menu::MenuState;
+pub(crate) use super::menu::{FloppyRow, MenuState};
 use super::menu::menu_bar_height;
 
 /// The runner releases the machine between short slices. A fair lock lets
@@ -184,7 +184,7 @@ pub enum Request {
 /// What a file dialog was opened for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Pick {
-    Floppy,
+    Floppy(FloppyDrive),
     RigidLoad,
     RigidNew(&'static str),
     ScanPage,
@@ -230,8 +230,8 @@ pub struct Session {
     mp: Option<u16>,
     /// What the guest said when it stopped itself, for the status bar.
     halted: Option<String>,
-    /// The file the floppy in the drive is saved to, as last seen.
-    floppy_file: Option<PathBuf>,
+    /// The files the floppies in the drives are saved to, as last seen.
+    floppy_files: Vec<(FloppyDrive, PathBuf)>,
     pixels: Vec<u32>,
     core: Arc<FairMutex<Core>>,
     /// The machine's hold on its disk images, against other machines.
@@ -309,7 +309,7 @@ impl Session {
             beep,
             mp: None,
             halted: None,
-            floppy_file: None,
+            floppy_files: Vec::new(),
             pixels: Vec::new(),
             core,
             locks: ImageLocks::default(),
@@ -508,7 +508,6 @@ impl Session {
         if self.made_with.live_differs(&cfg) {
             self.reconnect(&cfg);
         }
-        let floppy_changed = cfg.floppy != self.cfg.floppy;
         if self.cfg.throttle != cfg.throttle {
             let mut g = self.core.lock();
             g.throttle = cfg.throttle;
@@ -519,11 +518,14 @@ impl Session {
             self.phosphor.clear();
             self.texture = None;
         }
-        let (floppy, old_floppy) = (cfg.floppy.clone(), self.cfg.floppy.clone());
-        self.cfg = Config { floppy: old_floppy, ..cfg };
-        if floppy_changed {
-            if let Err(e) = self.set_floppy(floppy) {
-                self.note(format!("Cannot load the floppy: {e}"));
+        let mut floppies = cfg.clone();
+        self.cfg = Config { floppy: self.cfg.floppy.take(), floppy2: self.cfg.floppy2.take(), ..cfg };
+        for drive in FloppyDrive::ALL {
+            let floppy = floppies.floppy_mut(drive).take();
+            if floppy != *self.cfg.floppy_mut(drive) {
+                if let Err(e) = self.set_floppy(drive, floppy) {
+                    self.note(format!("Cannot load the floppy: {e}"));
+                }
             }
         }
         if restart {
@@ -552,27 +554,42 @@ impl Session {
             .collect();
     }
 
-    /// Put `floppy` in the drive (None ejects), unless another running
+    /// Put `floppy` in `drive` (None ejects), unless another running
     /// machine has that image; the configuration follows the drive.
-    fn set_floppy(&mut self, floppy: Option<PathBuf>) -> Result<(), String> {
-        let with = |floppy: &Option<PathBuf>| self.made_with.packs().iter().chain(floppy).cloned().collect::<Vec<_>>();
-        let (wanted, current) = (with(&floppy), with(&self.cfg.floppy));
+    fn set_floppy(&mut self, drive: FloppyDrive, floppy: Option<PathBuf>) -> Result<(), String> {
+        let others = self.cfg.model.floppy_drives().iter().filter(|other| **other != drive).filter_map(|other| self.cfg.floppy_in(*other));
+        // The lock lets a machine name a disk twice, and it cannot be in two drives.
+        if floppy.is_some() && others.into_iter().any(|other| Some(other) == floppy.as_deref()) {
+            return Err("this disk is in the other drive".into());
+        }
         // A lock is per holder, so the old hold goes before the new one is
         // taken, and comes back if the new one is refused.
         self.locks = ImageLocks::default();
-        let loaded = ImageLocks::acquire(wanted).and_then(|locks| {
+        let loaded = ImageLocks::acquire(self.images_with(drive, floppy.clone())).and_then(|locks| {
             self.locks = locks;
-            self.with_machine(|m| m.insert_floppy(floppy.as_deref())).unwrap_or(Ok(())).map_err(|e| e.to_string())
+            self.with_machine(|m| m.insert_floppy(drive, floppy.as_deref())).unwrap_or(Ok(())).map_err(|e| e.to_string())
         });
         // What was seen in the drive before this is no longer what is in it.
-        self.floppy_file = None;
+        self.floppy_files.clear();
         if loaded.is_ok() {
-            self.cfg.floppy = floppy;
+            *self.cfg.floppy_mut(drive) = floppy;
         } else {
-            self.locks = ImageLocks::default();
-            self.locks = ImageLocks::acquire(current).unwrap_or_default();
+            self.lock_images();
         }
         loaded
+    }
+
+    /// The images the running machine writes to, with `floppy` in `drive`.
+    fn images_with(&self, drive: FloppyDrive, floppy: Option<PathBuf>) -> Vec<PathBuf> {
+        let mut cfg = self.cfg.clone();
+        *cfg.floppy_mut(drive) = floppy;
+        self.made_with.packs().into_iter().chain(cfg.floppies()).collect()
+    }
+
+    /// Hold the images the running machine writes to.
+    fn lock_images(&mut self) {
+        self.locks = ImageLocks::default();
+        self.locks = ImageLocks::acquire(self.made_with.packs().into_iter().chain(self.cfg.floppies())).unwrap_or_default();
     }
 
     /// A floppy that could not be written in the format it came in is
@@ -580,15 +597,15 @@ impl Session {
     /// configuration follows it there, or the next start would load the
     /// original, without what the guest wrote.
     fn follow_floppy(&mut self) {
-        let Some(file) = self.floppy_file.take() else { return };
-        if self.cfg.floppy.as_ref().is_none_or(|configured| *configured == file) {
-            return;
+        for (drive, file) in std::mem::take(&mut self.floppy_files) {
+            if self.cfg.floppy_mut(drive).as_ref().is_none_or(|configured| *configured == file) {
+                continue;
+            }
+            self.note(format!("The floppy's changes are saved as {}", file_name(&file)));
+            *self.cfg.floppy_mut(drive) = Some(file);
+            self.lock_images();
+            self.save_config();
         }
-        self.note(format!("The floppy's changes are saved as {}", file_name(&file)));
-        self.cfg.floppy = Some(file);
-        self.locks = ImageLocks::default();
-        self.locks = ImageLocks::acquire(self.made_with.packs().iter().chain(&self.cfg.floppy).cloned()).unwrap_or_default();
-        self.save_config();
     }
 
     pub(crate) fn note(&mut self, msg: impl Into<String>) {
@@ -607,12 +624,12 @@ impl Session {
         match c {
             console::Command::Reset => self.power_on(),
             // The drive's door is the session's: it knows who else has the disk.
-            console::Command::Floppy(path) => {
-                if let Err(e) = self.set_floppy(Some(PathBuf::from(&path))) {
+            console::Command::Floppy(drive, path) => {
+                if let Err(e) = self.set_floppy(drive, Some(PathBuf::from(&path))) {
                     eprintln!("floppy {path}: {e}");
                 }
             }
-            console::Command::Eject => drop(self.set_floppy(None)),
+            console::Command::Eject(drive) => drop(self.set_floppy(drive, None)),
             c => {
                 let Core { machine, typist, .. } = &mut *self.core.lock();
                 if let Some(m) = machine {
@@ -651,7 +668,7 @@ impl Session {
         let Some(m) = g.machine.as_mut() else { return };
         self.mp = m.mp_code();
         self.halted = m.halted();
-        self.floppy_file = m.floppy_file();
+        self.floppy_files = self.cfg.model.floppy_drives().iter().filter_map(|drive| Some((*drive, m.floppy_file(*drive)?))).collect();
         if headless {
             // No monitor: nothing to show.
             return;
@@ -1067,7 +1084,7 @@ impl Session {
             typing: self.typing.is_some(),
             model: self.cfg.model,
             boot: self.cfg.alternate_boot(),
-            floppy: self.cfg.floppy.as_ref().map(|p| file_name(p)),
+            floppies: FloppyRow::all(&self.cfg),
             hard_disk: self.cfg.hard_disk.as_ref().map(|p| file_name(p)),
             rigid_disk: !self.cfg.uses_trident(),
             pack_drives: PackDrive::menu_rows(&self.cfg),
@@ -1107,9 +1124,9 @@ impl Session {
                 self.save_config();
                 self.note(format!("Alternate boot: {} (at the next reset)", self.cfg.alternate_boot_label().unwrap_or(b)));
             }
-            MenuAction::FloppyLoad => self.open(Pick::Floppy),
-            MenuAction::FloppyUnload => {
-                let _ = self.set_floppy(None);
+            MenuAction::FloppyLoad(drive) => self.open(Pick::Floppy(drive)),
+            MenuAction::FloppyUnload(drive) => {
+                let _ = self.set_floppy(drive, None);
                 self.save_config();
             }
             MenuAction::FloppyWriteProtect => {
@@ -1233,7 +1250,7 @@ impl Session {
                 (Ok(_), None) => self.note("This machine has no scanner"),
                 (Err(e), _) => self.note(format!("Cannot place {}: {e}", path.display())),
             },
-            Pick::Floppy => match self.set_floppy(Some(path.clone())) {
+            Pick::Floppy(drive) => match self.set_floppy(drive, Some(path.clone())) {
                 Ok(()) => self.save_config(),
                 Err(e) => self.note(format!("Cannot load {}: {e}", file_name(&path))),
             },

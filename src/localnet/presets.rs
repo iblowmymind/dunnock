@@ -130,8 +130,9 @@ mod tests {
     }
 
     #[test]
-    fn every_machine_has_presets_in_drongos_catalogue() {
-        for model in Model::ALL {
+    fn every_machine_on_a_network_has_presets_in_drongos_catalogue() {
+        // The 860 starts only from a disc.
+        for model in Model::ALL.into_iter().filter(|m| *m != Model::X860) {
             assert!(for_model(model).count() > 0, "{model:?}");
         }
     }

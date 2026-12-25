@@ -9,7 +9,7 @@ use super::display::Zoom;
 use super::session::{file_name, PackDrive, PackRow};
 use super::widgets;
 use crate::config::{Config, DisplaySettings};
-use crate::machine::Model;
+use crate::machine::{FloppyDrive, Model};
 use eframe::egui;
 
 /// On macOS the menu lives in the system menu bar.
@@ -38,8 +38,8 @@ pub enum MenuAction {
     BootButton(u32),
     /// Choose the alternate boot (a `Model::alternate_boots` key).
     Boot(&'static str),
-    FloppyLoad,
-    FloppyUnload,
+    FloppyLoad(FloppyDrive),
+    FloppyUnload(FloppyDrive),
     FloppyWriteProtect,
     DiskLoad,
     DiskNew(&'static str),
@@ -159,7 +159,7 @@ pub(crate) struct MenuState {
     pub model: Model,
     /// The alternate boot (its key).
     pub boot: String,
-    pub floppy: Option<String>,
+    pub floppies: Vec<FloppyRow>,
     pub hard_disk: Option<String>,
     /// The rigid disk is attached (not on an 8010 with Trident drives).
     pub rigid_disk: bool,
@@ -177,6 +177,19 @@ pub(crate) struct MenuState {
     pub colour: bool,
 }
 
+/// A floppy drive and the name of the disk in it, for the Storage menu.
+#[derive(Clone, PartialEq)]
+pub(crate) struct FloppyRow {
+    pub drive: FloppyDrive,
+    pub disk: Option<String>,
+}
+
+impl FloppyRow {
+    pub fn all(cfg: &Config) -> Vec<FloppyRow> {
+        cfg.model.floppy_drives().iter().map(|&drive| FloppyRow { drive, disk: cfg.floppy_in(drive).map(file_name) }).collect()
+    }
+}
+
 impl MenuState {
     /// No machine is on: the manager's commands, with the selected machine's
     /// configuration shown in the disabled media rows.
@@ -188,7 +201,7 @@ impl MenuState {
             typing: false,
             model: cfg.map(|c| c.model).unwrap_or(Model::Dandelion),
             boot: String::new(),
-            floppy: None,
+            floppies: Vec::new(),
             hard_disk: None,
             rigid_disk: true,
             pack_drives: Vec::new(),
@@ -201,7 +214,7 @@ impl MenuState {
         };
         if let Some(cfg) = cfg {
             state.boot = cfg.alternate_boot();
-            state.floppy = cfg.floppy.as_ref().map(|p| file_name(p));
+            state.floppies = FloppyRow::all(cfg);
             state.hard_disk = cfg.hard_disk.as_ref().map(|p| file_name(p));
             state.rigid_disk = !cfg.uses_trident();
             state.pack_drives = PackDrive::menu_rows(cfg);
@@ -331,19 +344,24 @@ fn storage(st: &MenuState) -> Vec<Node> {
     let on = st.has_machine;
     let name = |m: &Option<String>, none: &str| m.clone().unwrap_or_else(|| none.into());
     let mut nodes = Vec::new();
-    if st.model.has_floppy() {
-        nodes.push(Node::Heading("Floppy Drive".into()));
-        let text = format!("    0: {} ({})", name(&st.floppy, "No disk"), st.model.floppy_kind());
-        nodes.push(submenu(
-            text,
-            on,
-            vec![
-                item(MenuAction::FloppyLoad, if st.floppy.is_some() { "Change Disk…" } else { "Insert Disk…" }, on),
-                item(MenuAction::FloppyUnload, "Eject", on && st.floppy.is_some()),
-                check(MenuAction::FloppyWriteProtect, "Write Protect", on, st.write_protect),
-            ],
-        ));
+    if !st.floppies.is_empty() {
+        nodes.push(Node::Heading(if st.floppies.len() > 1 { "Floppy Drives" } else { "Floppy Drive" }.into()));
+        for FloppyRow { drive, disk } in &st.floppies {
+            let text = format!("    {}: {} ({})", st.model.floppy_name(*drive), name(disk, "No disk"), st.model.floppy_kind());
+            nodes.push(submenu(
+                text,
+                on,
+                vec![
+                    item(MenuAction::FloppyLoad(*drive), if disk.is_some() { "Change Disk…" } else { "Insert Disk…" }, on),
+                    item(MenuAction::FloppyUnload(*drive), "Eject", on && disk.is_some()),
+                    check(MenuAction::FloppyWriteProtect, "Write Protect", on, st.write_protect),
+                ],
+            ));
+        }
         nodes.push(Node::Separator);
+    }
+    if !st.model.has_rigid_disk() {
+        return nodes;
     }
     if st.rigid_disk {
         nodes.push(Node::Heading("Rigid Disk".into()));
