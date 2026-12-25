@@ -363,9 +363,9 @@ pub fn test_prefix(name: &str) -> PathBuf {
     let dir = new_test_prefix(name);
     let p = drongo::prefix::Prefix::open(&dir).unwrap();
     drongo::genesis::run(&p, &test_genesis()).unwrap();
-    // A new prefix runs no service until it is told to.
+    // Genesis enables only the Clearinghouse Service.
     use drongo::catalog::Service;
-    for s in [Service::Clearinghouse, Service::Time, Service::Boot, Service::Pup] {
+    for s in [Service::Time, Service::Boot, Service::Pup] {
         p.set_active(s, true).unwrap();
     }
     dir

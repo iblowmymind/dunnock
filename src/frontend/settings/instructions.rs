@@ -192,7 +192,7 @@ fn drongo(ui: &mut egui::Ui, model: Model) {
 const SERVER_STEPS: &[&str] = &[
     "1. In Connectivity choose Local network services, then Open Drongo Manager.",
     "2. Choose The first server on its network, fill in the page and choose Set Up Server.",
-    "3. In Services, choose Enable for each of Clearinghouse, File, Boot, Time and Pup Service.",
+    "3. In Services, choose Enable for each of File, Boot, Time and Pup Service.",
 ];
 
 const ARCHIVE_STEPS: &[&str] = &[
