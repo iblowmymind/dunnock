@@ -882,7 +882,6 @@ dependencies = [
  "eframe",
  "egui_extras",
  "fluent-bundle",
- "fluent-syntax",
  "futures-channel",
  "futures-util",
  "jiff",

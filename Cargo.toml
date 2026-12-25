@@ -1,7 +1,7 @@
 [workspace]
-members = ["."]
 # Drongo (the network services) is a submodule with its own lints, tests
-# and lock file; Dunnock builds it as a dependency only.
+# and lock files; Dunnock builds it as a dependency only. Never add
+# `members = ["."]`: it takes in every folder here, those excluded too.
 exclude = ["crates/drongo"]
 
 [workspace.package]
