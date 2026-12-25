@@ -164,7 +164,7 @@ impl Raven {
                 }
                 self.reply(at, self.current_status());
             }
-            // What a beep answers is not documented; nothing, here.
+            // Services 11.0's driver waits for no status after a beep.
             command::BEEP_SHORT | command::BEEP_LONG => {}
             command::DISPLAY_F..=command::DISPLAY_BLANK => {
                 self.panel = match c {
