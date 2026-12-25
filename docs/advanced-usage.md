@@ -99,7 +99,7 @@ the focus.
 | `mouse DX DY` | move the mouse |
 | `click [left\|middle\|right]`, `press`, `release` | mouse buttons |
 | `screenshot PATH` | save the screen as PNG |
-| `dumpmem PATH`, `peek ADDR [LEN]` | write or print the machine's memory |
+| `dumpmem PATH`, `peek ADDR [LEN]` | write or print the machine's memory (on an 8010 also the control store and the CP's registers) |
 | `reset`, `status`, `quit` | power-cycle, print a status line, save the disks and exit |
 
 Typed input is queued and played at a typist's pace as the machine runs; a

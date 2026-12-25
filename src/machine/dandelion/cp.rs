@@ -250,6 +250,26 @@ impl DlionCp {
         }
     }
 
+    /// The registers as text, for `dumpmem`.
+    pub fn registers(&self) -> String {
+        use std::fmt::Write;
+        let mut out = format!("task {} cycle {} stackP {:x} pc16 {} errors {}\n", self.task, self.cycle, self.stackp, self.pc16 as u8, self.ekerr);
+        let mut row = |name: &str, words: &mut dyn Iterator<Item = u16>| {
+            let _ = write!(out, "{name}");
+            words.for_each(|w| _ = write!(out, " {w:04x}"));
+            out.push('\n');
+        };
+        row("TPC", &mut self.tpc.iter().copied());
+        row("Link", &mut self.link.iter().map(|&l| l as u16));
+        row("R", &mut self.alu.r.iter().copied());
+        row("Q", &mut std::iter::once(self.alu.q));
+        row("RH", &mut self.rh.iter().map(|&r| r as u16));
+        for (i, u) in self.u.chunks(16).enumerate() {
+            row(&format!("U{i:x}0"), &mut u.iter().copied());
+        }
+        out
+    }
+
     /// The control-store address of `task`'s next microinstruction: the
     /// bank register applies to the emulator and to task 6 only.
     #[inline]
