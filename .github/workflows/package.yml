@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 jobs:
-  # The web Manager that Drongo serves, the same for every platform.
+  # The web pages that Drongo serves, the same for every platform.
   web:
     name: Web pages
     runs-on: ubuntu-22.04
@@ -35,13 +35,13 @@ jobs:
           workspaces: |
             crates/drongo
             crates/drongo/manager
-      - name: What the web Manager is built with
+      - name: What the web pages are built with
         run: |
           rustup target add wasm32-unknown-unknown
           version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/version = "\(.*\)"/\1/p;}' crates/drongo/manager/Cargo.lock)
           cargo install wasm-bindgen-cli --version "$version" --locked
       - name: Build
-        run: crates/drongo/scripts/build-web.sh manager
+        run: crates/drongo/scripts/build-web.sh manager && crates/drongo/scripts/build-web.sh client
       - uses: actions/upload-artifact@v7
         with:
           name: web-${{ inputs.sha }}

@@ -15,6 +15,7 @@
 use crate::config::Config;
 use crate::host::net::PacketLink;
 use drongo::api::setup::Setup;
+use drongo::catalog::Service;
 use drongo::server::Server;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -34,11 +35,7 @@ pub enum Started {
 
 /// What this process holds for a prefix.
 enum Entry {
-    Running {
-        server: Arc<Server>,
-        /// Where its management API listens, or why it does not.
-        api: Result<std::net::SocketAddr, String>,
-    },
+    Running(Arc<Server>),
     /// The setup API of a prefix genesis has not set up.
     SettingUp(Setup),
     Failed(String),
@@ -71,8 +68,8 @@ pub fn server(prefix: &Path) -> Result<Arc<Server>, String> {
 
 fn start(servers: &mut BTreeMap<PathBuf, Entry>, prefix: &Path) -> Result<Arc<Server>, String> {
     match servers.remove(prefix) {
-        Some(Entry::Running { server, api }) => {
-            servers.insert(prefix.to_path_buf(), Entry::Running { server: server.clone(), api });
+        Some(Entry::Running(server)) => {
+            servers.insert(prefix.to_path_buf(), Entry::Running(server.clone()));
             return Ok(server);
         }
         Some(Entry::SettingUp(setup)) => {
@@ -89,11 +86,7 @@ fn start(servers: &mut BTreeMap<PathBuf, Entry>, prefix: &Path) -> Result<Arc<Se
             if let Err(e) = s.serve_executives() {
                 s.log("Executive", &format!("not listening at {}: {e}", s.profile(drongo::prefix::profile::SERVER, "Executive Address")));
             }
-            let api = drongo::api::serve(s).map_err(|e| format!("The management API is not listening at {}: {e}", s.profile(drongo::prefix::profile::SERVER, "Management Address")));
-            if let Err(e) = &api {
-                s.log("Management", e);
-            }
-            Entry::Running { server: s.clone(), api }
+            Entry::Running(s.clone())
         }
         Err(e) => Entry::Failed(e.clone()),
     };
@@ -104,7 +97,7 @@ fn start(servers: &mut BTreeMap<PathBuf, Entry>, prefix: &Path) -> Result<Arc<Se
 /// The state of the server on `prefix`, if anything has asked for it.
 pub fn status(prefix: &Path) -> Option<Started> {
     lock().get(prefix).map(|e| match e {
-        Entry::Running { server, .. } => Started::Running(server.clone()),
+        Entry::Running(server) => Started::Running(server.clone()),
         Entry::SettingUp(_) => Started::SettingUp,
         Entry::Failed(e) => Started::Failed(e.clone()),
     })
@@ -156,8 +149,11 @@ pub fn management(prefix: &Path) -> Result<Management, String> {
         return m;
     }
     let server = start(&mut servers, prefix)?;
-    let Some(Entry::Running { api, .. }) = servers.get(prefix) else { return Err(failed(&"not running")) };
-    let address = api.clone()?.to_string();
+    // Whoever stopped the Manager Service has it back by opening the
+    // Manager here.
+    let _ = server.run_service(Service::Manager);
+    let _ = server.start_service(Service::Manager);
+    let address = drongo::api::reached(&server).map_err(|e| failed(&format!("the Manager Service is not reached: {e}")))?.to_string();
     let session = drongo::api::session(&server, PROGRAM, drongo::api::caller::Scope::Admin).map_err(|e| failed(&e))?;
     Ok(Management { address, session })
 }
@@ -378,11 +374,11 @@ pub fn test_prefix(name: &str) -> PathBuf {
 /// A test prefix genesis has not set up yet.
 #[cfg(test)]
 pub fn new_test_prefix(name: &str) -> PathBuf {
-    use drongo::prefix::profile::{NETWORK, SERVER};
+    use drongo::prefix::profile::{ADDRESSES, MANAGER, NETWORK, SERVER};
     let dir = std::env::temp_dir().join(format!("dunnock-drongo-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let p = drongo::prefix::Prefix::open(&dir).unwrap();
-    for (section, entry) in [(NETWORK, "NetHub Address"), (SERVER, "Executive Address"), (SERVER, "Management Address")] {
+    for (section, entry) in [(NETWORK, "NetHub Address"), (SERVER, "Executive Address"), (MANAGER, ADDRESSES)] {
         p.set(section, entry, "127.0.0.1:0").unwrap();
     }
     dir
@@ -470,6 +466,18 @@ mod tests {
         let answer = called(&m, &m.session, "sessions.list");
         assert!(answer.starts_with("HTTP/1.1 200") && answer.contains(PROGRAM), "{answer}");
         assert!(called(&m, &first.session, "sessions.list").starts_with("HTTP/1.1 401"), "the new session is in the old one's place");
+    }
+
+    #[test]
+    fn opening_the_manager_starts_a_stopped_manager_service() {
+        let prefix = test_prefix("manager-stopped");
+        let server = server(&prefix).unwrap();
+        for off in [Server::stop_service, |s: &Server, m| s.disable_service(m).map_err(|e| panic!("{e}"))] {
+            management(&prefix).expect("the management API");
+            off(&server, Service::Manager).unwrap();
+            let m = management(&prefix).expect("started again");
+            assert!(called(&m, &m.session, "sessions.list").starts_with("HTTP/1.1 200"));
+        }
     }
 
     #[test]

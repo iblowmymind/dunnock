@@ -868,6 +868,7 @@ dependencies = [
  "sha2",
  "signal-hook",
  "tar",
+ "xerox-documents",
 ]
 
 [[package]]
@@ -885,6 +886,7 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "jiff",
+ "jpeg-decoder",
  "js-sys",
  "muda",
  "png 0.18.1",
@@ -1998,6 +2000,12 @@ dependencies = [
  "getrandom 0.4.3",
  "libc",
 ]
+
+[[package]]
+name = "jpeg-decoder"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
 
 [[package]]
 name = "js-sys"
@@ -4766,6 +4774,10 @@ name = "xcursor"
 version = "0.3.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "083a6e8d274c0502e7dc9b37f9bc26fdaf666efc9002c38815ea50d19a179aac"
+
+[[package]]
+name = "xerox-documents"
+version = "0.1.0"
 
 [[package]]
 name = "xkbcommon-dl"
