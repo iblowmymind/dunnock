@@ -274,6 +274,10 @@ impl Ethernet {
             self.rx_mode_n = false;
             self.rx_good_crc = if self.loop_back || self.local_loop { self.crc.value() == GOOD_CRC } else { true };
             self.rx_even_len = if self.loop_back || self.local_loop { true } else { self.even_len };
+            // A last byte alone also leaves the word unaligned. Pilot's head
+            // takes a packet with neither mark or with both; the length's
+            // alone it refuses, as stray bits.
+            self.rx_good_align = self.rx_even_len;
         }
         self.signal_last_word();
         self.update_wakeup(wake);
@@ -482,6 +486,29 @@ mod tests {
             left -= 1;
         }
         panic!("the packet never ended");
+    }
+
+    /// EthernetHeadDLion's test of the receive status: good CRC, no overrun,
+    /// and either a whole last word or an odd byte at its end.
+    #[test]
+    fn a_packet_of_an_odd_length_is_a_good_one() {
+        for (len, marks) in [(60, 0), (61, 18), (62, 0), (63, 18)] {
+            let mut eth = Ethernet::new(Box::new(Incoming(Some(vec![7; len]))));
+            let (mut sched, mut wake) = (Scheduler::new(), 0u8);
+            eth.eictl(0, &mut sched, &mut wake);
+            eth.eictl(1, &mut sched, &mut wake);
+            eth.rx_poll(&mut sched);
+            while eth.reception == Reception::Arriving {
+                sched.advance(400);
+                while let Some((ev, _)) = sched.pop_due() {
+                    if matches!(ev, Ev::EtherRx) {
+                        eth.rx_tick(&mut sched, &mut wake);
+                    }
+                }
+                eth.eidata(2, &mut sched, &mut wake);
+            }
+            assert_eq!(eth.estatus() & 30, marks, "{len} bytes");
+        }
     }
 
     #[test]
