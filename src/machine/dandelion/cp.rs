@@ -278,9 +278,15 @@ impl DlionCp {
         (bank << 12) | (self.tpc[task] as usize & 0xfff)
     }
 
+    /// The IOP holds the CP. IOPWait takes effect at cycle 1 only: a click
+    /// already begun runs to its end (Hardware Reference 2.5.6.5).
+    pub fn held_by_iop(&self) -> bool {
+        self.chan.iop_wait && self.cycle == 1
+    }
+
     /// Execute one microinstruction (one 137 ns CP cycle).
     pub fn step(&mut self, dev: &mut Devices) {
-        if self.chan.iop_wait {
+        if self.held_by_iop() {
             return;
         }
         // Specialise the MAR, MDR and MD phases of the click. This
@@ -921,6 +927,12 @@ impl DlionCp {
             *wake = 1 << T_KERNEL;
             self.err_trap = false;
             self.err_trap_clicks = 0;
+            // IOPWait asks for the Kernel task and overrides an ExitKernel,
+            // so the CP always starts again with the Kernel, in cycle 1.
+            self.exit_kernel = false;
+            if self.held_by_iop() {
+                self.do_task_switch(T_KERNEL, *wake);
+            }
         }
     }
 }
@@ -1000,5 +1012,31 @@ mod tests {
         cp.step(&mut dev);
         assert_eq!(cp.bank, 0);
         assert_eq!(cp.cs_addr(T_EMU), 0x010);
+    }
+
+    /// Boot diagnostic 0314 stops the CP in the middle of a click, loads new
+    /// microcode and counts on it starting in cycle 1.
+    #[test]
+    fn microcode_the_iop_starts_begins_with_the_kernel_in_cycle_1() {
+        const HOLD: u8 = 0x00;
+        const RUN: u8 = 0x80;
+        for steps in 0..3 {
+            let mut dev = devices();
+            let mut cp = DlionCp::new();
+            cp.task = T_EMU;
+            cp.iop_port_write(0xec, RUN, &mut dev.wake);
+            dev.wake = 0;
+            for _ in 0..steps {
+                cp.step(&mut dev);
+            }
+            assert_eq!(cp.task, T_EMU);
+            cp.iop_port_write(0xec, HOLD, &mut dev.wake);
+            for _ in 0..6 {
+                cp.step(&mut dev);
+            }
+            assert!(cp.held_by_iop());
+            cp.iop_port_write(0xec, RUN, &mut dev.wake);
+            assert_eq!((cp.task, cp.cycle), (T_KERNEL, 1), "held after {steps} steps");
+        }
     }
 }

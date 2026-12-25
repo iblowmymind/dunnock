@@ -338,7 +338,7 @@ impl Dandelion {
         self.cp_cycle_rem = scaled % CP_PER_IOP_T_DEN;
         // While the IOP holds the CP, only scheduler events can do work.
         // Keep cycle-by-cycle dispatch whenever this interval includes one.
-        if self.cp.chan.iop_wait && !self.dev.sched.due_within(cycles as u64 * CP_CYCLE_NS) {
+        if self.cp.held_by_iop() && !self.dev.sched.due_within(cycles as u64 * CP_CYCLE_NS) {
             self.dev.sched.advance(cycles as u64 * CP_CYCLE_NS);
         } else {
             self.run_cp(cycles);
