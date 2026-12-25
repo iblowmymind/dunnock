@@ -1018,9 +1018,9 @@ impl Session {
     pub(crate) fn mp_label(&self) -> Option<String> {
         match (&self.power, self.mp) {
             (Power::Stopped(_), _) => None,
+            _ if !self.cfg.model.has_mp() => None,
             (_, Some(mp)) => Some(format!("MP {mp:04}")),
-            (_, None) if self.cfg.model.has_mp() => Some("MP ----".into()),
-            (_, None) => None,
+            (_, None) => Some("MP ----".into()),
         }
     }
 

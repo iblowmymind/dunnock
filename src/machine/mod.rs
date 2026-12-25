@@ -158,7 +158,8 @@ impl Model {
         }
     }
 
-    /// Whether the machine has a four-digit maintenance panel to show.
+    /// Whether the machine has a four-digit maintenance panel to show. The
+    /// 6085s and ViewBoards have none: their codes appear on the screen.
     pub fn has_mp(self) -> bool {
         matches!(self, Model::Dandelion | Model::Dolphin)
     }

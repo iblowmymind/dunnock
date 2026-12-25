@@ -485,6 +485,12 @@ fn the_machine_card_and_status_bar_share_the_mp_label() {
     session.cfg.model = Model::Alto;
     session.mp = None;
     assert_eq!(session.mp_label(), None, "the Alto has no maintenance panel");
+    // The 6085 and the ViewBoards show their codes on the screen instead.
+    session.mp = Some(8000);
+    for model in Model::ALL.into_iter().filter(|m| !matches!(m, Model::Dandelion | Model::Dolphin)) {
+        session.cfg.model = model;
+        assert_eq!(session.mp_label(), None, "{model:?}");
+    }
     session.power_off_unsaved();
 }
 
