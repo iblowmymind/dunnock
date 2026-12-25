@@ -88,7 +88,7 @@ fn fake_session(name: &str, fail: bool) -> (Session, Arc<parking_lot::Mutex<Vec<
 
 /// The same, with the switch that makes the fake's disks unsavable.
 fn fake_session_with_disk(name: &str, fail: bool) -> (Session, Arc<parking_lot::Mutex<Vec<Seen>>>, Arc<std::sync::atomic::AtomicBool>) {
-    let mut session = Session::start(name.into(), Config { throttle: false, ..Config::default() });
+    let mut session = Session::start(name.into(), Config { speed_limit: SpeedLimit::Unlimited, ..Config::default() });
     session.set_running(false);
     let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let unsavable = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -166,7 +166,7 @@ fn the_configuration_follows_a_floppy_saved_under_another_name() {
 fn a_new_floppy_goes_in_ready_to_be_written() {
     let dir = std::env::temp_dir().join(format!("dunnock-new-floppy-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let mut session = Session::start("new-floppy-test".into(), Config { model: Model::X860, throttle: false, floppy_write_protect: true, ..Config::default() });
+    let mut session = Session::start("new-floppy-test".into(), Config { model: Model::X860, speed_limit: SpeedLimit::Unlimited, floppy_write_protect: true, ..Config::default() });
     session.set_running(false);
     let kind = &machine::floppy_types(&session.cfg)[0];
     let path = dir.join("letters.imd");
@@ -216,7 +216,7 @@ fn a_disc_goes_in_either_drive_of_an_860_but_not_in_both() {
     for disc in [&left, &right] {
         std::fs::write(disc, vec![0u8; 368_640]).unwrap();
     }
-    let mut session = Session::start("drives-test".into(), Config { model: Model::X860, throttle: false, ..Config::default() });
+    let mut session = Session::start("drives-test".into(), Config { model: Model::X860, speed_limit: SpeedLimit::Unlimited, ..Config::default() });
     session.set_running(false);
     session.set_floppy(FloppyDrive::First, Some(left.clone())).unwrap();
     assert!(session.set_floppy(FloppyDrive::Second, Some(left.clone())).is_err());
@@ -283,7 +283,7 @@ fn a_second_machine_cannot_start_on_a_disk_in_use() {
     std::fs::create_dir_all(&dir).unwrap();
     let disk = dir.join("shared.dsk");
     machine::new_disk(Model::Daybreak, "st4026", &disk, 0xaa01_2345).unwrap();
-    let cfg = || Config { model: Model::Daybreak, hard_disk: Some(disk.clone()), throttle: false, ..Config::default() };
+    let cfg = || Config { model: Model::Daybreak, hard_disk: Some(disk.clone()), speed_limit: SpeedLimit::Unlimited, ..Config::default() };
     let mut first = Session::start("lock-first".into(), cfg());
     assert_eq!(first.power, Power::Running);
     let mut second = Session::start("lock-second".into(), cfg());
@@ -291,7 +291,7 @@ fn a_second_machine_cannot_start_on_a_disk_in_use() {
     // A floppy in the other machine's drive is refused the same way.
     let floppy = dir.join("f.img");
     std::fs::write(&floppy, vec![0u8; 368_640]).unwrap();
-    let mut third = Session::start("lock-third".into(), Config { model: Model::Daybreak, throttle: false, ..Config::default() });
+    let mut third = Session::start("lock-third".into(), Config { model: Model::Daybreak, speed_limit: SpeedLimit::Unlimited, ..Config::default() });
     first.set_floppy(FloppyDrive::First, Some(floppy.clone())).unwrap();
     assert!(third.set_floppy(FloppyDrive::First, Some(floppy.clone())).is_err() && third.cfg.floppy.is_none());
     third.console(console::Command::Floppy(FloppyDrive::First, floppy.display().to_string()));
@@ -319,7 +319,7 @@ fn a_second_machine_cannot_start_on_a_disk_in_use() {
 fn each_machine_has_its_own_scanner_glass() {
     use crate::machine::daybreak::sysconfig::LaserOption;
     let scanner = |name: &str| {
-        let mut cfg = Config { model: Model::Daybreak, throttle: false, ..Config::default() };
+        let mut cfg = Config { model: Model::Daybreak, speed_limit: SpeedLimit::Unlimited, ..Config::default() };
         cfg.daybreak.set_laser_option(LaserOption::Spo);
         let mut session = Session::start(name.into(), cfg);
         session.set_running(false);
@@ -512,7 +512,7 @@ fn window_paints_the_guest_at_physical_scale_and_tracks_native_fullscreen() {
 
 #[test]
 fn runner_progresses_during_a_frame_and_parks_on_pause() {
-    let cfg = Config { throttle: false, ..Config::default() };
+    let cfg = Config { speed_limit: SpeedLimit::Unlimited, ..Config::default() };
     let mut session = Session::start("runner-test".into(), cfg);
     let ctx = egui::Context::default();
     session.begin_frame(&ctx, false);
@@ -551,6 +551,26 @@ fn serial_changes_reach_the_running_machine_and_hardware_waits_for_a_reset() {
     assert_eq!(*seen.lock(), [Seen::Reconnected], "nothing to plug in");
     assert!(session.message.as_ref().is_some_and(|(m, _)| m.contains("reset")));
     session.power_off_unsaved();
+}
+
+#[test]
+fn a_new_speed_limit_reaches_the_running_machine_without_a_reset() {
+    let (mut session, _) = fake_session("speed-limit", false);
+    session.made_with = session.cfg.clone();
+    session.set_running(true);
+    for percent in [25, 400] {
+        let cfg = Config { speed_limit: SpeedLimit::Percent(percent), ..session.cfg.clone() };
+        assert!(!session.apply_settings(cfg), "no reset needed");
+        let time = |s: &mut Session| (Instant::now(), s.with_machine(|m| m.now_ns()).unwrap());
+        let (began, from) = time(&mut session);
+        std::thread::sleep(Duration::from_millis(400));
+        let (ended, to) = time(&mut session);
+        let speed = (to - from) as f64 / ended.duration_since(began).as_nanos() as f64;
+        // A busy host falls behind, and never runs ahead.
+        let wanted = f64::from(percent) / 100.0;
+        assert!((0.5..1.3).contains(&(speed / wanted)), "{percent}%: {speed}");
+    }
+    session.power_off().unwrap();
 }
 
 #[test]

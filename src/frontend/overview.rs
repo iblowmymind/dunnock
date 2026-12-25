@@ -60,7 +60,7 @@ pub(super) fn system_rows(c: &Config) -> Rows {
         r.push(("Alternate boot".into(), boot.into()));
     }
     r.push(("Host ID".into(), crate::config::format_host_id(c.host_id)));
-    r.push(("Speed".into(), if c.throttle { "100%".into() } else { "Unlimited".into() }));
+    r.push(("Speed".into(), c.speed_limit.label()));
     r
 }
 

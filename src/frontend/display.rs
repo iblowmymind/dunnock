@@ -2,6 +2,7 @@
 //! the window's size for a scale, the picture's rectangle and filter, and
 //! `WindowSizing`, which keeps a fixed-scale window at its size.
 
+use super::slider::{self, Notch};
 use crate::config::DisplaySettings;
 use eframe::egui::{self, Rect, TextureOptions, Vec2, ViewportCommand};
 
@@ -9,57 +10,28 @@ const MIN_SIZE: Vec2 = egui::vec2(160.0, 120.0);
 const ZOOM_STEPS: [f32; 7] = [0.5, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
 pub const STATUS_HEIGHT: f32 = 24.0;
 
+/// The window's scale on its slider: 0.5× to 5×, in steps of 0.05, with a
+/// notch at every half.
 pub(super) fn scale_slider(ui: &mut egui::Ui, scale: &mut f32) {
-    ui.vertical(|ui| {
-        ui.spacing_mut().slider_width = 240.;
-        let slider = egui::Slider::new(scale, 0.5..=5.)
-            .clamping(egui::SliderClamping::Edits)
-            .show_value(false)
-            .step_by(0.05)
-            .handle_shape(egui::style::HandleShape::Circle);
-        let response = ui.add(slider);
-        let track = response.rect.x_range().shrink(response.rect.height() / 2.5);
-        if response.dragged() {
-            let tick = (*scale * 2.).round() / 2.;
-            if (*scale - tick).abs() * track.span() / 4.5 <= 4. {
-                *scale = tick;
-            }
-        }
-        let font = egui::TextStyle::Small.resolve(ui.style());
-        let color = super::style::secondary(ui.visuals());
-        let top = response.rect.bottom();
-        for n in 1..=10 {
-            let x = egui::lerp(track, (n - 1) as f32 / 9.);
-            ui.painter().vline(x, top..=top + 4., (1., color));
-            if n == 1 || n % 2 == 0 {
-                let label = format!("{}×", n as f32 / 2.);
-                ui.painter().text(
-                    egui::pos2(x, top + 5.),
-                    egui::Align2::CENTER_TOP,
-                    label,
-                    font.clone(),
-                    color,
-                );
-            }
-        }
-        ui.add_space(font.size + 6.);
-    });
-    ui.add(
-        egui::DragValue::new(scale)
-            .range(0.5..=5.)
-            .speed(0.05)
-            .fixed_decimals(2)
-            .suffix("×")
-            .custom_parser(|s| {
-                let n: f64 = s
-                    .trim()
-                    .trim_end_matches(['×', 'x', 'X'])
-                    .trim()
-                    .parse()
-                    .ok()?;
-                n.is_finite().then_some(n)
-            }),
-    );
+    const LOW: f32 = 0.5;
+    const HIGH: f32 = 5.;
+    let notches: Vec<_> = (1..=10u8)
+        .map(|n| Notch {
+            at: f32::from(n - 1) / 9.,
+            label: (n == 1 || n % 2 == 0).then(|| format!("{}×", f32::from(n) / 2.)),
+        })
+        .collect();
+    let mut at = (*scale - LOW) / (HIGH - LOW);
+    if slider::notched(ui, &mut at, &notches).changed() {
+        *scale = ((LOW + at * (HIGH - LOW)) * 20.).round() / 20.;
+    }
+    let parse = |text: &str| {
+        let number: f32 = text.trim().trim_end_matches(['×', 'x', 'X']).trim_end().parse().ok()?;
+        number.is_finite().then(|| number.clamp(LOW, HIGH))
+    };
+    if let Some(typed) = slider::value_field(ui, "scale", format!("{scale:.2}×"), parse) {
+        *scale = typed;
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -194,6 +166,16 @@ impl WindowSizing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dragging_the_scale_settles_on_a_half_and_moves_freely_between() {
+        for (from_two, wanted) in [(0., 2.), (3., 2.), (-3., 2.), (12., 2.15)] {
+            let mut scale = 1.;
+            // 2× is a third of the way along.
+            slider::tests::drag(&egui::Context::default(), 1. / 3., from_two, |ui| scale_slider(ui, &mut scale));
+            assert_eq!(scale, wanted, "{from_two} points from 2×");
+        }
+    }
 
     #[test]
     fn view_zoom_steps_reset_and_yield_to_free_stretch() {

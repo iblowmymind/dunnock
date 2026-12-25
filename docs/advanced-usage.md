@@ -36,6 +36,9 @@ The sections are `[machine]` (name, type, memory, host ID), `[disks]`,
 settings (`[alto]`, `[dorado]`, `[dolphin]`, `[viewboard]`, `[localnet]`).
 Any key can also be set for one run with `--set SECTION.KEY=VALUE`.
 
+`[machine] speed_limit` is how fast the machine's window runs it: a percentage
+of the real machine's speed from `25%` to `1000%`, or `unlimited` (`--fast`).
+
 An 860 has two drives: `[disks] floppy` (or `--floppy`) is the disc in the left
 one, which it starts from, and `floppy2` (`--floppy2`) the disc in the right one.
 `[x860] page = partial` gives it the 25-line screen instead of the full page.

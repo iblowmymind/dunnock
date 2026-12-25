@@ -254,7 +254,7 @@ fn main() {
                 cfg.boot = BootDevice::ALL.into_iter().find(|b| b.alt_boot_count() == n).unwrap_or(BootDevice::Default);
             }
             "--boot-key" => cfg.boot_keys.push(need(&mut i).parse().unwrap_or_else(|_| die("--boot-key CODE"))),
-            "--fast" => cfg.throttle = false,
+            "--fast" => cfg.speed_limit = dunnock::config::SpeedLimit::Unlimited,
             "--fast-disks" => cfg.fast_disks = true,
             "--print-server" => cfg.print_server = true,
             "--disk-type" => {

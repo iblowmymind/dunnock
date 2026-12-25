@@ -6,7 +6,7 @@ use super::display::{STATUS_HEIGHT, WindowSizing};
 pub use super::display::Zoom;
 use super::settings::Page;
 use super::{style, widgets};
-use crate::config::{Config, DateTime};
+use crate::config::{Config, DateTime, SpeedLimit};
 use crate::frontend::console;
 use crate::input::{Key, MouseButton};
 use crate::host::media::floppy::{FloppyImage, FloppyType};
@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 mod colour_monitor;
 pub(super) mod console_window;
+mod pace;
 mod pack_drive;
 
 use colour_monitor::ColourMonitor;
@@ -38,10 +39,11 @@ use super::menu::menu_bar_height;
 struct Core {
     machine: Option<Box<dyn Machine>>,
     running: bool,
-    throttle: bool,
+    speed_limit: SpeedLimit,
     /// Set by the UI when the timing should start afresh (new machine, start).
     restart_timing: bool,
-    last_tick: Instant,
+    /// The host time the machine has run up to (`pace::turn`).
+    paid: Instant,
     speed: f64,
     speed_window: (Instant, u64),
     stop: bool,
@@ -98,9 +100,8 @@ fn panic_text(e: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "unknown error".into())
 }
 
-/// The runner thread: runs the machine in real time (or flat out).
+/// The runner thread: runs the machine at its speed limit.
 fn runner(core: Arc<FairMutex<Core>>, beep: Arc<AtomicU32>) {
-    const SLICE: Duration = Duration::from_millis(2);
     loop {
         let mut g = core.lock();
         if g.stop {
@@ -119,22 +120,18 @@ fn runner(core: Arc<FairMutex<Core>>, beep: Arc<AtomicU32>) {
         let now = Instant::now();
         if g.restart_timing {
             g.restart_timing = false;
-            g.last_tick = now;
+            g.paid = now;
             g.speed_window = (now, g.machine.as_ref().unwrap().now_ns());
         }
-        let mut budget = SLICE;
-        if g.throttle {
-            // Carry outstanding time across slices, capping catch-up after
-            // a host stall. Sleep only when we are ahead of the next tick.
-            let due = now.duration_since(g.last_tick).min(Duration::from_millis(100));
-            if due < Duration::from_millis(1) {
+        let limit = g.speed_limit;
+        let budget = match pace::turn(limit, &mut g.paid, now) {
+            pace::Turn::Run(emulated) => emulated,
+            pace::Turn::Wait(wait) => {
                 drop(g);
-                std::thread::park_timeout(Duration::from_millis(1) - due);
+                std::thread::park_timeout(wait);
                 continue;
             }
-            budget = due.min(SLICE);
-            g.last_tick = now - (due - budget);
-        }
+        };
         let (t0, ns0) = g.speed_window;
         let Core { machine, typist, .. } = &mut *g;
         let m = machine.as_mut().unwrap();
@@ -282,9 +279,9 @@ impl Session {
         let core = Arc::new(FairMutex::new(Core {
             machine: None,
             running: false,
-            throttle: cfg.throttle,
+            speed_limit: cfg.speed_limit,
             restart_timing: true,
-            last_tick: Instant::now(),
+            paid: Instant::now(),
             speed: 0.0,
             speed_window: (Instant::now(), 0),
             stop: false,
@@ -509,9 +506,9 @@ impl Session {
         if self.made_with.live_differs(&cfg) {
             self.reconnect(&cfg);
         }
-        if self.cfg.throttle != cfg.throttle {
+        if self.cfg.speed_limit != cfg.speed_limit {
             let mut g = self.core.lock();
-            g.throttle = cfg.throttle;
+            g.speed_limit = cfg.speed_limit;
             g.restart_timing = true;
             self.wake_runner();
         }

@@ -19,7 +19,10 @@
 //! (`rigid`) or the large-disk controller with up to four Trident drives
 //! (`controller = trident`, `trident0` .. `trident3`); never both.
 
+mod speed;
+
 pub use drongo::time::{host_utc_offset, ClockOffset, DateTime};
+pub use speed::SpeedLimit;
 use crate::machine::daybreak::sysconfig::SysConfig;
 use crate::machine::{FloppyDrive, Model};
 use std::fmt::Write as _;
@@ -193,8 +196,8 @@ pub struct Config {
     pub memory_kw: usize,
     /// 48-bit Ethernet host address (the machine's processor ID / serial).
     pub host_id: u64,
-    /// Run at the real machine's speed (false = as fast as possible).
-    pub throttle: bool,
+    /// How fast the machine's window runs it.
+    pub speed_limit: SpeedLimit,
     /// Start running as soon as the window opens.
     pub start: bool,
     /// 8010: a Raven laser printer on the LSEP (what an 8010 print server
@@ -289,7 +292,7 @@ impl Default for Config {
             name: String::new(),
             memory_kw: 768,
             host_id: 0x0000_aa01_2345,
-            throttle: true,
+            speed_limit: SpeedLimit::REAL,
             start: false,
             print_server: false,
             headless: false,
@@ -555,7 +558,7 @@ impl Config {
                 self.memory_kw = kw;
             }
             ("system", "host_id") => self.host_id = parse_host_id(v).ok_or_else(bad)?,
-            ("system", "throttle") => self.throttle = parse_bool(v).ok_or_else(bad)?,
+            ("system", "speed_limit") => self.speed_limit = SpeedLimit::parse(v).ok_or_else(bad)?,
             ("system", "start") => self.start = parse_bool(v).ok_or_else(bad)?,
             // Older configurations; the ROM directory is located automatically now.
             ("system", "rom_dir") => {}
@@ -669,7 +672,7 @@ impl Config {
         let _ = writeln!(s, "type = {}", self.model.key());
         let _ = writeln!(s, "memory = {}", self.memory_kw);
         let _ = writeln!(s, "host_id = {}", format_host_id(self.host_id));
-        let _ = writeln!(s, "throttle = {}", self.throttle);
+        let _ = writeln!(s, "speed_limit = {}", self.speed_limit.label().to_lowercase());
         let _ = writeln!(s, "start = {}", self.start);
         let _ = writeln!(s, "print_server = {}", self.print_server);
         if self.headless {

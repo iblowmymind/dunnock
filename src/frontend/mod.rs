@@ -25,6 +25,8 @@ pub mod session;
 #[cfg(feature = "gui")]
 pub mod settings;
 #[cfg(feature = "gui")]
+mod slider;
+#[cfg(feature = "gui")]
 pub mod style;
 #[cfg(feature = "gui")]
 pub mod terminal;

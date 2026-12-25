@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod instructions;
+mod speed;
 
 pub(super) fn alto_type_row(ui: &mut egui::Ui, system: &mut SystemType, width: f32) {
     widgets::row(ui, "Hardware", |ui| {
@@ -184,7 +185,7 @@ mod layout_tests {
     }
 
     #[test]
-    fn display_options_fit_the_narrow_settings_page() {
+    fn sliders_fit_the_narrow_settings_page() {
         let ctx = egui::Context::default();
         style::install(&ctx);
         let mut settings = Settings::new("test".into(), &Config::default(), Page::Display, true, PathBuf::new());
@@ -195,6 +196,7 @@ mod layout_tests {
             ctx.run_ui(Default::default(), |ui| {
                 ui.set_width(400.);
                 settings.display(ui);
+                settings.general(ui);
                 width = ui.min_size().x;
             }).textures_delta.clear();
             assert!(width <= 401., "{width}");
@@ -639,11 +641,11 @@ impl Settings {
                 widgets::row(ui, "Host ID", |ui| {
                     ui.add(widgets::text_edit(&mut self.host_id_text).desired_width(280.0));
                 });
+                widgets::row(ui, "Speed limit", |ui| speed::speed_limit(ui, &mut self.edit.speed_limit));
             });
         });
         widgets::card(ui, "Behavior", |ui| {
             ui.checkbox(&mut self.edit.start, "Start automatically on launch");
-            ui.checkbox(&mut self.edit.throttle, "Cap speed to 100%");
         });
     }
 
