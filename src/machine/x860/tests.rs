@@ -1,6 +1,7 @@
 //! The machine with discs made up here: none of Xerox's software is in the
 //! repository.
 
+use std::path::Path;
 use super::*;
 use crate::host::media::floppy::{Mode, Track};
 use crate::machine::Model;

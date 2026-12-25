@@ -13,6 +13,7 @@
 //! ```
 
 use crate::input::{Key, MouseButton};
+use crate::host::media::floppy::FloppyImage;
 use crate::machine::{FloppyDrive, Input, Machine, Typist};
 use std::io::BufRead;
 use std::sync::mpsc::{channel, Receiver};
@@ -154,11 +155,11 @@ pub fn catch_signals() {
 }
 
 /// Carry out a console command: input joins `typist`'s queue, the rest
-/// happens at once.  Returns false to quit.
-pub fn apply(m: &mut dyn Machine, typist: &mut Typist, c: Command) -> bool {
+/// happens at once.  A floppy goes in write protected if asked.  Returns false to quit.
+pub fn apply(m: &mut dyn Machine, typist: &mut Typist, c: Command, write_protect: bool) -> bool {
     match c {
         Command::Floppy(drive, p) => {
-            if let Err(e) = m.insert_floppy(drive, Some(std::path::Path::new(&p))) {
+            if let Err(e) = FloppyImage::open(std::path::Path::new(&p), write_protect).and_then(|floppy| m.insert_floppy(drive, Some(floppy))) {
                 eprintln!("floppy {p}: {e}");
             }
         }

@@ -42,7 +42,7 @@ With no arguments, the machine manager is opened.
   --set S.KEY=VALUE    set any configuration key, e.g. --set 6085.word13=220c
   --save-config        write the configuration (with overrides) back to FILE
   --print-config       print the effective configuration and exit
-  --list-disk-types    list the rigid disk types for each system and exit
+  --list-disk-types    list the disk and floppy types for each system and exit
 
 machine specific:
   --boot DEVICE        (8010) default | rigid | floppy | ethernet | rigid-diagnostics |
@@ -57,6 +57,8 @@ machine specific:
 
 disks:
   --new-disk TYPE PATH create a new, formatted rigid disk image and exit
+  --new-floppy TYPE PATH
+                       create a new, unformatted floppy image and exit
   --rebind-disk PATH   (ViewBoards) bind a BTYDSK01.DSK to this machine's processor
                        ID (--host-id), as SECURE.EXE does, and exit
   --alto-pack N PACK DISK
@@ -282,6 +284,16 @@ fn main() {
                     Err(e) => die(e),
                 }
             }
+            "--new-floppy" => {
+                let t = need(&mut i);
+                let path = PathBuf::from(need(&mut i));
+                let types = dunnock::machine::floppy_types(&cfg);
+                let kind = types.iter().find(|kind| kind.key == t).unwrap_or_else(|| die(format!("unknown floppy type {t} for the {} (see --list-disk-types)", cfg.model.label())));
+                let path = dunnock::host::media::floppy::FloppyType::file(path);
+                kind.create(&path).unwrap_or_else(|e| die(e));
+                println!("created {}: {}, unformatted", path.display(), kind.label);
+                return;
+            }
             "--rebind-disk" => {
                 let p = PathBuf::from(need(&mut i));
                 if !cfg.model.is_viewboard() {
@@ -386,7 +398,7 @@ fn main() {
             };
             // If the emulation panics, what the guest wrote to its disks
             // is still good: save it before going down.
-            let run = std::panic::AssertUnwindSafe(|| run_headless(m.as_mut(), seconds, shot, shot_every, print_mp.then_some(cfg.model), realtime, script));
+            let run = std::panic::AssertUnwindSafe(|| run_headless(m.as_mut(), cfg.floppy_write_protect, seconds, shot, shot_every, print_mp.then_some(cfg.model), realtime, script));
             match std::panic::catch_unwind(run) {
                 Ok(Ok(())) => 0,
                 Ok(Err(unsaved)) => failed(format!("not saved: {unsaved}"), 1),
@@ -423,6 +435,7 @@ fn main() {
 
 fn run_headless(
     m: &mut dyn Machine,
+    write_protect: bool,
     seconds: f64,
     shot: Option<PathBuf>,
     shot_every: Option<f64>,
@@ -458,13 +471,13 @@ fn run_headless(
                 eprintln!("dunnock: end of input; saving and exiting");
                 break 'outer;
             }
-            if !console::apply(m, &mut typist, c) {
+            if !console::apply(m, &mut typist, c, write_protect) {
                 break 'outer;
             }
         }
         while script.last().is_some_and(|(at, _)| *at <= m.now_ns()) {
             let (_, c) = script.pop().unwrap();
-            console::apply(m, &mut typist, c);
+            console::apply(m, &mut typist, c, write_protect);
         }
         typist.feed(m);
         // Typing goes at the guest's pace only if it is fed often enough.

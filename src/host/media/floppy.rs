@@ -95,10 +95,58 @@ pub fn size_code(size: usize) -> u8 {
     }
 }
 
+/// A kind of new disc: the size its drive takes, and what a guest can
+/// format on it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct FloppyType {
+    pub key: &'static str,
+    pub label: &'static str,
+    cylinders: usize,
+    sides: usize,
+}
+
+impl FloppyType {
+    pub const EIGHT_INCH: &'static [FloppyType] = &[
+        FloppyType { key: "8in-ds", label: "8-inch, double-sided", cylinders: 77, sides: 2 },
+        FloppyType { key: "8in-ss", label: "8-inch, single-sided", cylinders: 77, sides: 1 },
+    ];
+    pub const FIVE_INCH: &'static [FloppyType] = &[
+        FloppyType { key: "360k", label: "5¼-inch, 360 KB", cylinders: 40, sides: 2 },
+    ];
+    /// A 1.2 MB drive writes the discs of a 360 KB one too.
+    pub const FIVE_INCH_HIGH_DENSITY: &'static [FloppyType] = &[
+        FloppyType { key: "1.2m", label: "5¼-inch, 1.2 MB", cylinders: 80, sides: 2 },
+        FloppyType { key: "360k", label: "5¼-inch, 360 KB", cylinders: 40, sides: 2 },
+    ];
+    pub const THREE_INCH: &'static [FloppyType] = &[
+        FloppyType { key: "1.44m", label: "3½-inch, 1.44 MB", cylinders: 80, sides: 2 },
+    ];
+
+    /// The file a new disc the user calls `path` goes in: only an IMD
+    /// holds an unformatted disc.
+    pub fn file(path: PathBuf) -> PathBuf {
+        if is_imd(&path) { path } else { path.with_added_extension("imd") }
+    }
+
+    /// Make a new disc, unformatted as they were sold.
+    pub fn create(&self, path: &Path) -> Result<(), String> {
+        if path.exists() {
+            return Err(format!("{} already exists", path.display()));
+        }
+        let disc = FloppyImage::unformatted(path, self.cylinders, self.sides);
+        super::write_atomic(path, &disc.to_imd()).map_err(|e| format!("{}: {e}", path.display()))
+    }
+}
+
+fn is_imd(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("imd"))
+}
+
 pub struct FloppyImage {
     pub path: PathBuf,
     pub comment: String,
-    /// `tracks[cyl][head]`
+    /// `tracks[cyl][head]`: None where the disc has no such side, and a
+    /// track without sectors where it is not formatted (see `track`).
     pub tracks: Vec<[Option<Track>; 2]>,
     pub write_protected: bool,
     pub modified: bool,
@@ -156,6 +204,20 @@ impl FloppyImage {
         }
     }
 
+    /// A disc no machine has formatted: its sides are there, without a
+    /// sector on them.
+    pub fn unformatted(path: &Path, cylinders: usize, sides: usize) -> FloppyImage {
+        let side = |head| (head < sides).then(|| Track { mode: Mode::Mfm500, sectors: Vec::new() });
+        FloppyImage { tracks: (0..cylinders).map(|_| [side(0), side(1)]).collect(), ..FloppyImage::blank(path, 0) }
+    }
+
+    /// Load an image to put in a drive, write protected if asked.
+    pub fn open(path: &Path, write_protected: bool) -> io::Result<FloppyImage> {
+        let mut image = FloppyImage::load(path)?;
+        image.write_protected |= write_protected;
+        Ok(image)
+    }
+
     /// Load an image, choosing the format from its contents.
     pub fn load(path: &Path) -> io::Result<FloppyImage> {
         let data = fs::read(path)?;
@@ -196,12 +258,13 @@ impl FloppyImage {
         self.tracks.iter().any(|t| t[1].is_some())
     }
 
+    /// The track, if it is formatted.
     pub fn track(&self, cyl: usize, head: usize) -> Option<&Track> {
-        self.tracks.get(cyl).and_then(|t| t[head & 1].as_ref())
+        self.tracks.get(cyl).and_then(|t| t[head & 1].as_ref()).filter(|t| !t.sectors.is_empty())
     }
 
     pub fn track_mut(&mut self, cyl: usize, head: usize) -> Option<&mut Track> {
-        self.tracks.get_mut(cyl).and_then(|t| t[head & 1].as_mut())
+        self.tracks.get_mut(cyl).and_then(|t| t[head & 1].as_mut()).filter(|t| !t.sectors.is_empty())
     }
 
     pub fn set_track(&mut self, cyl: usize, head: usize, t: Track) {
@@ -230,8 +293,7 @@ impl FloppyImage {
             // Reformatted into something a raw image can't hold: keep it as IMD.
             self.raw = false;
         }
-        let is_imd = self.path.extension().map(|e| e.eq_ignore_ascii_case("imd")).unwrap_or(false);
-        if !is_imd {
+        if !is_imd(&self.path) {
             let stem = self.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             let named = |n: u32| self.path.with_file_name(if n == 1 { format!("{stem}.imd") } else { format!("{stem}-{n}.imd") });
             self.path = (1..).map(named).find(|p| !p.exists()).expect("a free name");
@@ -261,10 +323,8 @@ impl FloppyImage {
         for (cyl, pair) in self.tracks.iter().enumerate() {
             for (head, t) in pair.iter().enumerate() {
                 let Some(t) = t else { continue };
-                if t.sectors.is_empty() {
-                    continue;
-                }
-                let n = t.sectors[0].n;
+                // An unformatted track is one of no sectors.
+                let n = t.sectors.first().map_or(2, |s| s.n);
                 let uniform = t.sectors.iter().all(|s| s.n == n);
                 let size_code = if uniform { n } else { 0xff };
                 let cmap = t.sectors.iter().any(|s| s.c as usize != cyl);
@@ -513,6 +573,33 @@ mod tests {
         assert_eq!(back.track(0, 0).unwrap().sectors[3].data[7], 42);
         assert_eq!(back.track(1, 1).unwrap().sectors[25].r, 26);
         assert!(back.double_sided());
+    }
+
+    /// Saved as a disc of no tracks, a new one would have no second side:
+    /// the 8010 and the 860 look for it before they format.
+    #[test]
+    fn a_new_floppy_keeps_its_sides_and_is_not_formatted() {
+        let dir = std::env::temp_dir().join(format!("dunnock-newfloppy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for kind in [FloppyType::EIGHT_INCH, FloppyType::FIVE_INCH_HIGH_DENSITY, FloppyType::THREE_INCH].into_iter().flatten() {
+            let path = FloppyType::file(dir.join(kind.key));
+            assert!(is_imd(&path), "{path:?}");
+            kind.create(&path).unwrap();
+            let mut disc = FloppyImage::load(&path).unwrap();
+            assert_eq!((disc.cylinders(), disc.double_sided()), (kind.cylinders, kind.sides == 2), "{}", kind.key);
+            assert!((0..kind.cylinders).all(|c| disc.track(c, 0).is_none() && disc.track_mut(c, 1).is_none()));
+            // One track formatted, the rest stays as it was.
+            disc.set_track(3, 0, Track::formatted(Mode::Mfm250, 3, 0, 9, 512, 0xe5));
+            disc.save_if_modified().unwrap();
+            let disc = FloppyImage::load(&path).unwrap();
+            assert_eq!((disc.cylinders(), disc.double_sided()), (kind.cylinders, kind.sides == 2));
+            assert!(disc.track(3, 0).is_some() && disc.track(4, 0).is_none());
+            // Never over another disc.
+            let before = std::fs::read(&path).unwrap();
+            assert!(kind.create(&path).unwrap_err().ends_with("already exists"));
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 

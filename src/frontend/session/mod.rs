@@ -9,6 +9,7 @@ use super::{style, widgets};
 use crate::config::{Config, DateTime};
 use crate::frontend::console;
 use crate::input::{Key, MouseButton};
+use crate::host::media::floppy::{FloppyImage, FloppyType};
 use crate::machine::{self, FloppyDrive, Machine, Model};
 use crate::host::media::{ImageLocks, WriteBack};
 use eframe::egui;
@@ -185,8 +186,8 @@ pub enum Request {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Pick {
     Floppy(FloppyDrive),
+    FloppyNew(FloppyDrive, &'static FloppyType),
     RigidLoad,
-    RigidNew(&'static str),
     ScanPage,
     Screenshot,
     Pack(PackDrive),
@@ -567,7 +568,12 @@ impl Session {
         self.locks = ImageLocks::default();
         let loaded = ImageLocks::acquire(self.images_with(drive, floppy.clone())).and_then(|locks| {
             self.locks = locks;
-            self.with_machine(|m| m.insert_floppy(drive, floppy.as_deref())).unwrap_or(Ok(())).map_err(|e| e.to_string())
+            let write_protect = self.cfg.floppy_write_protect;
+            let insert = |m: &mut dyn Machine| {
+                let floppy = floppy.as_deref().map(|path| FloppyImage::open(path, write_protect)).transpose()?;
+                m.insert_floppy(drive, floppy)
+            };
+            self.with_machine(insert).unwrap_or(Ok(())).map_err(|e| e.to_string())
         });
         // What was seen in the drive before this is no longer what is in it.
         self.floppy_files.clear();
@@ -577,6 +583,20 @@ impl Session {
             self.lock_images();
         }
         loaded
+    }
+
+    /// Make a floppy and put it in `drive`, ready to be written.  One that
+    /// cannot go in leaves no file.
+    fn new_floppy(&mut self, drive: FloppyDrive, kind: &FloppyType, path: PathBuf) -> Result<String, String> {
+        kind.create(&path)?;
+        let protect = std::mem::take(&mut self.cfg.floppy_write_protect);
+        if let Err(e) = self.set_floppy(drive, Some(path.clone())) {
+            self.cfg.floppy_write_protect = protect;
+            let _ = std::fs::remove_file(&path);
+            return Err(e);
+        }
+        self.save_config();
+        Ok(file_name(&path))
     }
 
     /// The images the running machine writes to, with `floppy` in `drive`.
@@ -633,7 +653,7 @@ impl Session {
             c => {
                 let Core { machine, typist, .. } = &mut *self.core.lock();
                 if let Some(m) = machine {
-                    console::apply(m.as_mut(), typist, c);
+                    console::apply(m.as_mut(), typist, c, self.cfg.floppy_write_protect);
                 }
             }
         }
@@ -1123,6 +1143,7 @@ impl Session {
                 self.note(format!("Alternate boot: {} (at the next reset)", self.cfg.alternate_boot_label().unwrap_or(b)));
             }
             MenuAction::FloppyLoad(drive) => self.open(Pick::Floppy(drive)),
+            MenuAction::FloppyNew(drive, kind) => self.open(Pick::FloppyNew(drive, kind)),
             MenuAction::FloppyUnload(drive) => {
                 let _ = self.set_floppy(drive, None);
                 self.save_config();
@@ -1133,7 +1154,6 @@ impl Session {
                 self.note("Write protection applies to the next floppy loaded");
             }
             MenuAction::DiskLoad => self.open(Pick::RigidLoad),
-            MenuAction::DiskNew(key) => self.open(Pick::RigidNew(key)),
             MenuAction::DiskUnload => {
                 self.confirm("Removing the rigid disk restarts the machine.", |s| {
                     s.cfg.hard_disk = None;
@@ -1204,11 +1224,11 @@ impl Session {
         self.pick = Some(pick);
         let folder = self.cfg.dir().unwrap_or_else(|| PathBuf::from("."));
         match pick {
-            Pick::RigidNew(_) => {
+            Pick::FloppyNew(..) => {
                 let disks = folder.join("disks");
                 let _ = std::fs::create_dir_all(&disks);
-                let name = super::settings::new_disk_name(&disks);
-                self.dialog = FileDialog::new().title("New Rigid Disk").initial_directory(disks).default_file_name(&name);
+                let name = super::settings::new_image_name(&disks, "floppy", "imd");
+                self.dialog = FileDialog::new().title("New Floppy Disk").initial_directory(disks).default_file_name(&name);
                 self.dialog.save_file();
             }
             Pick::Screenshot => {
@@ -1261,11 +1281,8 @@ impl Session {
                     s.power_on();
                 }),
             },
-            Pick::RigidNew(kind) => match machine::new_disk(self.cfg.model, kind, &path, self.cfg.host_id) {
-                Ok(desc) => {
-                    self.note(format!("Created {}: {desc}", file_name(&path)));
-                    self.confirm("Loading the new rigid disk restarts the machine.", move |s| s.load_rigid(path));
-                }
+            Pick::FloppyNew(drive, kind) => match self.new_floppy(drive, kind, FloppyType::file(path)) {
+                Ok(name) => self.note(format!("{name} is in the drive, unformatted")),
                 Err(e) => self.note(e),
             },
             Pick::Screenshot => match self.shot.take() {

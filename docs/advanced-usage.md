@@ -176,6 +176,13 @@ fn with delete gives Delete.
   DMK image, or a raw one reformatted into a layout raw cannot hold, is
   saved as `NAME.imd` (or `NAME-2.imd`, never over another file) and the
   machine's configuration follows it there.
+- **New floppies.** New Disk makes a blank, unformatted disc of a size the
+  machine's drive takes, as an IMD image. Format it from the guest, as with a
+  real disc out of the box: ViewPoint's Floppy Drive icon > Props > Format,
+  Services' Test > Floppy > Format Diskette, or INITIALIZE on an 860. New Disk
+  never writes over a file, and in Settings the file is made by OK, not by
+  Cancel. Without the window, `--new-floppy TYPE PATH` makes one
+  (`--list-disk-types` names the types).
 - **Pausing.** A paused machine's network connections and print jobs wait
   with it: the built-in servers and the printers keep the machine's time.
 - **Printing.** A finished job opens the system print dialog (macOS,

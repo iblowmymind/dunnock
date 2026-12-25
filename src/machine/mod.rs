@@ -17,6 +17,7 @@ pub mod duke;
 pub mod viewboard;
 pub mod x860;
 
+use crate::host::media::floppy::{FloppyImage, FloppyType};
 use crate::input::{Key, MouseButton};
 use crate::video::Framebuffer;
 
@@ -312,7 +313,9 @@ pub trait Machine: Send {
     /// `Model::mp_figures`).
     fn mp_code(&self) -> Option<u16>;
     /// Swap the floppy disk in one of `Model::floppy_drives` (None ejects).
-    fn insert_floppy(&mut self, drive: FloppyDrive, path: Option<&std::path::Path>) -> std::io::Result<()>;
+    fn insert_floppy(&mut self, _drive: FloppyDrive, _floppy: Option<FloppyImage>) -> std::io::Result<()> {
+        Ok(())
+    }
     /// The file the floppy in `drive` is saved to, which is not always
     /// the one it was loaded from (see `FloppyImage::save_if_modified`).
     fn floppy_file(&self, _drive: FloppyDrive) -> Option<std::path::PathBuf> {
@@ -483,6 +486,17 @@ pub fn disk_types(model: Model) -> Vec<(&'static str, String)> {
     }
 }
 
+/// The floppies that can be made for the machine's drive, the usual one first.
+pub fn floppy_types(cfg: &crate::config::Config) -> &'static [FloppyType] {
+    match cfg.model {
+        Model::Dolphin | Model::Dorado | Model::Alto => &[],
+        Model::Dandelion | Model::X860 => FloppyType::EIGHT_INCH,
+        Model::Daybreak | Model::Duke if cfg.daybreak.high_density_floppy() => FloppyType::FIVE_INCH_HIGH_DENSITY,
+        Model::Daybreak | Model::Duke => FloppyType::FIVE_INCH,
+        Model::ViewBoard(_) => FloppyType::THREE_INCH,
+    }
+}
+
 /// Whether a new-disk type of `model` is a pack for the 8010's large-disk
 /// (Trident) controller rather than its rigid disk.
 pub fn is_trident_disk_type(model: Model, kind: &str) -> bool {
@@ -491,10 +505,16 @@ pub fn is_trident_disk_type(model: Model, kind: &str) -> bool {
 
 pub fn disk_types_text() -> String {
     let mut s = String::new();
-    for m in [Model::Alto, Model::Dorado, Model::Dolphin, Model::Dandelion, Model::Daybreak, Model::ViewBoard(viewboard::Variant::One)] {
+    for m in [Model::Alto, Model::Dorado, Model::Dolphin, Model::Dandelion, Model::Daybreak, Model::ViewBoard(viewboard::Variant::One), Model::X860] {
         s.push_str(&format!("{}:\n", m.label()));
         for (k, d) in disk_types(m) {
             s.push_str(&format!("  {k:<10} {d}\n"));
+        }
+        // Both kinds that a 6085's drive can be.
+        let mut cfg = crate::config::Config { model: m, ..Default::default() };
+        cfg.daybreak.set("floppy0", "1.2m").expect("a kind of drive");
+        for floppy in floppy_types(&cfg) {
+            s.push_str(&format!("  {:<10} {} floppy\n", floppy.key, floppy.label));
         }
     }
     s
@@ -577,6 +597,28 @@ mod tests {
     }
 
     use super::*;
+
+    /// Every machine with a floppy drive can be given a new floppy, and
+    /// stands with one in it; the others are offered none.
+    #[test]
+    fn every_floppy_drive_takes_a_new_floppy() {
+        let dir = std::env::temp_dir().join(format!("dunnock-floppy-types-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for model in Model::ALL {
+            let mut cfg = crate::config::Config { model, ..Default::default() };
+            assert_eq!(floppy_types(&cfg).is_empty(), !model.has_floppy(), "{model:?}");
+            cfg.daybreak.set("floppy0", "1.2m").unwrap();
+            for (i, kind) in floppy_types(&cfg).iter().enumerate() {
+                let path = dir.join(format!("{model:?}{i}.imd"));
+                kind.create(&path).unwrap();
+                let mut machine = create(&cfg).unwrap();
+                machine.insert_floppy(FloppyDrive::First, Some(FloppyImage::open(&path, false).unwrap())).unwrap();
+                machine.run_for(5_000_000);
+                machine.save().unwrap();
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn alternate_boot_is_on_all_but_the_6085s() {

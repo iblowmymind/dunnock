@@ -468,6 +468,11 @@ impl SysConfig {
         })
     }
 
+    /// Whether drive zero writes 1.2 MB floppies.
+    pub fn high_density_floppy(&self) -> bool {
+        self.field_text(field_by_key("floppy0")) == "1.2m"
+    }
+
     // ---- Configuration file ----
 
     /// Apply a `[6085]` configuration-file key.

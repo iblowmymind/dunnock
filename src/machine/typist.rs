@@ -427,9 +427,6 @@ mod tests {
         fn mp_code(&self) -> Option<u16> {
             None
         }
-        fn insert_floppy(&mut self, _: crate::machine::FloppyDrive, _: Option<&std::path::Path>) -> std::io::Result<()> {
-            Ok(())
-        }
         fn save(&mut self) -> Result<(), String> {
             Ok(())
         }

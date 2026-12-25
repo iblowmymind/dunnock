@@ -11,6 +11,8 @@ enum Seen {
     Saved,
     Reconnected,
     BootButton(u32),
+    /// A floppy went in, write protected or not.
+    Floppy(bool),
 }
 
 /// A machine that only keeps time and a record; `fail` makes its
@@ -51,7 +53,11 @@ impl Machine for Fake {
     fn mp_code(&self) -> Option<u16> {
         None
     }
-    fn insert_floppy(&mut self, _: FloppyDrive, _: Option<&Path>) -> std::io::Result<()> {
+    fn insert_floppy(&mut self, _: FloppyDrive, floppy: Option<FloppyImage>) -> std::io::Result<()> {
+        if self.unsavable.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("no space left"));
+        }
+        self.seen.lock().extend(floppy.map(|f| Seen::Floppy(f.write_protected)));
         Ok(())
     }
     fn floppy_file(&self, _: FloppyDrive) -> Option<PathBuf> {
@@ -140,15 +146,65 @@ fn the_configuration_follows_a_floppy_saved_under_another_name() {
     // A floppy changed between the look at the drive and the following
     // is not mistaken for the old one saved under another name.
     session.begin_frame(&ctx, false);
-    session.set_floppy(FloppyDrive::First, Some("other.imd".into())).unwrap();
+    let other = std::env::temp_dir().join(format!("dunnock-follow-{}.imd", std::process::id()));
+    machine::floppy_types(&session.cfg)[0].create(&other).unwrap();
+    session.set_floppy(FloppyDrive::First, Some(other.clone())).unwrap();
     session.follow_floppy();
-    assert_eq!(session.cfg.floppy, Some("other.imd".into()));
+    assert_eq!(session.cfg.floppy.as_ref(), Some(&other));
+    std::fs::remove_file(other).unwrap();
     session.cfg.floppy = Some("games-2.imd".into());
     session.save_config();
     let (saved, _) = Config::load(&path);
     assert!(saved.floppy.is_some_and(|f| f.ends_with("games-2.imd")));
     std::fs::remove_file(path).unwrap();
     session.power_off().unwrap();
+}
+
+/// A new floppy is there to be written: it goes in without the write
+/// protection the last one had, and one that cannot go in leaves no file.
+#[test]
+fn a_new_floppy_goes_in_ready_to_be_written() {
+    let dir = std::env::temp_dir().join(format!("dunnock-new-floppy-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut session = Session::start("new-floppy-test".into(), Config { model: Model::X860, throttle: false, floppy_write_protect: true, ..Config::default() });
+    session.set_running(false);
+    let kind = &machine::floppy_types(&session.cfg)[0];
+    let path = dir.join("letters.imd");
+    session.picked(Pick::FloppyNew(FloppyDrive::Second, kind), dir.join("letters"));
+    assert_eq!(session.cfg.floppy_in(FloppyDrive::Second), Some(path.as_path()));
+    assert!(!session.cfg.floppy_write_protect);
+    assert!(session.message.as_ref().is_some_and(|(m, _)| m.contains("letters.imd")), "the user is told its name");
+    // The name of a disc that is there is refused, and the disc kept.
+    session.cfg.floppy_write_protect = true;
+    assert!(session.new_floppy(FloppyDrive::First, kind, path.clone()).is_err());
+    assert!(path.exists() && session.cfg.floppy.is_none() && session.cfg.floppy_write_protect);
+    session.power_off().unwrap();
+    // A drive whose disc cannot be saved keeps it.
+    let (mut full, _, unsavable) = fake_session_with_disk("new-floppy-refused", false);
+    unsavable.store(true, Ordering::Relaxed);
+    let refused = dir.join("refused.imd");
+    assert!(full.new_floppy(FloppyDrive::First, kind, refused.clone()).is_err());
+    assert!(!refused.exists() && full.cfg.floppy.is_none());
+    full.power_off_unsaved();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Write Protect says that it applies to the next floppy loaded, also
+/// while the machine runs.
+#[test]
+fn write_protection_follows_the_menu_while_the_machine_runs() {
+    let dir = std::env::temp_dir().join(format!("dunnock-protect-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (mut session, seen) = fake_session("protect-test", false);
+    let kind = &machine::floppy_types(&session.cfg)[0];
+    for (name, protect) in [("a.imd", true), ("b.imd", false)] {
+        kind.create(&dir.join(name)).unwrap();
+        session.cfg.floppy_write_protect = protect;
+        session.set_floppy(FloppyDrive::First, Some(dir.join(name))).unwrap();
+        assert_eq!(seen.lock().last(), Some(&Seen::Floppy(protect)), "{name}");
+    }
+    session.power_off().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// The 860's two drives are changed, followed and locked one by one.

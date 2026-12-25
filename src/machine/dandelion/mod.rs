@@ -65,8 +65,6 @@ pub struct Dandelion {
     iop_debt: i64,
     cp_cycle_rem: u32,
     trace_from: Option<u64>,
-    /// Insert floppies write-protected.
-    pub floppy_wp: bool,
 }
 
 /// The IOP's view of the world.
@@ -216,11 +214,9 @@ impl Dandelion {
             }
         }
         if let Some(fd) = &cfg.floppy {
-            let mut img = FloppyImage::load(fd)?;
-            img.write_protected |= cfg.floppy_write_protect;
-            dev.fdc.insert(img)?;
+            dev.fdc.insert(FloppyImage::open(fd, cfg.floppy_write_protect)?)?;
         }
-        let mut m = Dandelion { iop: I8085::new(), cp: DlionCp::new(), dev, iop_debt: 0, floppy_wp: cfg.floppy_write_protect, cp_cycle_rem: 0, trace_from: std::env::var("DUNNOCK_TRACE_PORTS").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| (s * 1e9) as u64) };
+        let mut m = Dandelion { iop: I8085::new(), cp: DlionCp::new(), dev, iop_debt: 0, cp_cycle_rem: 0, trace_from: std::env::var("DUNNOCK_TRACE_PORTS").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| (s * 1e9) as u64) };
         m.cp.extended_round = m.dev.trident.is_some();
         m.cp.banks = (cfg.control_store_kw / 4).clamp(1, 4);
         m.cp.rh_mask = if kw > 1024 { 0x8f } else { 0xf };
@@ -533,16 +529,11 @@ impl Machine for Dandelion {
         }
     }
 
-    fn insert_floppy(&mut self, _drive: super::FloppyDrive, path: Option<&Path>) -> io::Result<()> {
-        match path {
-            Some(p) => {
-                let mut img = FloppyImage::load(p)?;
-                img.write_protected |= self.floppy_wp;
-                self.dev.fdc.insert(img)?
-            }
-            None => self.dev.fdc.eject()?,
+    fn insert_floppy(&mut self, _drive: super::FloppyDrive, floppy: Option<FloppyImage>) -> io::Result<()> {
+        match floppy {
+            Some(floppy) => self.dev.fdc.insert(floppy),
+            None => self.dev.fdc.eject(),
         }
-        Ok(())
     }
 
     fn floppy_file(&self, _drive: super::FloppyDrive) -> Option<std::path::PathBuf> {

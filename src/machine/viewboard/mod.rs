@@ -130,8 +130,6 @@ pub struct ViewBoard {
     clock_frac: u64,
     last_render: Option<Instant>,
     disk_path: Option<PathBuf>,
-    floppy_path: Option<PathBuf>,
-    floppy_wp: bool,
     hcfg: HostConfigTemplate,
 }
 
@@ -189,10 +187,9 @@ impl ViewBoard {
             clock_frac: 0,
             last_render: None,
             disk_path: cfg.hard_disk.clone(),
-            floppy_path: cfg.floppy.clone(),
-            floppy_wp: cfg.floppy_write_protect,
             hcfg,
         };
+        m.host.floppy = cfg.floppy.as_deref().map(|p| FloppyImage::open(p, cfg.floppy_write_protect)).transpose()?;
         m.power_on()?;
         Ok(m)
     }
@@ -214,7 +211,7 @@ impl ViewBoard {
         Host::new(cfg, now, t.tod + (now / 1_000_000_000) as i64, link, printer, serial)
     }
 
-    /// TCALLEE's start: open the disk and floppy, load the board, start Mesa.
+    /// TCALLEE's start: open the disk, load the board, start Mesa.
     fn power_on(&mut self) -> io::Result<()> {
         if let Some(p) = &self.disk_path {
             match DiskFile::open(p) {
@@ -224,11 +221,6 @@ impl ViewBoard {
                 },
                 Err(e) => self.fail(format!("{}: {e}", p.display())),
             }
-        }
-        if let Some(p) = &self.floppy_path {
-            let mut img = FloppyImage::load(p)?;
-            img.write_protected |= self.floppy_wp;
-            self.host.floppy = Some(img);
         }
         if self.host.state == State::Running {
             if let Err(e) = self.host.boot(&mut self.board, &self.roms.btyinit, &self.roms.btymesa, &self.roms.germ) {
@@ -369,19 +361,11 @@ impl crate::machine::Machine for ViewBoard {
         self.host.mp
     }
 
-    fn insert_floppy(&mut self, _drive: super::FloppyDrive, path: Option<&Path>) -> io::Result<()> {
+    fn insert_floppy(&mut self, _drive: super::FloppyDrive, floppy: Option<FloppyImage>) -> io::Result<()> {
         if let Some(f) = self.host.floppy.as_mut() {
             f.save_if_modified()?;
         }
-        self.host.floppy = match path {
-            Some(p) => {
-                let mut img = FloppyImage::load(p)?;
-                img.write_protected |= self.floppy_wp;
-                Some(img)
-            }
-            None => None,
-        };
-        self.floppy_path = path.map(Path::to_path_buf);
+        self.host.floppy = floppy;
         self.host.floppy_changed(&mut self.board);
         Ok(())
     }
@@ -451,7 +435,9 @@ impl crate::machine::Machine for ViewBoard {
             eprintln!("viewboard: {e}");
         }
         self.board = Board::new(self.variant.bus(), self.hcfg.id);
+        let floppy = self.host.floppy.take();
         self.host = Self::make_host(&self.hcfg, self.now);
+        self.host.floppy = floppy;
         if let Err(e) = self.power_on() {
             self.fail(e.to_string());
         }

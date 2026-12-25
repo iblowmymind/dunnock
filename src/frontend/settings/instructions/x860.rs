@@ -24,12 +24,12 @@ pub(super) const CATEGORIES: &[Category] = &[Category {
         .command("dunnock --type 860 --floppy SystemDisc6.3.imd"),
         release(
             "Making a disc for documents",
-            "Put a copy of any 860 disc that you can erase in the right drive.\n\
-            Start the system disc and type the date, then press PAGE (Page Up) for the utilities and ACCPT for INITIALIZE.\n\
+            "Start the system disc and choose Storage → Right → New Disk → 8-inch, double-sided for a blank disc in the right drive.\n\
+            Type the date, then press PAGE (Page Up) for the utilities and ACCPT for INITIALIZE.\n\
             Press PARA (F9) to choose the right drive, ACCPT to go on, and ACCPT again when it asks if you are sure. \
             Type a name for the disc and press ACCPT. When it is done, press STOP and then CODE+0 (Ctrl+0).",
         )
-        .media(&[MEDIA_SET_1]),
+        .media(&[MEDIA_SET_2]),
         release(
             "Other system discs",
             "DM433.IMD is the system disc of another machine. The machine takes on the identity of the system disc it starts, \
@@ -55,7 +55,7 @@ pub(super) const CATEGORIES: &[Category] = &[Category {
     releases: &[
         release(
             "Making an Ethernet system disc",
-            "Make a disc for documents first, as above, single sided. It becomes the system disc.\n\
+            "Make a disc for documents first, as above, but choose 8-inch, single-sided. It becomes the system disc.\n\
             Start the Ethernet master disc in the left drive with the new disc in the right one, and type the date. \
             On the page DISC CREATION AND MODIFICATION, LINE (F10) moves and CHAR (F12) changes: set COMMUNICATIONS MODE to ETHERNET, then press ACCPT.",
         )

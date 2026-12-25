@@ -357,7 +357,7 @@ impl App {
                 if let Some(kind) = disk {
                     let dir = self.library.disk_dir(i);
                     let _ = std::fs::create_dir_all(&dir);
-                    let path = dir.join(super::settings::new_disk_name(&dir));
+                    let path = dir.join(super::settings::new_image_name(&dir, "disk", "dsk"));
                     cfg = self.library.profiles[i].config.clone();
                     match machine::new_disk(cfg.model, kind, &path, cfg.host_id) {
                         Ok(_) => {

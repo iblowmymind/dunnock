@@ -5,6 +5,7 @@
 //! The inputs are pseudo-random but fixed, so a failure repeats.
 
 use dunnock::config::Config;
+use dunnock::host::media::floppy::FloppyImage;
 use dunnock::host::print::{diablo::DiabloPrinter, laser4045::Laser4045, text::TextPrinter, Paper};
 use dunnock::machine::{self, Model};
 
@@ -134,7 +135,7 @@ fn malformed_disk_images_are_refused_or_survived() {
                 // An error is the right answer; so is a machine that runs.
                 if let Ok(mut machine) = machine::create(&config) {
                     machine.run_for(5_000_000);
-                    let _ = machine.insert_floppy(machine::FloppyDrive::First, Some(&file));
+                    let _ = FloppyImage::load(&file).and_then(|floppy| machine.insert_floppy(machine::FloppyDrive::First, Some(floppy)));
                     machine.run_for(1_000_000);
                 }
             }
@@ -147,7 +148,7 @@ fn malformed_disk_images_are_refused_or_survived() {
 /// say, and whatever the processor then runs, the machine stands.
 #[test]
 fn malformed_860_system_discs_are_refused_or_survived() {
-    use dunnock::host::media::floppy::{FloppyImage, Mode, Track};
+    use dunnock::host::media::floppy::{Mode, Track};
     use dunnock::machine::x860;
     let crc = |bytes: &[u8]| bytes.iter().fold(0xffff_u16, |crc, byte| (0..8).fold(crc ^ u16::from(*byte) << 8, |crc, _| if crc & 0x8000 != 0 { crc << 1 ^ 0x1021 } else { crc << 1 }));
     let path = std::env::temp_dir().join(format!("dunnock-robust-860-{}.imd", std::process::id()));

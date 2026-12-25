@@ -9,6 +9,7 @@ use super::display::Zoom;
 use super::session::{file_name, PackDrive, PackRow};
 use super::widgets;
 use crate::config::{Config, DisplaySettings};
+use crate::host::media::floppy::FloppyType;
 use crate::machine::{FloppyDrive, Model};
 use eframe::egui;
 
@@ -39,10 +40,10 @@ pub enum MenuAction {
     /// Choose the alternate boot (a `Model::alternate_boots` key).
     Boot(&'static str),
     FloppyLoad(FloppyDrive),
+    FloppyNew(FloppyDrive, &'static FloppyType),
     FloppyUnload(FloppyDrive),
     FloppyWriteProtect,
     DiskLoad,
-    DiskNew(&'static str),
     DiskUnload,
     PackLoad(PackDrive),
     PackUnload(PackDrive),
@@ -182,11 +183,13 @@ pub(crate) struct MenuState {
 pub(crate) struct FloppyRow {
     pub drive: FloppyDrive,
     pub disk: Option<String>,
+    /// What a new disk for the drive can be.
+    pub types: &'static [FloppyType],
 }
 
 impl FloppyRow {
     pub fn all(cfg: &Config) -> Vec<FloppyRow> {
-        cfg.model.floppy_drives().iter().map(|&drive| FloppyRow { drive, disk: cfg.floppy_in(drive).map(file_name) }).collect()
+        cfg.model.floppy_drives().iter().map(|&drive| FloppyRow { drive, disk: cfg.floppy_in(drive).map(file_name), types: crate::machine::floppy_types(cfg) }).collect()
     }
 }
 
@@ -346,22 +349,25 @@ fn storage(st: &MenuState) -> Vec<Node> {
     let mut nodes = Vec::new();
     if !st.floppies.is_empty() {
         nodes.push(Node::Heading(if st.floppies.len() > 1 { "Floppy Drives" } else { "Floppy Drive" }.into()));
-        for FloppyRow { drive, disk } in &st.floppies {
+        for FloppyRow { drive, disk, types } in &st.floppies {
             let text = format!("    {}: {} ({})", st.model.floppy_name(*drive), name(disk, "No disk"), st.model.floppy_kind());
             nodes.push(submenu(
                 text,
                 on,
                 vec![
                     item(MenuAction::FloppyLoad(*drive), if disk.is_some() { "Change Disk…" } else { "Insert Disk…" }, on),
+                    submenu("New Disk", on, types.iter().map(|t| item(MenuAction::FloppyNew(*drive, t), format!("{}…", t.label), on)).collect()),
                     item(MenuAction::FloppyUnload(*drive), "Eject", on && disk.is_some()),
                     check(MenuAction::FloppyWriteProtect, "Write Protect", on, st.write_protect),
                 ],
             ));
         }
-        nodes.push(Node::Separator);
     }
     if !st.model.has_rigid_disk() {
         return nodes;
+    }
+    if !nodes.is_empty() {
+        nodes.push(Node::Separator);
     }
     if st.rigid_disk {
         nodes.push(Node::Heading("Rigid Disk".into()));

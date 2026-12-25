@@ -36,7 +36,6 @@ use memory::IopMemory;
 use rdc::Rdc;
 use std::collections::VecDeque;
 use std::io;
-use std::path::Path;
 use std::time::Instant;
 
 /// Interval of an idle keyboard's mouse reports.
@@ -716,7 +715,6 @@ pub struct Daybreak {
     upc_window: Option<(u64, u64)>,
     iop_instructions: u64,
     /// Insert floppies write-protected.
-    pub floppy_wp: bool,
     /// DUNNOCK_EVENT_WINDOW=START:LEN (seconds): log doorbells, disk ops and Mesa interrupts.
     event_window: Option<(u64, u64)>,
     ev_prev: (bool, u64, u64),
@@ -875,9 +873,7 @@ impl Daybreak {
             _ => 8,
         };
         if let Some(fd) = &cfg.floppy {
-            let mut img = FloppyImage::load(fd)?;
-            img.write_protected |= cfg.floppy_write_protect;
-            io.fdc.set_disk(Some(img));
+            io.fdc.set_disk(Some(FloppyImage::open(fd, cfg.floppy_write_protect)?));
         }
         io.kbd.loopback_timed = true;
         io.kbd.loopback = false;
@@ -929,7 +925,6 @@ impl Daybreak {
                 Some(((a.parse::<f64>().ok()? * 1e9) as u64, (b.parse::<f64>().ok()? * 1e9) as u64))
             }),
             iop_instructions: 0,
-            floppy_wp: cfg.floppy_write_protect,
             event_window: std::env::var("DUNNOCK_EVENT_WINDOW").ok().and_then(|v| {
                 let (a, b) = v.split_once(':')?;
                 Some(((a.parse::<f64>().ok()? * 1e9) as u64, (b.parse::<f64>().ok()? * 1e9) as u64))
@@ -1528,15 +1523,7 @@ impl Machine for Daybreak {
         Some(self.io.led)
     }
 
-    fn insert_floppy(&mut self, _drive: super::FloppyDrive, path: Option<&Path>) -> io::Result<()> {
-        let new = match path {
-            Some(p) => {
-                let mut img = FloppyImage::load(p)?;
-                img.write_protected |= self.floppy_wp;
-                Some(img)
-            }
-            None => None,
-        };
+    fn insert_floppy(&mut self, _drive: super::FloppyDrive, floppy: Option<FloppyImage>) -> io::Result<()> {
         // Eject now; the new disk goes in three seconds later, as an
         // operator would.  A disk that cannot be saved stays in the drive:
         // its changes are only in memory.
@@ -1544,7 +1531,7 @@ impl Machine for Daybreak {
             old.save_if_modified()?;
         }
         self.io.fdc.set_disk(None);
-        self.pending_floppy = new.map(|img| (self.now_ns + 3_000_000_000, img));
+        self.pending_floppy = floppy.map(|img| (self.now_ns + 3_000_000_000, img));
         Ok(())
     }
 

@@ -87,7 +87,7 @@ Dunnock offers some new and exciting features:
 - PC Emulation board for 6085, featuring the 80186, boots to DOS 3.10 with VP PC Emulation 2.0
 - Networking through a Dodo NetHub or a host Ethernet adapter (Npcap / libpcap)
 - Built-in [Drongo](https://github.com/iblowmymind/drongo) XNS and Pup services
-- Read/write IMD, DMK and raw floppy disk image support
+- Read/write IMD, DMK and raw floppy disk image support, new blank floppies
 
 ## Changelog 
 

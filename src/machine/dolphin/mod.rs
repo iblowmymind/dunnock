@@ -604,9 +604,6 @@ impl Machine for Dolphin {
             None
         }
     }
-    fn insert_floppy(&mut self, _drive: super::FloppyDrive, _path: Option<&std::path::Path>) -> io::Result<()> {
-        Ok(())
-    }
     fn reconnect(&mut self, old: &Config, new: &Config) -> Result<(), String> {
         let mut failures = crate::machine::Failures::default();
         crate::machine::replug(&mut failures, "Serial", &old.rs232, &new.rs232, self.cpu.rs232.link_mut());

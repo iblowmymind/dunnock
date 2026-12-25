@@ -37,7 +37,7 @@ use floppy::{Action, Controller};
 use printer::Printer;
 use std::collections::VecDeque;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// The 8085 runs at 3 MHz: 3000 counts of the timer it clocks are the
 /// software's millisecond.
@@ -461,7 +461,6 @@ pub struct X860 {
     clocks: u64,
     /// How far behind `run_for` the machine is, in nanoseconds.
     debt: i64,
-    write_protect: bool,
     /// The four hexadecimal figures on the diagnostic panel, which the boot
     /// ROM sets: 0000 once its own test has passed.
     panel: u16,
@@ -476,12 +475,12 @@ impl X860 {
             state: State::Waiting,
             clocks: 0,
             debt: 0,
-            write_protect: cfg.floppy_write_protect,
             panel: 0,
         };
         machine.hw.discs.fast = cfg.fast_disks;
         for drive in FloppyDrive::ALL {
-            machine.insert_floppy(drive, cfg.floppy_in(drive))?;
+            let disc = cfg.floppy_in(drive).map(|path| FloppyImage::open(path, cfg.floppy_write_protect)).transpose()?;
+            machine.insert_floppy(drive, disc)?;
         }
         Ok(machine)
     }
@@ -607,11 +606,7 @@ impl Machine for X860 {
         Some(self.panel)
     }
 
-    fn insert_floppy(&mut self, drive: FloppyDrive, path: Option<&Path>) -> io::Result<()> {
-        let disc = path.map(FloppyImage::load).transpose()?.map(|mut disc| {
-            disc.write_protected |= self.write_protect;
-            disc
-        });
+    fn insert_floppy(&mut self, drive: FloppyDrive, disc: Option<FloppyImage>) -> io::Result<()> {
         self.hw.discs.insert(drive as usize, disc)?;
         if self.hw.identity.is_none() {
             self.hw.identity = self.hw.discs.identity();

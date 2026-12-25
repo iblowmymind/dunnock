@@ -1063,6 +1063,30 @@ mod tests {
         v
     }
 
+    /// A new floppy has no address marks at either data rate, until the
+    /// guest formats it.
+    #[test]
+    fn an_unformatted_floppy_reads_nothing_until_it_is_formatted() {
+        for high_rate in [false, true] {
+            let mut f = I8272::new();
+            f.high_rate = high_rate;
+            f.set_disk(Some(FloppyImage::unformatted(Path::new("/nonexistent/new.imd"), 40, 2)));
+            let read = [0x46, 0, 0, 0, 1, 2, 1, 0x1b, 0xff];
+            for command in [&[0x4a, 0][..], &read] {
+                cmd(&mut f, command, Some(&mut Dma { mem: vec![], count: 512 }));
+                assert_eq!(results(&mut f)[..2], [0x40, 0x01], "missing address mark");
+            }
+            let sectors: u8 = if high_rate { 15 } else { 9 };
+            let ids: Vec<u8> = (1..=sectors).flat_map(|r| [0, 0, r, 2]).collect();
+            cmd(&mut f, &[0x4d, 0, 2, sectors, 0x54, 0xf6], Some(&mut Dma { count: ids.len(), mem: ids }));
+            results(&mut f);
+            let mut dma = Dma { mem: vec![], count: 512 };
+            cmd(&mut f, &read, Some(&mut dma));
+            assert_eq!(results(&mut f)[..2], [0, 0]);
+            assert_eq!(dma.mem, [0xf6; 512]);
+        }
+    }
+
     #[test]
     fn reset_senses_and_specify() {
         let mut f = I8272::new();

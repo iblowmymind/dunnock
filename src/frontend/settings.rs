@@ -7,6 +7,7 @@ use crate::machine::alto::SystemType;
 use crate::machine::daybreak::sysconfig::{self, Kind};
 use crate::machine::dandelion::trident;
 use crate::machine::x860;
+use crate::host::media::floppy::FloppyType;
 use crate::machine::{self, FloppyDrive, Model, SerialPorts};
 use super::session::file_name;
 use super::{style, widgets};
@@ -222,6 +223,30 @@ mod layout_tests {
         assert!(!texts.iter().any(|t| t == "Rigid disk"), "{texts:?}");
     }
 
+    /// A new floppy is made when the form is applied: a form that is
+    /// cancelled, or a floppy ejected again, leaves no file behind.
+    #[test]
+    fn a_new_floppy_is_made_by_ok_and_not_by_cancel() {
+        let dir = std::env::temp_dir().join(format!("dunnock-settings-floppy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = Config { name: "Typing pool".into(), model: Model::X860, floppy_write_protect: true, ..Config::default() };
+        let kind = &machine::floppy_types(&cfg)[0];
+        let mut settings = Settings::new("test".into(), &cfg, Page::Storage, false, dir.clone());
+        settings.picked(Pick::FloppyNew(FloppyDrive::First, kind), dir.join("ejected"));
+        settings.edit.floppy = None;
+        settings.picked(Pick::FloppyNew(FloppyDrive::Second, kind), dir.join("letters"));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing before OK");
+        let applied = settings.checked().unwrap();
+        settings.make_floppies(&applied).unwrap();
+        assert!(!applied.floppy_write_protect);
+        let made: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().path()).collect();
+        assert_eq!(made, [applied.floppy2.unwrap()]);
+        // A name that is taken is refused where it is chosen.
+        settings.picked(Pick::FloppyNew(FloppyDrive::First, kind), dir.join("letters.imd"));
+        assert!(settings.error.is_some() && settings.edit.floppy.is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Apply must not write back the media the form opened with, which would
     /// undo what the machine's window has loaded in the meantime.
     #[test]
@@ -294,6 +319,7 @@ enum Pick {
     /// An 8010 Trident unit: choose a pack, or make one of the given type.
     DlionTrident(usize, Option<&'static str>),
     Floppy(FloppyDrive),
+    FloppyNew(FloppyDrive, &'static FloppyType),
     Eeprom,
 }
 
@@ -318,6 +344,8 @@ pub struct Settings {
     pick: Option<Pick>,
     /// Where new disks are made (the machine's own `disks` folder).
     disk_dir: PathBuf,
+    /// The new floppies chosen here: made on OK, so that Cancel leaves none.
+    new_floppies: Vec<(PathBuf, &'static FloppyType)>,
     error: Option<String>,
     /// The Drongo Manager the user asked for (its prefix), for the app to
     /// open in a window of its own.
@@ -384,6 +412,7 @@ impl Settings {
             dialog: FileDialog::new(),
             pick: None,
             disk_dir,
+            new_floppies: Vec::new(),
             error: None,
             open_manager: None,
             readiness: None,
@@ -434,7 +463,7 @@ impl Settings {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let answer = widgets::dialog_buttons_here(ui, "OK", true, false).or(confirm.then_some(true));
                     match answer {
-                        Some(true) => match self.checked() {
+                        Some(true) => match self.checked().and_then(|c| self.make_floppies(&c).map(|()| c)) {
                             Ok(c) => out = Some(Outcome::Apply(c)),
                             Err(e) => self.error = Some(e),
                         },
@@ -487,6 +516,17 @@ impl Settings {
             crate::host::serial::Link::check(v).map_err(|err| format!("{what}: {err}"))?;
         }
         Ok(e)
+    }
+
+    /// Make the new floppies that `cfg` has in a drive.
+    fn make_floppies(&mut self, cfg: &Config) -> Result<(), String> {
+        while let Some((path, kind)) = self.new_floppies.last() {
+            if cfg.floppies().any(|floppy| floppy == *path) {
+                kind.create(path)?;
+            }
+            self.new_floppies.pop();
+        }
+        Ok(())
     }
 
     fn picked(&mut self, pick: Pick, path: PathBuf) {
@@ -542,6 +582,16 @@ impl Settings {
                 Err(e) => self.error = Some(e),
             },
             Pick::Floppy(drive) => *self.edit.floppy_mut(drive) = Some(path),
+            Pick::FloppyNew(drive, kind) => {
+                let path = FloppyType::file(path);
+                if path.exists() || self.edit.floppies().any(|floppy| floppy == path) {
+                    self.error = Some(format!("{} already exists", path.display()));
+                    return;
+                }
+                self.new_floppies.push((path.clone(), kind));
+                *self.edit.floppy_mut(drive) = Some(path);
+                self.edit.floppy_write_protect = false;
+            }
             Pick::Eeprom => self.edit.eeprom = Some(path),
         }
     }
@@ -552,9 +602,10 @@ impl Settings {
         }
         self.pick = Some(pick);
         match pick {
-            Pick::RigidNew(_) | Pick::Trident(_, Some(_)) | Pick::DlionTrident(_, Some(_)) => {
+            Pick::RigidNew(_) | Pick::Trident(_, Some(_)) | Pick::DlionTrident(_, Some(_)) | Pick::FloppyNew(..) => {
                 let _ = std::fs::create_dir_all(&self.disk_dir);
-                let name = new_disk_name(&self.disk_dir);
+                let (stem, extension) = if matches!(pick, Pick::FloppyNew(..)) { ("floppy", "imd") } else { ("disk", "dsk") };
+                let name = new_image_name(&self.disk_dir, stem, extension);
                 self.dialog = FileDialog::new().initial_directory(self.disk_dir.clone()).default_file_name(&name);
                 self.dialog.save_file();
             }
@@ -1034,6 +1085,14 @@ impl Settings {
                     if ui.button("Choose…").clicked() {
                         self.open(Pick::Floppy(drive));
                     }
+                    ui.menu_button("New Disk", |ui| {
+                        for kind in machine::floppy_types(&self.edit) {
+                            if ui.button(kind.label).clicked() {
+                                self.open(Pick::FloppyNew(drive, kind));
+                                ui.close();
+                            }
+                        }
+                    });
                     if ui.add_enabled(self.edit.floppy_in(drive).is_some(), egui::Button::new("Eject")).clicked() {
                         *self.edit.floppy_mut(drive) = None;
                     }
@@ -1591,10 +1650,10 @@ impl Settings {
     }
 }
 
-/// The name a new disk is offered under, whatever its type: disk0.dsk, or
+/// The name a new image is offered under, whatever its type: disk0.dsk, or
 /// diskN.dsk with N the first number not yet taken in `dir`.
-pub(crate) fn new_disk_name(dir: &std::path::Path) -> String {
-    (0..).map(|n| format!("disk{n}.dsk")).find(|name| !dir.join(name).exists()).unwrap()
+pub(crate) fn new_image_name(dir: &std::path::Path, stem: &str, extension: &str) -> String {
+    (0..).map(|n| format!("{stem}{n}.{extension}")).find(|name| !dir.join(name).exists()).unwrap()
 }
 
 #[cfg(test)]
@@ -1603,12 +1662,12 @@ mod new_disk_name_tests {
     fn new_disks_take_the_next_free_number() {
         let dir = std::env::temp_dir().join(format!("dunnock-newdisk-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(super::new_disk_name(&dir), "disk0.dsk");
+        assert_eq!(super::new_image_name(&dir, "disk", "dsk"), "disk0.dsk");
         std::fs::write(dir.join("disk0.dsk"), b"").unwrap();
         std::fs::write(dir.join("disk2.dsk"), b"").unwrap();
-        assert_eq!(super::new_disk_name(&dir), "disk1.dsk");
+        assert_eq!(super::new_image_name(&dir, "disk", "dsk"), "disk1.dsk");
         std::fs::write(dir.join("disk1.dsk"), b"").unwrap();
-        assert_eq!(super::new_disk_name(&dir), "disk3.dsk");
+        assert_eq!(super::new_image_name(&dir, "disk", "dsk"), "disk3.dsk");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
