@@ -25,7 +25,7 @@ struct Release {
     /// The boot preset the topic boots from.
     preset: Option<&'static str>,
     command: Option<&'static str>,
-    /// Folders of the PARC archive that it needs besides its preset's files.
+    /// Paths of the PARC archive that it needs besides its preset's files.
     trees: &'static str,
     media: &'static [(&'static str, &'static str)],
 }
@@ -123,7 +123,7 @@ fn release_steps(ui: &mut egui::Ui, model: Model, entry: &Release) {
         boot_preset(ui, &preset);
     }
     if !entry.trees.is_empty() {
-        fetch(ui, &presets::trees_command(entry.trees), &presets::tree_volumes(entry.trees));
+        fetch(ui, entry.trees);
     }
     for step in entry.steps.lines() {
         line(ui, step);
@@ -137,7 +137,7 @@ fn release_steps(ui: &mut egui::Ui, model: Model, entry: &Release) {
 fn boot_preset(ui: &mut egui::Ui, preset: &presets::Preset) {
     line(ui, &format!("Boot preset: {}", presets::title(preset)));
     if presets::cedar_install(preset) {
-        fetch(ui, &presets::cedar_command(preset), &presets::cedar_volumes(preset));
+        fetch(ui, &presets::cedar_paths(preset));
     }
     let own: Vec<_> = presets::own_media(preset).collect();
     if preset.from.is_none() && !own.is_empty() {
@@ -145,17 +145,11 @@ fn boot_preset(ui: &mut egui::Ui, preset: &presets::Preset) {
     }
 }
 
-/// A command that writes archives, and where to restore them.
-fn fetch(ui: &mut egui::Ui, command: &str, volumes: &[&str]) {
-    widgets::hint(ui, "In the drongo folder:");
-    widgets::command(ui, command);
-    line(ui, &match volumes {
-        [volume] => format!("Restore the archive to the volume {volume}, as in Drongo above."),
-        _ => format!("Restore the archives to the volumes {}, as in Drongo above.", volumes.join(" and ")),
-    });
+/// Paths of the PARC archive to mirror, and the volumes they need.
+fn fetch(ui: &mut egui::Ui, paths: &str) {
+    widgets::hint(ui, &format!("Mirror these to {}, as in Drongo above:", presets::volumes(paths).join(" and ")));
+    widgets::to_copy(ui, paths, "Copy paths");
 }
-
-const DRONGO_SOURCE: (&str, &str) = ("Drongo source", "https://github.com/iblowmymind/drongo/archive/refs/heads/main.zip");
 
 /// Setting up Drongo and its Boot Service for the machine, which every
 /// topic with a boot preset builds on.
@@ -166,16 +160,14 @@ fn drongo(ui: &mut egui::Ui, model: Model) {
                 line(ui, step);
             }
         });
-        if let Some(command) = presets::mirror_command(model) {
+        if let Some(paths) = presets::boot_paths(model) {
             section(ui, model, "Drongo", "Boot files from the PARC archive", |ui| {
-                downloads(ui, &[DRONGO_SOURCE]);
-                line(ui, "1. Unpack the Drongo source. In its folder, with Python 3.9 or later, run:");
-                widgets::command(ui, &command);
-                let volumes = presets::mirror_volumes(model);
-                line(ui, &format!("2. In File Service → Volumes, use Add Volume… for each of these: {}.", volumes.join(", ")));
+                line(ui, &format!("1. In File Service → Volumes, use Add Volume… for each of these: {}.", presets::volumes(&paths).join(", ")));
                 for step in ARCHIVE_STEPS {
                     line(ui, step);
                 }
+                widgets::to_copy(ui, &paths, "Copy paths");
+                line(ui, MAPPING_STEP);
             });
         }
         if let Some(floppies) = presets::for_model(model).find_map(|p| p.from) {
@@ -196,11 +188,11 @@ const SERVER_STEPS: &[&str] = &[
 ];
 
 const ARCHIVE_STEPS: &[&str] = &[
-    "3. For each volume, choose Properties…, set State to Online and Save.",
-    "4. In File Service → Backup & Restore, under Restore, choose an archive as Archive file, Everything in it, \
-     and the volume its name starts with. Choose Restore…, then Restore. Repeat for each archive.",
-    "5. In Boot Service choose + Add Mapping → Add from Preset…, the boot preset named in the topic below, then Add.",
+    "2. For each volume, choose Properties…, set State to Online and Save.",
+    "3. In File Service → Backup & Restore, choose Mirror from PARC Archive…, paste these paths and choose Mirror:",
 ];
+
+const MAPPING_STEP: &str = "4. In Boot Service choose + Add Mapping → Add from Preset…, the boot preset named in the topic below, then Add.";
 
 const FLOPPY_STEPS: &[&str] = &[
     "1. Unpack the zip.",
@@ -252,9 +244,7 @@ mod tests {
                     for (_, url) in entry.media {
                         assert!(url.starts_with("https://"), "{url}");
                     }
-                    let servers: Vec<_> = entry.trees.split_whitespace().map(|t| t.split('/').next().unwrap()).collect();
-                    let volumes = presets::tree_volumes(entry.trees);
-                    assert_eq!(volumes.len(), servers.len(), "{}: one archive a volume, each named after its folder", entry.name);
+                    assert!(entry.trees.is_empty() || drongo::parc::Wanted::parse(entry.trees).is_ok(), "{}: {}", entry.name, entry.trees);
                     if let Some(id) = entry.preset {
                         covered.insert(id);
                         assert!(
@@ -273,7 +263,7 @@ mod tests {
     /// Steps of the services before Drongo, or of its earlier Console.
     #[test]
     fn no_step_sends_the_user_to_a_boot_folder_or_a_console_command() {
-        const GONE: [&str; 7] = ["Enable XNS boot", "Enable Pup boot", "host file drawer", "--plain-dir", "archive/", "into Boot ", "Pup row"];
+        const GONE: [&str; 8] = ["Enable XNS boot", "Enable Pup boot", "host file drawer", "--plain-dir", "parc-mirror", "archive/", "into Boot ", "Pup row"];
         for category in Model::ALL.into_iter().flat_map(categories) {
             for text in category.releases.iter().flat_map(|r| [r.steps, r.command.unwrap_or("")]).chain([category.setup]) {
                 for gone in GONE {

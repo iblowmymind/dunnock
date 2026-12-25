@@ -180,12 +180,12 @@ pub(super) const CATEGORIES: &[Category] = &[
                 "Use an existing 1108 Koto loader to load LISP.SYSOUT!15. A complete installation set is \
                 missing. Untested.",
             )
-                .trees("eris/lisp/koto/basics"),
+                .trees("[eris]<Lisp>KOTO>Basics>"),
             release(
                 "Lyric",
                 "Use LispDlion.db!1 with the 1108 loader and load LISP.SYSOUT!1. Untested.",
             )
-                .trees("phylum/lisp/lyric/basics"),
+                .trees("[phylum]<LISP>Lyric>basics>"),
             release(
                 "Medley 1.0",
                 "Boot 212003.IMD from Floppy. On a blank Q2040 select 1 → 5, then 10 with System Files 1–2 \

@@ -25,15 +25,20 @@ pub fn hint(ui: &mut egui::Ui, text: &str) {
 
 /// Keep long commands readable and copy the original text without line wraps.
 pub fn command(ui: &mut egui::Ui, command: &str) {
+    to_copy(ui, command, "Copy command");
+}
+
+/// Text to be typed elsewhere, and a button that copies it.
+pub fn to_copy(ui: &mut egui::Ui, text: &str, button: &str) {
     list_well(ui, |ui| {
         ui.add(
-            egui::Label::new(RichText::new(command).monospace())
+            egui::Label::new(RichText::new(text).monospace())
                 .wrap()
                 .selectable(true),
         );
         ui.add_space(2.);
-        if ui.small_button("Copy command").clicked() {
-            ui.ctx().copy_text(command.to_owned());
+        if ui.small_button(button).clicked() {
+            ui.ctx().copy_text(text.to_owned());
         }
     });
 }

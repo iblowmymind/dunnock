@@ -45,7 +45,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 untested.",
             )
                 .network("1100-klamath")
-                .trees("_cd8_/portola/calaveras"),
+                .trees("[_CD8_]<portola>Calaveras>"),
             release(
                 "Othello 11.0i • Early Klamath",
                 "Use four 128K boards, Large format and pilot-ether (BS P). Othello reaches MP 0990. Use \
@@ -55,7 +55,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 files. CoPilot with D0.germ!1 stopped at MP 0923 (label check).",
             )
                 .network("1100-pilot")
-                .trees("cyan/d0/klamath"),
+                .trees("[Cyan]<D0>Klamath>"),
             release(
                 "Klamath ENX • July 1984",
                 "Othello 11.0l reaches MP 0990 then traps on Open at MP 0020. September Othello installed \
@@ -63,14 +63,14 @@ pub(super) const CATEGORIES: &[Category] = &[
                 ENX expects 10 Mb Ethernet. Use the September 3 Mb images for this machine.",
             )
                 .network("1100-klamath")
-                .trees("_cd8_/portola/klamath"),
+                .trees("[_CD8_]<portola>Klamath>"),
             release(
                 "Calaveras ENX • February 1985",
                 "Using the December procedure with TajoD0ENX.boot!6 installed the files but stopped at MP 0937 on \
                 boot. Choose the December TajoD0.boot!1 for a working desktop.",
             )
                 .network("1100-klamath")
-                .trees("_cd8_/portola/calaveras"),
+                .trees("[_CD8_]<portola>Calaveras>"),
             release(
                 "XDE",
                 "The PARC and Bitsavers searches found no separate Dolphin XDE release. Use September Klamath for Tajo and \
@@ -84,7 +84,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 stopped at MP 0915. Both worlds booted from disk in the test harness.",
             )
                 .network("1100-pilot")
-                .trees("cyan/d0/trinity _cd8_/portola/sierra"),
+                .trees("[Cyan]<D0>Trinity>, [_CD8_]<portola>Sierra>"),
         ],
     },
     Category {
@@ -113,7 +113,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 AltoD0MC.eb. Uses the February 1983 sysout.",
             )
                 .network("1100-alto")
-                .trees("eris/lisp/chorus/basics")
+                .trees("[eris]<Lisp>Chorus>Basics>")
                 .command("lisp {ERIS}<Lisp>Chorus>Basics>LISP.SYSOUT"),
             release(
                 "Fugue.4",
@@ -121,7 +121,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 Supply AltoD0MC.eb separately for return to Alto.",
             )
                 .network("1100-alto")
-                .trees("eris/lisp/fugue.4/basics")
+                .trees("[eris]<Lisp>Fugue.4>Basics>")
                 .command("lisp {ERIS}<Lisp>Fugue.4>Basics>LISP.SYSOUT"),
             release(
                 "Fugue.5",
@@ -129,7 +129,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 AltoD0MC.eb. Uses LISP.SYSOUT!2 and LISP.RUN!2 from Current.",
             )
                 .network("1100-alto")
-                .trees("eris/lisp/fugue.5/current")
+                .trees("[eris]<Lisp>fugue.5>Current>")
                 .command("lisp {ERIS}<Lisp>Fugue.5>Current>LISP.SYSOUT"),
             release(
                 "Fugue.6",
@@ -137,7 +137,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 AltoD0MC.eb. Uses Lisp.sysout!1; Full, Small and Demo remain untested.",
             )
                 .network("1100-alto")
-                .trees("eris/lisp/fugue.6/basics")
+                .trees("[eris]<Lisp>Fugue.6>Basics>")
                 .command("lisp {ERIS}<Lisp>Fugue.6>Basics>Lisp.sysout"),
             release(
                 "Carol",
@@ -145,7 +145,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 AltoD0MC.eb. Uses the September 1984 LISP.SYSOUT!1.",
             )
                 .network("1100-alto")
-                .trees("eris/lisp/carol/basics")
+                .trees("[eris]<Lisp>CAROL>BASICS>")
                 .command("lisp {ERIS}<Lisp>Carol>Basics>LISP.SYSOUT"),
             release(
                 "Carol 9.6",
@@ -153,7 +153,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 in place of the standard Carol file. Both reached the Lisp prompt.",
             )
                 .network("1100-alto")
-                .trees("eris/lisp/carol/basics")
+                .trees("[eris]<Lisp>CAROL>BASICS>")
                 .command("lisp {ERIS}<Lisp>Carol>Basics>LISP.SYSOUT"),
             release(
                 "Harmony",
@@ -162,7 +162,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 prompt.",
             )
                 .network("1100-alto")
-                .trees("eris/lisp/harmony/basics")
+                .trees("[eris]<Lisp>Harmony>Basics>")
                 .command("lisp {ERIS}<Lisp>Harmony>Basics>LISP.SYSOUT"),
             release(
                 "Intermezzo",
@@ -170,7 +170,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 AltoD0MC.eb. Uses LISP.SYSOUT!11.",
             )
                 .network("1100-alto")
-                .trees("eris/lisp/intermezzo/basics")
+                .trees("[eris]<Lisp>INTERMEZZO>BASICS>")
                 .command("lisp {ERIS}<Lisp>Intermezzo>Basics>LISP.SYSOUT"),
             release(
                 "JCAI • Boot fails",

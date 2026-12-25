@@ -93,7 +93,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 AltoD1MC.eb. Uses the February 1983 sysout. Untested.",
             )
                 .network("1132-lisp")
-                .trees("eris/lisp/chorus/basics")
+                .trees("[eris]<Lisp>Chorus>Basics>")
                 .command("lisp {ERIS}<Lisp>Chorus>Basics>LISP.SYSOUT"),
             release(
                 "Fugue.4",
@@ -101,7 +101,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 Uses the August 1983 sysout; Basics lacks AltoD1MC.eb for return to Alto. Untested.",
             )
                 .network("1132-lisp")
-                .trees("eris/lisp/fugue.4/basics")
+                .trees("[eris]<Lisp>Fugue.4>Basics>")
                 .command("lisp {ERIS}<Lisp>Fugue.4>Basics>LISP.SYSOUT"),
             release(
                 "Fugue.5",
@@ -109,7 +109,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 AltoD1MC.eb. Uses LISP.SYSOUT!2 from Current. Untested.",
             )
                 .network("1132-lisp")
-                .trees("eris/lisp/fugue.5/current")
+                .trees("[eris]<Lisp>fugue.5>Current>")
                 .command("lisp {ERIS}<Lisp>Fugue.5>Current>LISP.SYSOUT"),
             release(
                 "Fugue.6",
@@ -117,7 +117,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 AltoD1MC.eb. At the Lisp prompt, (TIMES 6 7) should return 42.",
             )
                 .network("1132-lisp")
-                .trees("eris/lisp/fugue.6/basics")
+                .trees("[eris]<Lisp>Fugue.6>Basics>")
                 .command("lisp {ERIS}<Lisp>Fugue.6>Basics>Lisp.sysout"),
             release(
                 "Carol",
@@ -125,7 +125,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 AltoD1MC.eb. Uses LISP.SYSOUT!1 from September 1984. Untested.",
             )
                 .network("1132-lisp")
-                .trees("eris/lisp/carol/basics")
+                .trees("[eris]<Lisp>CAROL>BASICS>")
                 .command("lisp {ERIS}<Lisp>Carol>Basics>LISP.SYSOUT"),
             release(
                 "Harmony",
@@ -133,7 +133,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 Return for no init file. At the Lisp prompt, (PLUS 3 4) should return 7.",
             )
                 .network("1132-lisp")
-                .trees("eris/lisp/harmony/basics")
+                .trees("[eris]<Lisp>Harmony>Basics>")
                 .command("lisp {ERIS}<Lisp>Harmony>Basics>LISP.SYSOUT"),
             release(
                 "Intermezzo",
@@ -141,7 +141,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 AltoD1MC.eb. Uses LISP.SYSOUT!11 with DORADOLISPMC.EB!3. Untested.",
             )
                 .network("1132-lisp")
-                .trees("eris/lisp/intermezzo/basics")
+                .trees("[eris]<Lisp>INTERMEZZO>BASICS>")
                 .command("lisp {ERIS}<Lisp>Intermezzo>Basics>LISP.SYSOUT"),
             release(
                 "JCAI",
@@ -149,7 +149,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 AltoD1MC.eb. Uses LISP.SYSOUT!4 with DORADOLISPMC.EB!2. Untested.",
             )
                 .network("1132-lisp")
-                .trees("eris/lisp/jcai/basics")
+                .trees("[eris]<Lisp>JCAI>BASICS>")
                 .command("lisp {ERIS}<Lisp>JCAI>Basics>LISP.SYSOUT"),
             release(
                 "Koto",
@@ -157,7 +157,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 AltoD1MC.eb. At the Lisp prompt, (EXPT 2 40) should return 1099511627776.",
             )
                 .network("1132-lisp")
-                .trees("eris/lisp/koto/basics")
+                .trees("[eris]<Lisp>KOTO>Basics>")
                 .command("lisp {ERIS}<Lisp>Koto>Basics>LISP.SYSOUT"),
             release(
                 "Lyric • Xerox Lisp",
@@ -165,7 +165,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 FTP PHYLUM Dir/c <Lisp>Lyric>Basics> Ret/c Lisp.run Lisp.syms DoradoLispMC.eb AltoD1MC.eb",
             )
                 .network("1132-lisp")
-                .trees("phylum/lisp/lyric/basics")
+                .trees("[phylum]<LISP>Lyric>basics>")
                 .command("lisp {PHYLUM}<Lisp>Lyric>Basics>LISP.SYSOUT"),
             release(
                 "Medley 1.0",
@@ -173,7 +173,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 remains unverified.",
             )
                 .network("1132-lisp")
-                .trees("phylum/medley/1.0"),
+                .trees("[phylum]<Medley>1.0>"),
         ],
     },
     Category {

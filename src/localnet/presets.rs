@@ -1,17 +1,13 @@
 //! What each machine's instructions say about its boot files: Drongo's
-//! presets (`drongo::boot_service::presets`), the commands that fetch them
-//! from the PARC archive as archives the File Service restores, and the
-//! volumes to restore them to. The Drongo Manager's Add from Preset maps them.
+//! presets (`drongo::boot_service::presets`), and the paths that Mirror from
+//! PARC Archive in the Drongo Manager takes to fetch them. The Manager's
+//! Add from Preset maps them.
 
 pub use drongo::boot_service::presets::Preset;
 use crate::machine::Model;
 
-/// The script, in the folder of Drongo's source, that fetches files of the
-/// PARC archive.
-const MIRROR: &str = "python3 scripts/parc-mirror.py -o archives";
-
-/// The volumes named after the PARC archive's servers, as it writes them.
-const VOLUMES: [&str; 6] = ["Cyan", "IO", "_CD8_", "eris", "Indigo", "phylum"];
+/// What Cedar 6.1 is installed from.
+const CEDAR: [&str; 5] = ["[Cyan]<Cedar6.1>", "[Cyan]<CedarChest6.1>", "[Cyan]<CedarFonts>", "[Cyan]<Fonts>", "[Cyan]<PressFonts>"];
 
 /// The presets for `model`'s machines (`1132-cedar61` for a Dorado).
 pub fn for_model(model: Model) -> impl Iterator<Item = Preset> {
@@ -35,96 +31,62 @@ pub fn own_media(p: &Preset) -> impl Iterator<Item = &str> {
     p.files.iter().filter_map(|f| f.file.strip_prefix("<Boot>"))
 }
 
-/// Whether any of the preset's files come from the PARC archive.
-fn from_archive(p: &Preset) -> bool {
-    own_media(p).count() < p.files.len()
+/// The paths of the boot files of all of `model`'s presets, but Cedar 6.1's.
+pub fn boot_paths(model: Model) -> Option<String> {
+    let mut paths: Vec<String> = Vec::new();
+    for path in for_model(model).filter(|p| !cedar_install(p)).flat_map(|p| p.parc_paths()) {
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    (!paths.is_empty()).then(|| paths.join(", "))
 }
 
-/// The machine's presets that one run of parc-mirror.py fetches.
-fn boot_presets(model: Model) -> impl Iterator<Item = Preset> {
-    for_model(model).filter(|p| from_archive(p) && !cedar_install(p))
+/// The paths of Cedar with its fonts.
+pub fn cedar_paths(p: &Preset) -> String {
+    let own = p.parc_paths().into_iter().filter(|path| !CEDAR.iter().any(|c| path.starts_with(c)));
+    CEDAR.into_iter().map(String::from).chain(own).collect::<Vec<_>>().join(", ")
 }
 
-/// The command that fetches the boot files of all of `model`'s presets
-/// from the PARC archive. Its folder is the machine's own: another
-/// machine's selection from the same volume has the same archive name.
-pub fn mirror_command(model: Model) -> Option<String> {
-    let presets: String = boot_presets(model).map(|p| format!(" --preset {}", p.id)).collect();
-    (!presets.is_empty()).then(|| format!("{MIRROR}/{}{presets}", model.key()))
-}
-
-/// The command that fetches Cedar with its fonts.
-pub fn cedar_command(p: &Preset) -> String {
-    format!("{MIRROR}/{id} --preset {id} --cedar-fonts cyan/cedar6.1 cyan/cedarchest6.1 cyan/cedarfonts", id = p.id)
-}
-
-/// The command that fetches whole folders of the PARC archive.
-pub fn trees_command(trees: &str) -> String {
-    format!("{MIRROR} {trees}")
-}
-
-/// The volumes `mirror_command`'s archives are restored to.
-pub fn mirror_volumes(model: Model) -> Vec<&'static str> {
-    volumes(|v| boot_presets(model).any(|p| on_volume(&p, v)))
-}
-
-/// The volumes `cedar_command`'s archives are restored to.
-pub fn cedar_volumes(p: &Preset) -> Vec<&'static str> {
-    volumes(|v| on_volume(p, v))
-}
-
-/// The volumes `trees_command`'s archives are restored to.
-pub fn tree_volumes(trees: &str) -> Vec<&'static str> {
-    volumes(|v| trees.split_whitespace().any(|t| t.split('/').next().is_some_and(|server| server.eq_ignore_ascii_case(v))))
-}
-
-fn volumes(wanted: impl Fn(&str) -> bool) -> Vec<&'static str> {
-    VOLUMES.into_iter().filter(|v| wanted(v)).collect()
-}
-
-/// Whether the preset has files on `volume`: its boot files, or the Alto
-/// programs parc-mirror.py's preset_files adds for NewOs.
-fn on_volume(p: &Preset, volume: &str) -> bool {
-    let alto_programs = matches!(p.id, "1132-lisp" | "1100-alto") && volume == "_CD8_";
-    alto_programs || p.files.iter().any(|f| f.file.strip_prefix('[').and_then(|f| f.split_once(']')).is_some_and(|(server, _)| server == volume))
+/// The volumes that paths are on.
+pub fn volumes(paths: &str) -> Vec<&str> {
+    let mut volumes: Vec<&str> = paths.split(", ").filter_map(|p| Some(p.strip_prefix('[')?.split_once(']')?.0)).collect();
+    volumes.sort_unstable();
+    volumes.dedup();
+    volumes
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use drongo::parc::Wanted;
 
     #[test]
-    fn one_command_fetches_all_of_a_machines_boot_files_as_archives() {
-        assert_eq!(
-            mirror_command(Model::Alto).unwrap(),
-            "python3 scripts/parc-mirror.py -o archives/alto --preset alto-netexec --preset alto-diagnostics --preset alto-mesa"
-        );
-        assert_eq!(mirror_volumes(Model::Alto), ["IO"]);
-        assert_eq!(mirror_volumes(Model::Dorado), ["IO", "_CD8_", "eris"]);
-        assert_eq!(mirror_volumes(Model::Dolphin), ["Cyan", "IO", "_CD8_"]);
-        assert_eq!(mirror_command(Model::Duke), None, "every file is from the user's own floppies");
-        for model in Model::ALL {
-            assert_eq!(mirror_command(model).is_none(), mirror_volumes(model).is_empty(), "{model:?}");
-        }
+    fn one_list_of_paths_fetches_all_of_a_machines_boot_files() {
+        let alto = boot_paths(Model::Alto).unwrap();
+        assert!(alto.starts_with("[IO]<Murray>DMT.boot, [IO]<Murray>NetExec.boot, ") && alto.matches("NetExec.boot").count() == 2, "{alto}: MesaNetExec too, none twice");
+        assert_eq!(volumes(&alto), ["IO"]);
+        assert_eq!(volumes(&boot_paths(Model::Dorado).unwrap()), ["IO", "_CD8_", "eris"]);
+        assert_eq!(volumes(&boot_paths(Model::Dolphin).unwrap()), ["Cyan", "IO", "_CD8_"]);
+        assert_eq!(boot_paths(Model::Duke), None, "every file is from the user's own floppies");
     }
 
     #[test]
-    fn cedar_is_fetched_with_its_fonts_into_a_folder_of_its_own() {
+    fn cedar_is_fetched_with_its_fonts_on_its_own() {
         let cedar = for_model(Model::Dorado).find(cedar_install).unwrap();
-        assert!(!mirror_command(Model::Dorado).unwrap().contains(cedar.id));
+        assert!(!boot_paths(Model::Dorado).unwrap().contains("Cedar6.1"));
         assert_eq!(
-            cedar_command(&cedar),
-            "python3 scripts/parc-mirror.py -o archives/1132-cedar61 --preset 1132-cedar61 --cedar-fonts cyan/cedar6.1 cyan/cedarchest6.1 cyan/cedarfonts"
+            cedar_paths(&cedar),
+            "[Cyan]<Cedar6.1>, [Cyan]<CedarChest6.1>, [Cyan]<CedarFonts>, [Cyan]<Fonts>, [Cyan]<PressFonts>, [IO]<Murray>NetExec.boot, [IO]<Murray>CedarNetExec.boot"
         );
-        assert_eq!(cedar_volumes(&cedar), ["Cyan", "IO"]);
     }
 
     #[test]
-    fn every_presets_archive_files_are_on_a_volume_the_instructions_name() {
-        for preset in Model::ALL.into_iter().flat_map(for_model) {
-            for file in &preset.files {
-                let Some((server, _)) = file.file.strip_prefix('[').and_then(|f| f.split_once(']')) else { continue };
-                assert!(VOLUMES.contains(&server), "{}: {}", preset.id, file.file);
+    fn drongo_reads_every_list_of_paths() {
+        for model in Model::ALL {
+            let cedar = for_model(model).filter(cedar_install).map(|p| cedar_paths(&p));
+            for paths in boot_paths(model).into_iter().chain(cedar) {
+                assert!(Wanted::parse(&paths).is_ok(), "{paths}");
             }
         }
     }

@@ -7,8 +7,8 @@
 //! (bitsavers bits/Xerox/Services/Standard_Etherboot_Files_*.zip), as
 //! `cargo test --test drongo_netboot -- --ignored --nocapture`.  The
 //! Dorado's boot button is tried the same way on the Alto NetExec, from
-//! the folder DUNNOCK_DORADO_BOOT_DIR names (`IO/Murray` of
-//! `crates/drongo/scripts/parc-mirror.py --plain-dir --preset 1132-alto`).
+//! the folder DUNNOCK_DORADO_BOOT_DIR names (the files of `[IO]<Murray>` in
+//! the PARC archive that the preset 1132-alto lists).
 
 use dunnock::config::{BootDevice, Config, NetInterface};
 use dunnock::machine::{self, Model};
