@@ -53,9 +53,10 @@ A serial port (`[serial] rs232`, `dce`) is one of:
 | `printer[:PAPER]` | a character printer; the job is printed once the guest has been quiet for five seconds |
 | `4045[:PAPER]` | a Xerox 4045 in Diablo 630 emulation |
 
-A 6085 guest may put its port into the bit-synchronous mode, as ViewPoint's
-RemoteCom does for a remote workstation. Over `listen` and `connect` each frame
-then has its length in two bytes in front, high byte first. To dial into Drongo,
+A 6085 or 8010 guest may put its port into the bit-synchronous mode, as
+ViewPoint's RemoteCom does for a remote workstation and a Mail Service for its
+mail gateway. Over `listen` and `connect` each frame then has its length in two
+bytes in front, high byte first. To dial into Drongo,
 give its Internetwork Routing Service a dedicated circuit that answers at
 `:PORT` and is part of a clusternet, and set the port to `connect:HOST:PORT`.
 

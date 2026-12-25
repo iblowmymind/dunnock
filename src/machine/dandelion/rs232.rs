@@ -20,10 +20,14 @@
 //! An automatic calling unit that answers every call drives the low status
 //! bits (see `acu`).  Data set ready follows the host link (a TCP client
 //! connected; files and printers always are).
+//!
+//! In the bit-synchronous mode (HDLC, as the Services Mail Gateway uses)
+//! frames cross the link instead of characters, as `framing` has them.
 
 use super::acu::{Acu, Event};
+use crate::host::serial::framing::Framer;
 use crate::host::serial::Link;
-use crate::machine::daybreak::chips::i8274::{I8274, TX_CHAR_NS};
+use crate::machine::daybreak::chips::i8274::{I8274, MAX_FRAME, TX_CHAR_NS};
 
 /// RS366 register bits (Domino SysDefs.asm).
 const SIO_LOOPBACK: u8 = 0x80;
@@ -33,6 +37,8 @@ const DATA_SET_READY: u8 = 0x40;
 pub struct Rs232Option {
     pub sio: I8274,
     pub link: Link,
+    /// Frames from the host, in the bit-synchronous mode.
+    frames: Framer,
     /// The RS366 register as last written.
     rs366: u8,
     acu: Acu,
@@ -42,7 +48,7 @@ pub struct Rs232Option {
 
 impl Rs232Option {
     pub fn new(link: Link) -> Rs232Option {
-        Rs232Option { sio: I8274::z80_sio(), link, rs366: 0, acu: Acu::Idle, next_ns: 0 }
+        Rs232Option { sio: I8274::z80_sio(), link, frames: Framer::default(), rs366: 0, acu: Acu::Idle, next_ns: 0 }
     }
 
     /// The SIO's registers in the 8274 model's port numbering.
@@ -115,6 +121,10 @@ impl Rs232Option {
         // Channel A's transmitter is not wired to the line.
         self.sio.a.output.clear();
         let out = std::mem::take(&mut self.sio.b.output);
+        if self.sio.synchronous(true) {
+            self.move_frames();
+            return;
+        }
         if self.rs366 & SIO_LOOPBACK != 0 {
             for b in out {
                 self.sio.receive(false, b);
@@ -125,6 +135,24 @@ impl Rs232Option {
         if self.sio.rx_pending(false) == 0 {
             if let Some(&b) = self.link.receive(1).first() {
                 self.sio.receive(false, b);
+            }
+        }
+    }
+
+    /// The frames sent and the next one received.
+    fn move_frames(&mut self) {
+        let sent = self.sio.take_frames(true);
+        if self.rs366 & SIO_LOOPBACK != 0 {
+            for frame in sent {
+                self.sio.receive_frame(false, &frame);
+            }
+            return;
+        }
+        self.sio.set_carrier(false, self.link.connected());
+        Framer::send(&mut self.link, &sent);
+        if self.sio.synchronous(false) && self.sio.wants_frame(false) {
+            if let Some(frame) = self.frames.receive(&mut self.link, MAX_FRAME) {
+                self.sio.receive_frame(false, &frame);
             }
         }
     }
@@ -168,6 +196,43 @@ mod tests {
         drop(o);
         assert_eq!(std::fs::read(&path).unwrap(), b"Hi");
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// The Services Mail Gateway runs HDLC on this port; its frames went
+    /// nowhere while only characters crossed the link.
+    #[test]
+    fn frames_cross_the_link_whole_in_the_bit_synchronous_mode() {
+        use std::io::{Read, Write};
+        let mut o = Rs232Option::new(Link::open("listen:0").unwrap());
+        let mut far = std::net::TcpStream::connect(("127.0.0.1", o.link.listening_port().unwrap())).unwrap();
+        for (port, v) in [(0x9a, 0x18), (0x9b, 0x18), (0x9a, 0x04), (0x9a, 0x20), (0x9b, 0x04), (0x9b, 0x20), (0x9a, 0x03), (0x9a, 0xc9), (0x9b, 0x05), (0x9b, 0xeb)] {
+            o.write(port, v);
+        }
+        far.write_all(&[0, 2, 0x03, 0x73]).unwrap();
+        let mut now = 0;
+        let mut step = |o: &mut Rs232Option| {
+            now += TX_CHAR_NS / 2;
+            o.poll(now, None);
+        };
+        o.write(0x99, 0x01);
+        o.write(0x9b, 0xc0);
+        step(&mut o);
+        o.write(0x99, 0x3f);
+        let mut got = Vec::new();
+        for _ in 0..5000 {
+            step(&mut o);
+            if o.read(0x9a, false) & 1 != 0 {
+                got.push(o.read(0x98, false));
+            }
+            if got.len() == 4 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+        assert_eq!(got.get(..2), Some(&[0x03, 0x73][..]), "then its check sequence");
+        let mut sent = [0; 4];
+        far.read_exact(&mut sent).unwrap();
+        assert_eq!(sent, [0, 2, 0x01, 0x3f]);
     }
 
     #[test]
