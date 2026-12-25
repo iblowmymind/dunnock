@@ -553,6 +553,14 @@ fn parse_dmk(path: &Path, d: &[u8]) -> io::Result<FloppyImage> {
             }
         }
     }
+    // DMK does not name the data rate. A track of a double-density floppy at
+    // 250 kb/s holds about 6250 bytes, at 500 kb/s 10416.
+    let tracks = || img.tracks.iter().flatten().flatten();
+    if tlen <= 7000 && tracks().any(|t| t.mode.is_mfm()) {
+        for t in img.tracks.iter_mut().flatten().flatten() {
+            t.mode = if t.mode.is_mfm() { Mode::Mfm250 } else { Mode::Fm250 };
+        }
+    }
     Ok(img)
 }
 
@@ -606,6 +614,21 @@ mod tests {
 #[cfg(test)]
 mod raw_tests {
     use super::*;
+
+    #[test]
+    fn a_dmk_track_says_its_data_rate_by_its_length() {
+        for (len, mode) in [(6400u16, Mode::Mfm250), (10560, Mode::Mfm500)] {
+            let mut d = vec![0; 16 + len as usize];
+            d[1] = 1;
+            d[2..4].copy_from_slice(&len.to_le_bytes());
+            d[4] = 0x10;
+            d[16..18].copy_from_slice(&0x8090u16.to_le_bytes());
+            d[16 + 0x90..][..5].copy_from_slice(&[0xfe, 0, 0, 1, 2]);
+            d[16 + 0x90 + 20..][..2].copy_from_slice(&[0xa1, 0xfb]);
+            let image = parse_dmk(Path::new("a.dmk"), &d).unwrap();
+            assert_eq!(image.track(0, 0).unwrap().mode, mode, "{len} bytes");
+        }
+    }
 
     #[test]
     fn raw_360k_round_trip() {

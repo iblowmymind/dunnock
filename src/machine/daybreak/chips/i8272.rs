@@ -136,13 +136,14 @@ fn gather(track: &Track, range: std::ops::RangeInclusive<u32>, deleted: bool, sk
 }
 
 /// The track at (c, h) as the controller sees it at the selected data rate:
-/// a high-density track (more than 6 KB of data, i.e. 15 x 512-byte
-/// sectors) reads only at 500 kb/s and a double-density one only at
-/// 250 kb/s; at the wrong rate no address mark is found.
+/// one recorded at 500 kb/s reads only at 500 kb/s, and any other only at
+/// 250 kb/s; at the wrong rate no address mark is found. More than 6 KB of
+/// data is a 500 kb/s track whatever its image says.
 fn rated(disk: &FloppyImage, c: usize, h: usize, high_rate: bool) -> Option<&Track> {
     let t = disk.track(c, h)?;
     let bytes: usize = t.sectors.iter().map(|s| s.data.len()).sum();
-    ((bytes > 6144) == high_rate).then_some(t)
+    let high = bytes > 6144 || matches!(t.mode, Mode::Mfm500 | Mode::Fm500);
+    (high == high_rate).then_some(t)
 }
 
 pub struct I8272 {
@@ -883,7 +884,12 @@ impl I8272 {
             });
         }
         let last = sectors.last().map_or([cyl, head, 0, self.pend_n], |s| [s.c, s.h, s.r, s.n]);
-        let mode = if mfm { Mode::Mfm250 } else { Mode::Fm250 };
+        let mode = match (mfm, self.high_rate) {
+            (true, true) => Mode::Mfm500,
+            (true, false) => Mode::Mfm250,
+            (false, true) => Mode::Fm500,
+            (false, false) => Mode::Fm250,
+        };
         if let Some(disk) = self.disk.as_mut() {
             disk.set_track(cyl as usize, head as usize, Track { mode, sectors });
         }
@@ -1084,6 +1090,27 @@ mod tests {
             cmd(&mut f, &read, Some(&mut dma));
             assert_eq!(results(&mut f)[..2], [0, 0]);
             assert_eq!(dma.mem, [0xf6; 512]);
+            let mode = if high_rate { Mode::Mfm500 } else { Mode::Mfm250 };
+            assert_eq!(f.disk.as_ref().unwrap().track(0, 0).unwrap().mode, mode, "the image keeps the data rate");
+        }
+    }
+
+    /// ViewPoint writes a 1.2 MB floppy's track 0 in single density, 26 x 128
+    /// bytes, and gives the floppy up when it cannot read that back.
+    #[test]
+    fn a_single_density_track_is_read_back_at_the_rate_it_was_formatted_at() {
+        for high_rate in [false, true] {
+            let mut f = I8272::new();
+            f.high_rate = high_rate;
+            f.set_disk(Some(FloppyImage::unformatted(Path::new("/nonexistent/new.imd"), 80, 2)));
+            let ids: Vec<u8> = (1..=16).flat_map(|r| [0, 0, r, 0]).collect();
+            cmd(&mut f, &[0x0d, 0, 0, 16, 0x19, 0xf6], Some(&mut Dma { count: ids.len(), mem: ids }));
+            results(&mut f);
+            cmd(&mut f, &[0x0a, 0], None);
+            assert_eq!(results(&mut f)[..2], [0, 0]);
+            f.high_rate = !high_rate;
+            cmd(&mut f, &[0x0a, 0], None);
+            assert_eq!(results(&mut f)[..2], [0x40, 0x01], "missing address mark");
         }
     }
 
