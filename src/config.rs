@@ -880,9 +880,15 @@ impl Config {
         }
     }
 
-    /// The time-of-day clock's power-up value, in Xerox time.
+    /// The time-of-day clock's power-up value, in Xerox time.  It is GMT:
+    /// the software adds its own time zone to it.
     pub fn tod_seconds(&self) -> Option<u32> {
-        Some((self.tod_start_unix() + XEROX_EPOCH_OFFSET).clamp(0, u32::MAX as i64) as u32)
+        Some(self.tod_seconds_in_zone(host_utc_offset()))
+    }
+
+    /// `tod_seconds` for a host `east` seconds ahead of GMT.
+    fn tod_seconds_in_zone(&self, east: i64) -> u32 {
+        (self.tod_start_unix() - east + XEROX_EPOCH_OFFSET).clamp(0, u32::MAX as i64) as u32
     }
 
     pub fn host_mac(&self) -> [u8; 6] {
@@ -1083,6 +1089,17 @@ mod tests {
         assert_eq!(DateTime::parse("1955-11-05"), Some(DateTime::new(1955, 11, 5, 0, 0, 0)));
         assert_eq!(DateTime::parse("1985-10-26 01:21"), Some(DateTime::new(1985, 10, 26, 1, 21, 0)));
         assert_eq!(DateTime::parse("1985-02-30"), None);
+    }
+
+    #[test]
+    fn a_machine_that_adds_the_hosts_zone_to_its_clock_shows_the_time_that_was_set() {
+        let set = DateTime::new(1998, 12, 26, 9, 41, 0);
+        let c = Config { tod_mode: TodMode::Fixed, tod_date_time: set, ..Config::default() };
+        for hours in [3, 0, -8] {
+            let east = hours * 3600;
+            let gmt = c.tod_seconds_in_zone(east) as i64 - XEROX_EPOCH_OFFSET;
+            assert_eq!(DateTime::from_unix(gmt + east), set, "GMT{hours:+}");
+        }
     }
 
     #[test]
