@@ -91,6 +91,11 @@ Dunnock offers some new and exciting features:
 
 ## Changelog 
 
+**v1.3.1 (12/27/2026)**
+- Update Drongo to 1.1.1
+- Open and print Star 5 documents, ViewCards and books from Drongo's web client
+- Add clock offsets for individual workstations to Drongo
+
 **v1.3.0 (12/26/2026)**
 - Add Xerox 860 word processor, with printer and Ethernet
 - Add new blank floppies under Storage
