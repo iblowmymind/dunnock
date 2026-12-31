@@ -70,7 +70,7 @@ pub(super) const CATEGORIES: &[Category] = &[
         setup: "Select 4 MW, Large format and a blank Alto/Pilot T-300 (or T-80). Set Ethernet to Local network \
                 services. Set Alternate boot to NetExec and Partition key to None.\n\
                 At BCPL Net Executive enter NewOs.boot. Answer Y to install, Y to the long dialog and Y to \
-                ERASE. Enter Dunnock as host and Alto as directory. Answer Y to both disks, Y to 406 cylinders \
+                ERASE. Enter ←CD8← (← in place of _) as host and alto as directory. Answer Y to both disks, Y to 406 cylinders \
                 and Y to 14 sectors, then OK. Answer N to the three questions about error logging and memory \
                 errors, press Return for your name and the disk name, and answer N for password. After NewOs \
                 finishes, set Alternate boot back to Normal so the Dorado boots from disk. (If a fresh partition \
@@ -78,7 +78,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 it.)\n\
                 At the Alto Executive prepare the swap file as in NewUserDisk.cm:\n\
                 delete DMT.boot\n\
-                FTP Dunnock Dir/c Alto Ret/c InstallSwat.run Sys.Errors CreateFile.run\n\
+                FTP ←CD8← Dir/c alto Ret/c InstallSwat.run Sys.Errors CreateFile.run\n\
                 InstallSwat\n\
                 delete InstallSwat.run\n\
                 CreateFile.run LISP.VIRTUALMEM 15002D (use 20000D for Lyric / large sysouts)\n\

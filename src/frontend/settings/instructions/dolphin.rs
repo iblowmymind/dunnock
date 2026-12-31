@@ -29,7 +29,7 @@ pub(super) const CATEGORIES: &[Category] = &[
                 Create Physical Volume on RD0. Decline the old bad page table, name it Pilot, request 3 volumes, \
                 decline Alto and diagnostic space. Create Othello 3000 debugger, Tajo 26000 normal and CoPilot \
                 16021 debugger. Confirm only on a blank pack.\n\
-                Open Dunnock. Prefix each file with <portola>Klamath>. Fetch TajoD0.boot to Tajo and \
+                Open ←CD8← (← in place of _). Prefix each file with <portola>Klamath>. Fetch TajoD0.boot to Tajo and \
                 CoPilotD0.boot to CoPilot. Use Germ with D0.germ on both, Initial with InitialPilotD0.eb on RD0 \
                 and Pilot with PilotD0.eb on both. For physical volume prompts use Y for Tajo and N for CoPilot.\n\
                 Set P to Tajo and confirm all four prompts. Boot CoPilot with empty switches. After Tajo \
@@ -93,13 +93,13 @@ pub(super) const CATEGORIES: &[Category] = &[
                 for Dolphin, from the Mesa6-14.bfs of the Alto OS card, and choose it. Set Ethernet to Local \
                 network services and Alternate boot to Alto Ethernet.\n\
                 At BCPL Net Executive enter NewOs.boot. Answer Y to install, Y to the long dialog and Y to \
-                ERASE. Enter Dunnock as host and Alto as directory. Answer N to both disks, Y to 406 cylinders \
+                ERASE. Enter ←CD8← (← in place of _) as host and alto as directory. Answer N to both disks, Y to 406 cylinders \
                 and Y to 14 sectors, then OK. Answer N to the three questions about error logging and memory \
                 errors, press Return for your name and the disk name, and answer N for password. Then set \
                 Alternate boot to Normal.\n\
                 At the Alto Executive prepare the swap file:\n\
                 delete DMT.boot\n\
-                FTP Dunnock Dir/c Alto Ret/c InstallSwat.run Sys.Errors CreateFile.run\n\
+                FTP ←CD8← Dir/c Alto Ret/c InstallSwat.run Sys.Errors CreateFile.run\n\
                 InstallSwat\n\
                 delete InstallSwat.run\n\
                 CreateFile.run LISP.VIRTUALMEM 8000D\n\
