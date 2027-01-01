@@ -17,12 +17,17 @@ use crate::frontend::console;
 use crate::library::{Library, Profile};
 use crate::machine::altoconv::AltoDisk;
 use crate::machine::{self, Model};
+use drongo_manager::ui::about::{About, Product};
 use eframe::egui;
 use super::file_dialog::FileDialog;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+const ICON: &[u8] = include_bytes!("../../packaging/icon-256.png");
+
+const ABOUT: Product = Product { title: "About Dunnock", version: concat!("Dunnock ", env!("CARGO_PKG_VERSION")), logo: ICON };
 
 /// How the window starts.
 #[derive(Default)]
@@ -43,7 +48,7 @@ pub fn run(launch: Launch) {
     #[cfg(target_os = "macos")]
     let viewport = viewport.with_icon(egui::IconData::default());
     #[cfg(not(target_os = "macos"))]
-    let viewport = viewport.with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../../packaging/icon-256.png")).unwrap_or_default());
+    let viewport = viewport.with_icon(eframe::icon_data::from_png_bytes(ICON).unwrap_or_default());
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     if let Err(e) = run_app(options, launch) {
         crate::host::terminal::tell(&format!("dunnock: cannot open a window ({e}); use --headless"));
@@ -110,7 +115,7 @@ struct App {
     managers: Vec<super::manager_window::ManagerWindow>,
     new_machine: Option<NewMachine>,
     ask: Option<Ask>,
-    about_open: bool,
+    about: About,
     message: Option<(String, Instant)>,
     /// The machine whose window last had the focus (for the console and
     /// the macOS menu).
@@ -166,7 +171,7 @@ impl App {
             managers: Vec::new(),
             new_machine: None,
             ask: None,
-            about_open: false,
+            about: About::default(),
             message: None,
             active: None,
             dialog: FileDialog::new(),
@@ -438,7 +443,7 @@ impl App {
             }
             Request::NewMachine => self.new_machine_dialog(),
             Request::PowerOff => self.power_off(id),
-            Request::About => self.about_open = true,
+            Request::About => self.about.open(),
             Request::Quit => self.quit(ctx),
         }
     }
@@ -519,7 +524,7 @@ impl App {
             (MenuAction::NewMachine, _) => self.new_machine_dialog(),
             (MenuAction::Import, _) => self.tool(ctx, Tool::Import),
             (MenuAction::ShowManager, _) => self.request(ctx, "", Request::ShowManager),
-            (MenuAction::About, _) => self.about_open = true,
+            (MenuAction::About, _) => self.about.open(),
             (MenuAction::ConvertAltoPack(disk), target) => {
                 let from = target.map(|i| self.sessions[i].id.clone());
                 self.convert_pack(disk, from);
@@ -756,7 +761,7 @@ impl App {
                 self.dialog = FileDialog::new().title("Import Configuration");
                 self.dialog.pick_file();
             }
-            Tool::About => self.about_open = true,
+            Tool::About => self.about.open(),
             Tool::Move(from, to) => {
                 if self.library.profiles.iter().all(|p| !self.is_external(p)) {
                     self.library.reorder(from, to);
@@ -987,15 +992,7 @@ impl App {
                 Some(Ask::Remove(_) | Ask::Quit | Ask::PowerOffUnsaved(..) | Ask::QuitUnsaved(_)) | None => {}
             }
         }
-        if self.about_open {
-            let mut open = self.about_open;
-            widgets::dialog("About Dunnock", &mut open).show(ctx, |ui| {
-                ui.heading("Dunnock");
-                widgets::quiet(ui, format!("Version {}", env!("CARGO_PKG_VERSION")));
-                ui.label("Xerox computer multisystem emulator");
-            });
-            self.about_open = open;
-        }
+        self.about.show(ctx, &ABOUT);
     }
 }
 
@@ -1308,7 +1305,24 @@ fn start_audio(beeps: Arc<Mutex<Vec<Arc<AtomicU32>>>>) -> Option<cpal::Stream> {
 
 #[cfg(test)]
 mod tests {
-    use super::reorder_drop_index;
+    use super::{reorder_drop_index, About, ABOUT};
+    use eframe::egui;
+
+    #[test]
+    fn about_shows_dunnocks_logo_centered_above_its_version() {
+        let ctx = egui::Context::default();
+        let mut about = About::default();
+        about.open();
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(Default::default(), |ui| about.show(ui.ctx(), &ABOUT));
+            out.textures_delta.clear();
+            shapes = out.shapes;
+        }
+        let logo = shapes.iter().find(|s| s.shape.texture_id() != egui::TextureId::default()).unwrap().shape.visual_bounding_rect();
+        let version = shapes.iter().find(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == ABOUT.version)).unwrap().shape.visual_bounding_rect();
+        assert!(logo.bottom() < version.top() && (logo.center().x - version.center().x).abs() < 2., "{logo:?} {version:?}");
+    }
 
     #[test]
     fn reorder_drop_positions() {
