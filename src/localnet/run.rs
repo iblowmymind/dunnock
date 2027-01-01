@@ -597,12 +597,7 @@ mod tests {
                     }
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                let rows: Vec<(String, String)> = {
-                    let c = srv.prefix.config.lock();
-                    let mut q = c.prepare("SELECT source, message FROM log").unwrap();
-                    q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().flatten().collect()
-                };
-                panic!("{label}: timed out waiting for Pup type {want:o}; seen={seen:?}; log={rows:?}");
+                panic!("{label}: timed out waiting for Pup type {want:o}; seen={seen:?}; log={:?}", logged(&srv));
             };
             let gw = ask(0o200, 1, 2, &[], 0o201);
             assert_eq!(gw.dst.net, 5, "{label}: gateway fills dst.net");
@@ -619,69 +614,51 @@ mod tests {
         }
     }
 
-    /// Run `alto` until the server has sent it a whole boot file, or for ten
-    /// seconds, and say how many it sent.  The Alto never runs ahead of the
-    /// clock: the server's Breath of Life comes by the clock, and has to
-    /// find the boot keys still held.
-    fn run_until_sent(alto: &mut crate::machine::alto::system::Alto, srv: &Server) -> u64 {
+    /// The server's log so far: who says it, and what.
+    fn logged(srv: &Server) -> Vec<(String, String)> {
+        let c = srv.prefix.config.lock();
+        let mut q = c.prepare("SELECT source, message FROM log").unwrap();
+        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().flatten().collect()
+    }
+
+    /// Run an Alto of `cfg` until the server's log says that it was sent a
+    /// boot file, for at most ten seconds.  The log is what to wait for: its
+    /// line is written after the request is counted.  The Alto never runs
+    /// ahead of the clock: the server's Breath of Life comes by the clock,
+    /// and has to find the boot keys still held.
+    fn etherboot(label: &str, mut cfg: Config, srv: &Server) {
         use crate::machine::Machine;
+        use std::sync::atomic::Ordering::Relaxed;
         const STEP: Duration = Duration::from_millis(5);
+        cfg.options.insert("alto.boot_keys".into(), "BS '".into());
+        let mut alto = crate::machine::alto::system::Alto::new(&cfg).expect("Alto ROMs loaded");
+        let told = || logged(srv).iter().any(|(source, message)| source == "Boot Service" && message.contains(" sent to "));
         let start = std::time::Instant::now();
-        while start.elapsed() < Duration::from_secs(10) {
-            if srv.boot.stats.requests.newest().iter().any(|r| r.outcome == drongo::boot_service::requests::Outcome::Sent) {
-                return srv.boot.stats.boot_sent.load(std::sync::atomic::Ordering::Relaxed);
-            }
+        while !told() {
+            let stats = &srv.boot.stats;
+            let (asked, sent) = (stats.boot_requested.load(Relaxed), stats.boot_sent.load(Relaxed));
+            assert!(start.elapsed() < Duration::from_secs(10), "{label}: requested={asked} sent={sent} log={:?}", logged(srv));
             if u128::from(alto.now_ns()) < start.elapsed().as_nanos() {
                 alto.run_for_deferred(STEP.as_nanos() as u64);
             } else {
                 std::thread::sleep(STEP);
             }
         }
-        0
+        assert!(srv.boot.stats.boot_requested.load(Relaxed) >= 1 && srv.boot.stats.boot_sent.load(Relaxed) >= 1, "{label}: sent, but not counted");
     }
 
     #[test]
     fn real_alto_rom_etherboots_from_local_and_nethub() {
-        // Local mode
-        {
-            let (prefix, srv) = setup_pup_server("alto-local");
-            let mut cfg = Config { model: Model::Alto, net_interface: NetInterface::Local, ..Config::default() };
-            cfg.options.insert("localnet.prefix".into(), prefix.display().to_string());
-            cfg.options.insert("alto.boot_keys".into(), "BS '".into());
-            let mut alto = crate::machine::alto::system::Alto::new(&cfg).expect("Alto ROMs loaded");
-            let sent = run_until_sent(&mut alto, &srv);
-            let asked = srv.boot.stats.boot_requested.load(std::sync::atomic::Ordering::Relaxed);
-            let rows: Vec<(String, String)> = {
-                let c = srv.prefix.config.lock();
-                let mut q = c.prepare("SELECT source, message FROM log").unwrap();
-                q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().flatten().collect()
-            };
-            assert!(asked >= 1 && sent >= 1, "local Alto EtherBoot failed: requested={asked} sent={sent} log={rows:?}");
-            assert!(rows.iter().any(|(src, msg)| src == "Boot Service" && msg.contains(" sent to ")), "{rows:?}");
-        }
-        // NetHub mode (0xBEEF over TCP NetHub)
-        {
-            let (_prefix, srv) = setup_pup_server("alto-nethub");
-            let (host, port) = parse_nethub_addr(&srv);
-            let mut cfg = Config {
-                model: Model::Alto,
-                net_interface: NetInterface::NetHub,
-                nethub_host: host,
-                nethub_port: port,
-                ..Config::default()
-            };
-            cfg.options.insert("alto.boot_keys".into(), "BS '".into());
-            let mut alto = crate::machine::alto::system::Alto::new(&cfg).expect("Alto ROMs loaded");
-            let sent = run_until_sent(&mut alto, &srv);
-            let asked = srv.boot.stats.boot_requested.load(std::sync::atomic::Ordering::Relaxed);
-            let rows: Vec<(String, String)> = {
-                let c = srv.prefix.config.lock();
-                let mut q = c.prepare("SELECT source, message FROM log").unwrap();
-                q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().flatten().collect()
-            };
-            assert!(asked >= 1 && sent >= 1, "NetHub Alto EtherBoot failed: requested={asked} sent={sent} log={rows:?}");
-            assert!(rows.iter().any(|(src, msg)| src == "Boot Service" && msg.contains(" sent to ")), "{rows:?}");
-        }
+        let (prefix, srv) = setup_pup_server("alto-local");
+        let mut local = Config { model: Model::Alto, net_interface: NetInterface::Local, ..Config::default() };
+        local.options.insert("localnet.prefix".into(), prefix.display().to_string());
+        etherboot("local", local, &srv);
+
+        // 0xBEEF over a TCP NetHub.
+        let (_prefix, srv) = setup_pup_server("alto-nethub");
+        let (nethub_host, nethub_port) = parse_nethub_addr(&srv);
+        let hub = Config { model: Model::Alto, net_interface: NetInterface::NetHub, nethub_host, nethub_port, ..Config::default() };
+        etherboot("nethub", hub, &srv);
     }
 
     #[test]
