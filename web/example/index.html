@@ -2,32 +2,30 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
-<title>A Xerox 6085 in a web page</title>
+<title>Xerox 6085</title>
 <script type="module" src="../dunnock.js"></script>
 
-<h1>A Xerox 6085 in a web page</h1>
+<h1>Xerox 6085</h1>
 
-<!-- This line is all a page needs. -->
 <dunnock-machine id="machine" src="6085/6085.cfg"></dunnock-machine>
 
-<!-- The rest is this page's own, made with the machine's methods and events. -->
-<p>State: <output id="state">off</output>. Speed: <output id="speed">-</output>. Mouse: <output id="mouse">free</output>.</p>
+<p><output id="state">Off</output> <output id="speed"></output></p>
 <p id="message" role="alert"></p>
 
 <fieldset>
-  <legend>Start</legend>
-  <label>Start from a disk of your own (6085.rd): <input id="disk" type="file"></label>
-  <button id="stop">Power off</button>
+  <legend>Machine</legend>
+  <label>Hard Disk: <input id="disk" type="file"></label>
+  <button id="stop">Power Off</button>
   <button id="reset">Reset</button>
   <button id="pause">Pause</button>
-  <button id="keep">Save the disk</button>
+  <button id="keep">Save Hard Disk</button>
 </fieldset>
 
 <fieldset>
   <legend>Floppy</legend>
   <label>Insert: <input id="floppy" type="file"></label>
   <button id="eject">Eject</button>
-  <button id="saveFloppy">Save the floppy</button>
+  <button id="saveFloppy">Save Floppy</button>
 </fieldset>
 
 <fieldset>
@@ -46,23 +44,22 @@
   <legend>Options</legend>
   <label>Speed:
     <select id="limit">
-      <option value="100%">as the real machine</option>
-      <option value="200%">twice</option>
-      <option value="unlimited">as fast as it goes</option>
+      <option value="100%">100%</option>
+      <option value="200%">200%</option>
+      <option value="unlimited">Unlimited</option>
     </select>
   </label>
   <label>Volume: <input id="volume" type="range" min="0" max="1" step="0.1" value="1"></label>
-  <button id="capture">Capture the mouse</button>
-  <button id="fullscreen">Full screen</button>
+  <button id="capture">Capture Mouse</button>
+  <button id="fullscreen">Full Screen</button>
 </fieldset>
 
-<p>Printed: <span id="prints"></span></p>
+<p id="prints"></p>
 
 <script type="module">
   const $ = (id) => document.getElementById(id);
   const machine = $("machine");
 
-  // Each button does one thing; what fails is shown.
   const attempt = async (action) => {
     $("message").textContent = "";
     try {
@@ -79,11 +76,11 @@
   };
 
   machine.addEventListener("statechange", ({ detail }) => {
-    $("state").textContent = detail.state;
-    $("pause").textContent = detail.state === "paused" ? "Go on" : "Pause";
+    $("state").textContent = detail.state[0].toUpperCase() + detail.state.slice(1);
+    $("pause").textContent = detail.state === "paused" ? "Resume" : "Pause";
+    if (detail.state !== "running") $("speed").textContent = "";
   });
   machine.addEventListener("speed", ({ detail }) => ($("speed").textContent = `${Math.round(detail.speed * 100)}%`));
-  machine.addEventListener("capturechange", ({ detail }) => ($("mouse").textContent = detail.captured ? "captured, Esc releases it" : "free"));
   machine.addEventListener("halted", ({ detail }) => ($("message").textContent = detail.message));
   machine.addEventListener("print", ({ detail }) => {
     const link = Object.assign(document.createElement("a"), { href: URL.createObjectURL(detail.pdf), textContent: detail.name, target: "_blank" });
@@ -103,7 +100,7 @@
   });
   on("saveFloppy", "click", async () => {
     const floppy = await machine.floppy();
-    if (!floppy) throw new Error("There is no floppy in the drive");
+    if (!floppy) throw new Error("No floppy");
     save(floppy);
   });
 

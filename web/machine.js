@@ -120,7 +120,7 @@ export async function load(url, given, files, emulator, progress) {
       .filter((path) => !files.has(path))
       .map(async (path) => {
         const top = inFolder(folder);
-        if (!path.startsWith(top)) throw new Error(`${path} is not in the machine's folder: a web page can't reach it`);
+        if (!path.startsWith(top)) throw new Error(`${path} is not in the machine's folder`);
         const name = path.slice(top.length);
         if (zipped) throw new Error(`${name}, which the configuration names, is not in ${url}`);
         const at = new URL(name.split("/").map(encodeURIComponent).join("/"), url);

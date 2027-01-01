@@ -95,7 +95,7 @@ pub extern "C" fn files(len: usize) -> usize {
 pub extern "C" fn warnings(len: usize) -> usize {
     let (cfg, mut warnings) = Config::load(Path::new(&text(len)));
     if cfg.net_interface != NetInterface::None {
-        warnings.push("A web page has no network: the machine finds only a time server on its Ethernet".into());
+        warnings.push("A web page has no network, only a time server".into());
     }
     give(warnings.join("\n"))
 }
