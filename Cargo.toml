@@ -2,6 +2,7 @@
 # Drongo (the network services) is a submodule with its own lints, tests
 # and lock files; Dunnock builds it as a dependency only. Never add
 # `members = ["."]`: it takes in every folder here, those excluded too.
+members = ["web"]
 exclude = ["crates/drongo"]
 
 [workspace.package]
@@ -39,10 +40,16 @@ arboard = { version = "3.6", optional = true, default-features = false, features
 vt100 = { version = "0.18", optional = true }
 unicode-width = { version = "0.2", optional = true }
 cpal = { version = "0.18", optional = true }
-drongo = { path = "crates/drongo" }
 # The Drongo Manager, bundled: Settings opens it on Dunnock's own servers.
 drongo-manager = { path = "crates/drongo/manager", optional = true }
 miniz_oxide = "0.8"
+# Drongo's packets, Time Protocol and calendar.
+xerox-wire = { path = "crates/drongo/wire" }
+
+# What a browser has none of: the sockets, threads and database of Drongo's
+# servers, and the pcap library.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+drongo = { path = "crates/drongo" }
 libloading = "0.8"
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
@@ -106,6 +113,12 @@ opt-level = 3
 debug = 1
 lto = "thin"
 codegen-units = 1
+
+# The browser's module (scripts/package-web.sh): a page downloads it.
+[profile.web]
+inherits = "release"
+debug = 0
+strip = true
 
 [profile.dev]
 opt-level = 1

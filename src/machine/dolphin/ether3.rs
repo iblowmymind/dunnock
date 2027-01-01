@@ -30,7 +30,6 @@
 
 use super::Controller;
 use std::collections::VecDeque;
-use std::path::PathBuf;
 
 /// Word time on a 2.94 Mb/s Experimental Ethernet.
 const WORD_NS: u64 = 5_440;
@@ -512,6 +511,7 @@ impl Ether3Node for Quiet {
 /// Drongo's Pup services on the wire: FTP, Leaf, LookupFile, Grapevine,
 /// name, time, gateway, and its 3 Mb boot server (microcode, EFTP boot
 /// files, BootDirectory, Breath of Life).
+#[cfg(test)]
 impl Ether3Node for drongo::Pup3 {
     fn receive(&mut self, frame: &[u16], now_ns: u64) {
         if std::env::var_os("D0ETHERLOG").is_some() {
@@ -539,15 +539,18 @@ impl Ether3Node for drongo::Pup3 {
 /// A Pup boot server alone on a wire, serving the boot files in `dir`
 /// (`<octal>.eb`, `<octal>.boot`, BootDirectory, BreathOfLife), for the
 /// machines' test harnesses.
-pub fn boot_server(dir: PathBuf) -> drongo::Pup3 {
+#[cfg(test)]
+pub fn boot_server(dir: std::path::PathBuf) -> drongo::Pup3 {
     let services = drongo::services::Services { pup_boot: true, boot_dir: Some(dir), ..Default::default() };
     drongo::Pup3::new(1, services, -(PERIOD_SHIFT_SECS as i64))
 }
 
 /// The Pup packet type on the 3 Mb Ethernet.
+#[cfg(test)]
 const PUP: u16 = 0o1000;
 
 /// The 14610 days (40 years, ten leap days) from 1986 to 2026: the
 /// emulated network's clock runs this far behind the host's, keeping the
 /// month, day and time of day.
+#[cfg(test)]
 const PERIOD_SHIFT_SECS: u64 = 14_610 * 86_400;

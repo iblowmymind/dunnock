@@ -64,6 +64,10 @@ You can grab a prebuilt release from the [Releases](https://github.com/iblowmymi
 Ensure you have a reasonably up-to-date [Rust toolchain](https://rust-lang.org/tools/install/) installed
 and run `cargo build --release`, or see the packaging scripts under `scripts/`.
 
+### In a web page
+
+`scripts/package-web.sh` builds Dunnock for web pages, where a machine you prepared starts from a play button. See [Dunnock in a web page](docs/web.md).
+
 ## Usage
 
 ### Running software

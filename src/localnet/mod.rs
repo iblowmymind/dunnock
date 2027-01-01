@@ -9,9 +9,12 @@
 //! ([`startup`]).  [`presets`] is the catalogue of boot files and PARC
 //! volumes each machine's instructions name.
 
+#[cfg(not(target_family = "wasm"))]
 pub use drongo::{services, store, BootFile};
 
+#[cfg(not(target_family = "wasm"))]
 pub mod presets;
+#[cfg(not(target_family = "wasm"))]
 pub mod run;
 pub mod startup;
 

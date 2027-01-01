@@ -4,7 +4,13 @@ pub mod floppy;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+#[cfg(not(target_family = "wasm"))]
 pub use drongo::fs::write_atomic;
+/// A web page's files are in memory: no crash leaves one half written.
+#[cfg(target_family = "wasm")]
+pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    std::fs::write(path, bytes)
+}
 
 /// When unsaved writes are next written back to their file: every so
 /// often while there are any, and, once a write-back has failed (a full

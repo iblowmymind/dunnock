@@ -15,7 +15,28 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 pub mod ether3;
+#[cfg(not(target_family = "wasm"))]
 pub mod pcap;
+/// A browser has no adapters to open.
+#[cfg(target_family = "wasm")]
+pub mod pcap {
+    pub struct PcapLink(std::convert::Infallible);
+
+    impl PcapLink {
+        pub fn open(_device: &str, _local: [u8; 6]) -> Result<PcapLink, String> {
+            Err("a web page has no Ethernet adapters".into())
+        }
+    }
+
+    impl super::PacketLink for PcapLink {
+        fn send(&mut self, _frame: &[u8]) {
+            match self.0 {}
+        }
+        fn poll(&mut self) -> Option<Vec<u8>> {
+            match self.0 {}
+        }
+    }
+}
 
 pub trait PacketLink: Send {
     /// Send one Ethernet frame (destination address first, no preamble or FCS).
@@ -165,13 +186,68 @@ pub fn open_link(spec: &str, local: [u8; 6]) -> Box<dyn PacketLink> {
     Box::new(NullLink)
 }
 
+/// The machine's Ethernet: none, or, whatever network its configuration
+/// names, the one a web page has.
+#[cfg(target_family = "wasm")]
+pub fn link_for(cfg: &crate::config::Config, _local: [u8; 6]) -> Box<dyn PacketLink> {
+    match cfg.net_interface {
+        crate::config::NetInterface::None => Box::new(NullLink),
+        crate::config::NetInterface::NetHub | crate::config::NetInterface::Local | crate::config::NetInterface::Pcap => Box::new(timekeeper::Timekeeper::new(cfg)),
+    }
+}
+
 /// The machine's Ethernet as its configuration sets it: none, a NetHub,
 /// a host adapter, or the local network services: the network of the
 /// Drongo server on the machine's prefix.
+#[cfg(not(target_family = "wasm"))]
 pub fn link_for(cfg: &crate::config::Config, local: [u8; 6]) -> Box<dyn PacketLink> {
     match cfg.net_interface {
         crate::config::NetInterface::Local => Box::new(crate::localnet::run::Link::new(cfg, local)),
         _ => open_link(&cfg.network_spec(), local),
+    }
+}
+
+/// The Ethernet of a machine in a web page, which no packet can leave: a
+/// time server is alone on it, telling the machine's own clock. Star,
+/// ViewPoint and their kin do not start until one has told them the time.
+#[cfg(any(target_family = "wasm", test))]
+mod timekeeper {
+    use super::PacketLink;
+    use xerox_wire::{idp::Here, time_protocol, SERVER_MAC};
+    use std::collections::VecDeque;
+    use std::time::Instant;
+
+    const XNS: [u8; 2] = [0x06, 0x00];
+
+    pub struct Timekeeper {
+        /// What the machine's clock showed when it was powered on, and when
+        /// that was.
+        start: (u32, Instant),
+        answers: VecDeque<Vec<u8>>,
+    }
+
+    impl Timekeeper {
+        pub fn new(cfg: &crate::config::Config) -> Timekeeper {
+            Timekeeper { start: (cfg.tod_seconds().unwrap_or_default(), Instant::now()), answers: VecDeque::new() }
+        }
+    }
+
+    impl PacketLink for Timekeeper {
+        fn send(&mut self, frame: &[u8]) {
+            let Some((header, packet)) = frame.split_at_checked(14) else { return };
+            if header[12..] != XNS {
+                return;
+            }
+            let (clock, since) = self.start;
+            let now = clock.wrapping_add(since.elapsed().as_secs() as u32);
+            if let Some(answer) = time_protocol::answer(packet, Here::default(), now, None) {
+                self.answers.push_back([&header[6..12], &SERVER_MAC, &XNS, &answer].concat());
+            }
+        }
+
+        fn poll(&mut self) -> Option<Vec<u8>> {
+            self.answers.pop_front()
+        }
     }
 }
 
@@ -209,6 +285,26 @@ impl Crc32 {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn a_machine_in_a_web_page_is_told_its_own_clocks_time() {
+        use xerox_wire::idp::{self, Addr};
+        let mut cfg = crate::config::Config::default();
+        cfg.set("time", "mode", "fixed").unwrap();
+        cfg.set("time", "date_time", "1988-06-01 12:00:00").unwrap();
+        let clock = cfg.tod_seconds().unwrap();
+        let mut link = timekeeper::Timekeeper::new(&cfg);
+        let machine = [0, 0, 0xaa, 1, 2, 3];
+        let to = Addr { net: [0; 4], host: [0xff; 6], socket: xerox_wire::time_protocol::SOCKET };
+        let from = Addr { net: [0; 4], host: machine, socket: 3000 };
+        let request = idp::build(idp::PEX, to, from, &[0, 0, 0, 7, 0, 1, 0, 2, 0, 1]);
+        link.send(&[&[0xff; 6], &machine[..], &[6, 0], &request].concat());
+        let answer = link.poll().expect("an answer");
+        assert_eq!(answer[..6], machine);
+        let told = answer.windows(4).any(|w| u32::from_be_bytes(w.try_into().unwrap()).abs_diff(clock) < 5);
+        assert!(told, "{answer:x?}");
+        assert!(link.poll().is_none());
+    }
 
     fn poll_until(link: &mut NethubLink) -> Vec<u8> {
         for _ in 0..1000 {

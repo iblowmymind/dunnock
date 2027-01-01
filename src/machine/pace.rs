@@ -13,7 +13,7 @@ const CATCH_UP: Duration = Duration::from_millis(100);
 
 /// What the runner does next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Turn {
+pub enum Turn {
     /// The machine is ahead: sleep this long.
     Wait(Duration),
     /// Run this much emulated time.
@@ -22,7 +22,7 @@ pub(super) enum Turn {
 
 /// The turn at `now` under `limit`. `paid` is the host time the machine has
 /// run up to; what does not fit in one slice stays owing for the next turn.
-pub(super) fn turn(limit: SpeedLimit, paid: &mut Instant, now: Instant) -> Turn {
+pub fn turn(limit: SpeedLimit, paid: &mut Instant, now: Instant) -> Turn {
     let Some(factor) = limit.factor() else { return Turn::Run(SLICE) };
     let due = now.duration_since(*paid).min(CATCH_UP);
     if due < TICK {

@@ -21,7 +21,7 @@
 
 mod speed;
 
-pub use drongo::time::{host_utc_offset, ClockOffset, DateTime};
+pub use xerox_wire::time::{host_utc_offset, ClockOffset, DateTime};
 pub use speed::SpeedLimit;
 use crate::machine::daybreak::sysconfig::SysConfig;
 use crate::machine::{FloppyDrive, Model};
@@ -781,6 +781,18 @@ impl Config {
         [&mut self.hard_disk, &mut self.floppy, &mut self.floppy2, &mut self.eeprom, &mut self.boot_rom].into_iter().chain(self.trident_disks.iter_mut()).flatten()
     }
 
+    /// Every file the configuration names: disks, floppies and ROM images.
+    pub fn files(&self) -> Vec<PathBuf> {
+        let files = std::cell::RefCell::new(self.clone().paths_mut().map(std::mem::take).collect::<Vec<_>>());
+        for (key, value) in self.options.iter().filter(|(key, _)| !key.ends_with(".boot_dir")) {
+            let _ = map_option_paths(key, value, |p| {
+                files.borrow_mut().push(p.to_path_buf());
+                String::new()
+            });
+        }
+        files.into_inner()
+    }
+
     /// The disk images a machine made from this configuration writes to,
     /// apart from its floppies: the rigid disk and the packs, which stay in
     /// until it is reset (see `media::ImageLocks`).
@@ -1322,6 +1334,23 @@ mod tests {
         let exe = root.join("AppDir/usr/bin/dunnock");
         assert_eq!(bundled_rom_dir(&exe), Some(root.join("AppDir/usr/share/dunnock/roms")));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn files_are_all_the_disks_and_roms_a_configuration_names() {
+        let mut c = Config::default();
+        for (section, key, value) in [
+            ("machine", "type", "alto"),
+            ("disks", "rigid", "a.dsk"),
+            ("disks", "floppy", "b.imd"),
+            ("alto", "disk1", "c.dsk"),
+            ("alto", "boot_dir", "boot"),
+        ] {
+            c.set(section, key, value).unwrap();
+        }
+        let mut files = c.files();
+        files.sort();
+        assert_eq!(files, ["a.dsk", "b.imd", "c.dsk"].map(PathBuf::from));
     }
 
     #[test]

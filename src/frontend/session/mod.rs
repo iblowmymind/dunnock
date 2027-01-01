@@ -10,7 +10,7 @@ use crate::config::{Config, DateTime, SpeedLimit};
 use crate::frontend::console;
 use crate::input::{Key, MouseButton};
 use crate::host::media::floppy::{FloppyImage, FloppyType};
-use crate::machine::{self, FloppyDrive, Machine, Model};
+use crate::machine::{self, pace, FloppyDrive, Machine, Model};
 use crate::host::media::{ImageLocks, WriteBack};
 use eframe::egui;
 use super::file_dialog::FileDialog;
@@ -23,7 +23,6 @@ use std::time::{Duration, Instant};
 
 mod colour_monitor;
 pub(super) mod console_window;
-mod pace;
 mod pack_drive;
 
 use colour_monitor::ColourMonitor;

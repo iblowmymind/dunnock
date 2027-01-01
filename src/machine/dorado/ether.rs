@@ -64,7 +64,6 @@
 use super::io::Device;
 use crate::machine::dolphin::ether3::{Ether3Node, Frame};
 use std::collections::VecDeque;
-use std::path::PathBuf;
 
 /// Ethernet output task.
 pub const EOT: u8 = 6;
@@ -270,13 +269,15 @@ impl Ether {
         }
     }
 
+    #[cfg(test)]
     /// A controller whose wire carries a Pup boot server alone (Drongo's,
     /// as on the Dolphin): microcode boot files `<n>.eb` from `boot_dir`,
     /// Alto boot files, Breath of Life and BootDirectory.
-    pub fn with_boot_server(host: u8, boot_dir: PathBuf) -> Ether {
+    pub fn with_boot_server(host: u8, boot_dir: std::path::PathBuf) -> Ether {
         Self::with_server(host, crate::machine::dolphin::ether3::boot_server(boot_dir))
     }
 
+    #[cfg(test)]
     pub(super) fn with_server(host: u8, s: impl Ether3Node + 'static) -> Ether {
         // Host numbers 0 (broadcast/promiscuous), 1 (the server) and 377
         // are not usable for the Dorado itself; use 100 as the Dolphin does.

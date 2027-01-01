@@ -387,12 +387,14 @@ pub fn load_boot_rom(dir: &std::path::Path) -> io::Result<Vec<u64>> {
     Ok(microcode::boot_rom_from_eproms(&hi, &lo))
 }
 
+#[cfg(test)]
 /// The standard board complement: a 3 Mb Ethernet with a boot server and a
 /// UTVFC display/keyboard controller.
 pub fn default_boards(rom_dir: &std::path::Path) -> Vec<Box<dyn Controller>> {
     boards_with_disk(rom_dir, None)
 }
 
+#[cfg(test)]
 /// The standard boards plus an RDC, with `disk` mounted as drive 0.
 pub fn boards_with_disk(rom_dir: &std::path::Path, disk: Option<rdc::Sa4000>) -> Vec<Box<dyn Controller>> {
     let server = ether3::boot_server(rom_dir.join("boot"));

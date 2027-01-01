@@ -82,6 +82,42 @@ impl Key {
         })
     }
 
+    /// The key at a place on the host keyboard, whatever its layout prints
+    /// on it: `name` is the place's in the web's `KeyboardEvent.code`.
+    pub fn from_code(name: &str) -> Option<Key> {
+        use Key::*;
+        Some(match name {
+            "KeyA" => A, "KeyB" => B, "KeyC" => C, "KeyD" => D, "KeyE" => E, "KeyF" => F,
+            "KeyG" => G, "KeyH" => H, "KeyI" => I, "KeyJ" => J, "KeyK" => K, "KeyL" => L,
+            "KeyM" => M, "KeyN" => N, "KeyO" => O, "KeyP" => P, "KeyQ" => Q, "KeyR" => R,
+            "KeyS" => S, "KeyT" => T, "KeyU" => U, "KeyV" => V, "KeyW" => W, "KeyX" => X,
+            "KeyY" => Y, "KeyZ" => Z,
+            "Digit0" => Num0, "Digit1" => Num1, "Digit2" => Num2, "Digit3" => Num3, "Digit4" => Num4,
+            "Digit5" => Num5, "Digit6" => Num6, "Digit7" => Num7, "Digit8" => Num8, "Digit9" => Num9,
+            "Minus" => Minus, "Equal" | "NumpadEqual" => Equals, "BracketLeft" => LBracket, "BracketRight" => RBracket,
+            "Semicolon" => Semicolon, "Quote" => Quote, "Backquote" => Backquote, "Backslash" => Backslash,
+            "Comma" => Comma, "Period" => Period, "Slash" => Slash, "Space" => Space,
+            "Enter" => Return, "Backspace" => Backspace, "Tab" => Tab, "Escape" => Escape,
+            "CapsLock" => CapsLock,
+            "ShiftLeft" => LShift, "ShiftRight" => RShift, "ControlLeft" => LCtrl, "ControlRight" => RCtrl,
+            "AltLeft" => LAlt, "AltRight" => RAlt, "SuperLeft" | "MetaLeft" => LMeta, "SuperRight" | "MetaRight" => RMeta,
+            "F1" => F1, "F2" => F2, "F3" => F3, "F4" => F4, "F5" => F5, "F6" => F6,
+            "F7" => F7, "F8" => F8, "F9" => F9, "F10" => F10, "F11" => F11, "F12" => F12,
+            "ArrowUp" => Up, "ArrowDown" => Down, "ArrowLeft" => Left, "ArrowRight" => Right,
+            "Home" => Home, "End" => End, "PageUp" => PageUp, "PageDown" => PageDown,
+            "Insert" => Insert, "Delete" => Delete,
+            "PrintScreen" => PrintScreen, "ScrollLock" => ScrollLock, "Pause" => Pause,
+            // Where a PC has those three, an Apple keyboard has these.
+            "F13" => PrintScreen, "F14" => ScrollLock, "F15" => Pause,
+            "NumLock" => NumLock,
+            "Numpad0" => Kp0, "Numpad1" => Kp1, "Numpad2" => Kp2, "Numpad3" => Kp3, "Numpad4" => Kp4,
+            "Numpad5" => Kp5, "Numpad6" => Kp6, "Numpad7" => Kp7, "Numpad8" => Kp8, "Numpad9" => Kp9,
+            "NumpadAdd" => KpPlus, "NumpadSubtract" => KpMinus, "NumpadMultiply" => KpMultiply,
+            "NumpadDivide" => KpDivide, "NumpadDecimal" => KpPeriod, "NumpadEnter" => KpEnter,
+            _ => return None,
+        })
+    }
+
     /// The keys of a chord held at power-on, such as "BS RETURN X": names
     /// as `from_name` takes them, separated by spaces, commas or plus signs.
     /// Unknown names are left out.

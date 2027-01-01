@@ -6,6 +6,7 @@ pub mod bitline;
 pub mod altoconv;
 pub mod ctl;
 pub mod key_watch;
+pub mod pace;
 pub mod sched;
 mod typist;
 pub use typist::{Input, Progress, Typist};
