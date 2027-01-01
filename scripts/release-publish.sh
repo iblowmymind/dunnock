@@ -21,8 +21,8 @@ short=$(git rev-parse --short=7 "$sha")
 
 shopt -s nullglob
 files=("$dist"/*.AppImage "$dist"/*.tar.gz "$dist"/*.zip)
-if [ ${#files[@]} -ne 3 ]; then
-  echo "::error::Expected 3 packages (Linux, macOS and Windows), found ${#files[@]}"
+if [ ${#files[@]} -ne 4 ]; then
+  echo "::error::Expected 4 packages (Linux, macOS, Windows and web), found ${#files[@]}"
   ls -l "$dist" || true
   exit 1
 fi

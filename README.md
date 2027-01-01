@@ -95,6 +95,12 @@ Dunnock offers some new and exciting features:
 
 ## Changelog 
 
+**v1.4.0 (01/01/2027)**
+- Add Dunnock for web pages, to embed a machine behind a play button (see docs/web.md)
+- Update Drongo to 1.2.0
+- Add SSH ports, IBM 3270 hosts and Star's Copy to Floppy disks to Drongo Manager
+- Corrections to Dolphin and Dorado instructions
+
 **v1.3.1 (12/27/2026)**
 - Update Drongo to 1.1.1
 - Open and print Star 5 documents, ViewCards and books from Drongo's web client

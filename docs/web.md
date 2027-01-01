@@ -9,13 +9,15 @@ The play button downloads the machine and starts it. A click captures the mouse 
 
 ## Embedding a machine
 
-1. Run `scripts/package-web.sh` (needs `rustup target add wasm32-wasip1` and `zip`) and copy `target/web` to your web server.
+1. Download `dunnock-<version>-web.zip` from the [Releases](https://github.com/iblowmymind/dunnock/releases) page, unpack it and copy its `dunnock` folder to your web server.
 2. Set the machine up in Dunnock, with its disks in its own folder.
 3. Put a ZIP of that folder on the web server and name it in `src`. A `.cfg` with its disks beside it works too.
 
 `example/` is a 6085 with HTML controls. It needs a disk, `example/6085/6085.rd`.
 
 Pages have to come from a web server, not `file://`. For an iframe, use `dunnock/embed.html?machine=star/star.zip`.
+
+To build the ZIP yourself, run `scripts/package-web.sh` (needs `rustup target add wasm32-wasip1` and `zip`).
 
 ## Limits
 

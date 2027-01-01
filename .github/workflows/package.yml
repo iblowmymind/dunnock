@@ -49,6 +49,35 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # Dunnock itself for web pages.
+  web-page:
+    name: Package (web)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1
+      - uses: Swatinem/rust-cache@v2
+      - name: Build package
+        env:
+          LABEL: ${{ inputs.label }}
+        run: scripts/package-web.sh "$LABEL"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dunnock-web-${{ inputs.sha }}
+          path: dist/*-web.zip
+          if-no-files-found: error
+          retention-days: 14
+
   package:
     needs: web
     name: Package (${{ matrix.os }})
